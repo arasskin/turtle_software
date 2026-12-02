@@ -1,3 +1,4 @@
+#include "attributes.h"
 #pragma once
 // Test fixtures and protocol payloads. Production operations use the C API.
 #include "../../littlebear/codec.h"
@@ -63,7 +64,7 @@ inline std::string call(df_store *db, lb_buffer *w) {
 }
 inline lb_buffer request(unsigned op) {
   lb_buffer w{};
-  lb_u8(&w, 1);
+  lb_u8(&w, 2);
   lb_u8(&w, op);
   return w;
 }
@@ -125,10 +126,13 @@ inline std::string fact_record(uint64_t key, std::string_view value) {
 }
 inline std::string entity_record(uint32_t id, const std::map<std::string, std::string> &fields) {
   lb_buffer w{};
-  lb_u8(&w, 1);
-  lb_u32(&w, fields.size());
-  for (auto &[name, value] : fields) {
-    lb_blob(&w, span(name));
+  std::map<uint32_t, std::string> numeric;
+  for (auto &[name, value] : fields)
+    numeric.emplace(df_attribute_id(name.data(), name.size()), value);
+  lb_u8(&w, 2);
+  lb_u32(&w, numeric.size());
+  for (auto &[id, value] : numeric) {
+    lb_u32(&w, id);
     lb_blob(&w, span(value));
   }
   auto out = fact_record(id, text(lb_buffer_bytes(&w)));

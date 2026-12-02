@@ -13,7 +13,7 @@ IDs and fingerprints are separate 8-byte values. The target is one CPU, roughly
 ## Entry point and operations
 
 `server.c` is the entry point. It directly imports WebSocket framing and all eight
-operation files. It owns the two listeners, the transport gate, envelope/schema
+operation files. It owns the two listeners, the transport gate, envelope/version
 validation, channel binding, dispatch, and io_uring scheduling.
 Each operation owns its authorization, namespace policy, resumable work, and
 completion behavior. Server switches only route calls and supply their arguments.
@@ -184,9 +184,10 @@ indices. Entries also own revisions and writer state,
 replacing the separate C++ metadata maps. Insertions and removals can move entries;
 resumed requests always look them up again by namespace ID.
 
-The entry point supplies the generated `datafriend/schema.h` fingerprint to the
-protocol parser. xxHash remains the hash dependency; licensing is recorded in
-[NOTICE.md](NOTICE.md). The LBS5/LBR3 formats, signed challenges, optimistic updates,
+The server validates the LBS6 envelope format, not an application schema. It has
+no dependency on Datafriend or application attribute enums. xxHash remains the
+hash dependency; licensing is recorded in
+[NOTICE.md](NOTICE.md). The LBS6/LBR3 formats, signed challenges, optimistic updates,
 heartbeat and empty-versus-absent namespace behavior are preserved.
 
 ## Build and verify
@@ -196,7 +197,6 @@ The existing model tests also require a C++23 compiler; dependency checks and
 transport regressions use Python 3:
 
 ```sh
-python3 datafriend/tool/generate_attributes.py --check
 make -C littlebear
 littlebear/build/server --values /tmp/littlebear.values --port 7778
 make -C littlebear test
@@ -242,10 +242,10 @@ vice versa. There is no separate bridge process or Datafriend Web dependency.
 
 The WebSocket layer implements the [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455)
 HTTP/1.1 upgrade and binary framing. It removes client masks and supplies the
-existing LBS5 parser with the unchanged stream:
+existing LBS6 parser with the unchanged stream:
 
 ```text
-WebSocket binary payload → u32 big-endian length + LBS5 request → existing dispatch
+WebSocket binary payload → u32 big-endian length + LBS6 request → existing dispatch
 existing reply/update → u32 big-endian length + envelope → WebSocket binary frame
 ```
 
@@ -264,7 +264,7 @@ function connectLittlebear(url, receivePacket) {
   const socket = new WebSocket(url, "binary");
   socket.binaryType = "arraybuffer";
   socket.addEventListener("message", ({ data }) => receivePacket(new Uint8Array(data)));
-  return socket; // Wait for "open", then send an encoded, length-prefixed LBS5 packet.
+  return socket; // Wait for "open", then send an encoded, length-prefixed LBS6 packet.
 }
 ```
 

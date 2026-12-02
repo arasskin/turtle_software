@@ -1,11 +1,11 @@
 # Datafriend
 
 Datafriend is a C99 store for local applications. It was extracted from the DrawDo workspace.
-Dart/Flutter clients are no longer supported. It owns local facts, query indexes,
+It owns local facts, query indexes,
 shared live results, reconciliation state and owner identities. Local edits block
 until affected results and native watches are published; disk flushing is asynchronous by default.
 The Sokol demo exercises local storage, queries and signed document sync through
-the native nonblocking TCP client. The earlier Dart adapter is unsupported.
+the native nonblocking TCP client. Language bindings are maintained by their applications.
 
 ## Execution and subscriptions
 
@@ -47,7 +47,7 @@ CMake keeps public includes spelled `datafriend/db.h` and `datafriend/network.h`
 | `memory.c` | Allocation-failure injection, compiled only in test builds |
 | `keystore.c`, `IdentityStore.java`, `keychain.c` | Android Keystore/JNI and Apple Keychain identity storage |
 | `vendor_*.c` | CocoaPods compilation bridges for upstream C dependencies |
-| `schema/`, `tool/`, `schema.h` | Shared generated attribute IDs/names/fingerprint |
+| `tests/attributes.h` | Test-only vocabulary; production accepts arbitrary numeric attributes |
 | `tests/` | Direct C, engine, flush, identity, allocator and reconciliation correctness |
 
 The core does not depend on an app, renderer, C++ runtime or benchmark worktree.
@@ -59,8 +59,8 @@ ownership, exception, networking or container facade.
 The engine coordinates storage, query evaluation, results and sync. Values have
 one allocation containing their reference count, cached hash and bytes. Indexes
 and results share them. Maps have dense 16-byte entries and 32-bit bucket
-positions, with backward-shift deletion. Attribute columns use compact generated
-schema positions, so gaps in wire attribute IDs do not allocate empty columns.
+positions, with backward-shift deletion. Attribute columns use a dense map keyed by opaque uint32 IDs, so gaps in
+attribute IDs do not allocate empty columns.
 General, fixed-entity and literal-predicate dependency routing is retained;
 entity-local edits only evaluate the affected entities. Failed precommit edits
 rebuild the existing live handles from committed storage, or poison reads if
@@ -87,8 +87,8 @@ See the [network contract](../docs/datafriend-network.md),
 
 This component builds with the sibling `containers/`, `littlebear/`, and
 `third_party/` directories included in Turtle Software. Commands below run from
-the repository root. The schema generator owns only `datafriend/schema.h`; it
-does not write to an application's source tree.
+the repository root. Applications own their attribute enums; the engine has no
+attribute dictionary or schema generator.
 
 ```sh
 make -C datafriend native
@@ -114,7 +114,7 @@ ctest --test-dir datafriend/build/native --output-on-failure
 
 Set `DATAFRIEND_TESTS=OFF` for library-only builds. The target
 `datafriend::datafriend` supplies public includes; the shared library remains
-`libdatafriend` and the C ABI is unchanged. `Datafriend.podspec` packages Apple
+`libdatafriend`. Numeric wire bindings use `df_api_version() == 2`. `Datafriend.podspec` packages Apple
 clients. Historical performance experiments remain in the original DrawDo workspace.
 
 CMake defaults to a shared library. The iOS Sokol client sets
@@ -153,3 +153,23 @@ channels. Attached stores and signing identities must outlive their attachment.
 native-watch growth, failed allocation/retry, late updates, reconnect and
 middle/in-flight detachment. `db_test` covers the direct C interface, rollback,
 ID allocation, snapshots, watch mutation, joins and allocation failures.
+
+## Application-owned attributes
+
+Attributes are opaque nonzero `uint32_t` IDs, including `UINT32_MAX`. Zero is
+reserved for optional fields such as no sort key. Names, enums, value meanings,
+and application migrations belong to clients. Preserve IDs across app versions.
+Columns and predicate routing use the shared `ct_map` dense map, keyed by numeric
+attribute; queries can subscribe before an attribute has appeared. Unknown IDs
+survive edits, enumeration, export/import, persistence, and synchronization.
+
+The disk codec is `datafriend/4;xor64;ea32;fact-v1`. Known v3 numeric fact stores
+upgrade their metadata on open without rewriting fact keys or values. Older
+engines cannot reopen an upgraded directory. The binary binding API is version 2;
+entity export envelopes use codec 2 with numerically sorted uint32 attributes.
+Native and binding format checks are independent of application vocabulary.
+
+Networking uses LBS6, with no semantic schema fingerprint. Updated native clients
+and the Littlebear server must be rolled out together; LBS5 is rejected. Signing,
+namespace ownership, challenge/sequence validation, and replay protection remain
+in force. The separate `datafriend-web` fork is not migrated by this change.

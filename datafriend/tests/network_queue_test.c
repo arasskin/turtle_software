@@ -2,6 +2,7 @@
  * and a socket pair. No server timing or sleeps determine the outcome. */
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#include "attributes.h"
 #include <time.h>
 static unsigned long long ticks;
 static int queue_clock(clockid_t id, struct timespec *t) {

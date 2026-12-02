@@ -103,14 +103,8 @@ int df_result_changes(void *p, df_buffer *out) {
     df_u32(&w, (uint32_t)v->entities.items[i].key);
   df_u32(&w, (uint32_t)v->attributes.size);
   for (size_t i = 0; i < v->attributes.size; ++i)
-    df_blob(&w, df_text(df_attribute_name((uint32_t)v->attributes.items[i].key)));
+    df_u32(&w, (uint32_t)v->attributes.items[i].key);
   return df_reply(&w, out);
-}
-uint32_t df_result_attribute(void *p, const uint8_t *name, size_t size) {
-  (void)p;
-  if (!name && size)
-    return 0;
-  return df_attribute_id(name, size);
 }
 int df_result_value(void *p, uint32_t entity, uint32_t attribute, df_buffer *out) {
   *out = (df_buffer){0};
@@ -160,7 +154,7 @@ int df_result_attributes(void *p, uint32_t entity, df_buffer *out) {
   df_u32(&w, n);
   for (size_t i = 0; i < v->facts.size; ++i)
     if (v->facts.items[i].key >> 32 == entity)
-      df_blob(&w, df_text(df_attribute_name((uint32_t)v->facts.items[i].key)));
+      df_u32(&w, (uint32_t)v->facts.items[i].key);
   return df_reply(&w, out);
 }
 typedef struct sort_key {
@@ -184,8 +178,7 @@ static int compare_ids(const void *a, const void *b) {
 }
 df_status df_view_entities(df_view *v, uint32_t order, uint32_t secondary, df_entities *out) {
   out->count = 0;
-  if (!v || v->scope->poisoned || (order && !df_attribute_name(order)) ||
-      (secondary && !df_attribute_name(secondary)))
+  if (!v || v->scope->poisoned)
     return DF_ERROR;
   if (!ct_array_reserve(&out->scratch, &out->scratch_capacity, v->facts.size, sizeof(sort_key)))
     return DF_ERROR;

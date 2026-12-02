@@ -17,7 +17,7 @@ enum {
   LB_REPLY_HEADER_BYTES = 17,
   LB_CHALLENGE_FLAG = 0x80
 };
-static const uint8_t lb_envelope_magic[] = {'L', 'B', 'S', 5};
+static const uint8_t lb_envelope_magic[] = {'L', 'B', 'S', 6};
 
 /* Byte views borrow memory; buffers own their allocation. */
 typedef struct lb_bytes {
@@ -36,7 +36,7 @@ static inline bool lb_bytes_equal(lb_bytes a, lb_bytes b) {
   return a.size == b.size && (!a.size || memcmp(a.data, b.data, a.size) == 0);
 }
 
-/* LBS5 wire IDs. Keep these values stable across transports. */
+/* LBS6 wire IDs. Keep these values stable across transports. */
 typedef enum lb_operation_id {
   lb_op_begin_owner_sync = 0,
   lb_op_continue_reconciliation = 1,

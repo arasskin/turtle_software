@@ -90,6 +90,8 @@ def check():
     heartbeat = BEAR / 'op_7_heartbeat.h'
     assert not reachable(heartbeat) & {BEAR / 'owner_authorization.h', BEAR / 'subscriber_delivery.h'}
     for source in files:
+        assert not any((ROOT / 'datafriend') in dependency.parents for dependency in reachable(source)), \
+            f'{source.name} depends on the application database/attribute schema'
         assert not re.search(r'\blb_(?:service|operation_context)\b', source.read_text()), \
             f'{source.name} reintroduces an ambient service/context'
         assert not any((BEAR / 'tests') in dependency.parents for dependency in reachable(source)), \

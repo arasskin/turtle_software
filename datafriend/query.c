@@ -27,7 +27,7 @@ bool df_view_encode(df_store *s, df_view *v, df_writer *w) {
   for (size_t i = 0; i < v->facts.size; ++i) {
     ct_pair p = v->facts.items[i];
     df_u64(w, p.key >> 32);
-    df_blob(w, df_text(df_attribute_name((uint32_t)p.key)));
+    df_u32(w, (uint32_t)p.key);
     df_blob(w, df_box_bytes((df_box *)p.value));
   }
   return df_memory(s, !w->failed);
@@ -40,8 +40,8 @@ df_values *df_values_find(df_column *c, df_bytes bytes, uint64_t hash) {
   return NULL;
 }
 void df_indexes_free(df_store *s) {
-  for (size_t a = 0; a < DF_ATTRIBUTE_COUNT; ++a) {
-    df_column *c = &s->columns[a];
+  for (size_t a = 0; a < s->columns.size; ++a) {
+    df_column *c = (df_column *)s->columns.items[a].value;
     for (size_t i = 0; i < c->values.size; ++i) {
       df_values *v = (df_values *)c->values.items[i].value;
       while (v) {
@@ -54,11 +54,23 @@ void df_indexes_free(df_store *s) {
     }
     ct_map_free(&c->values);
     df_boxes_free(&c->entities);
+    free(c);
   }
+  ct_map_free(&s->columns);
 }
 bool df_index(df_store *s, uint64_t key, df_box *next) {
   uint32_t a = (uint32_t)key, id = (uint32_t)(key >> 32);
-  df_column *c = &s->columns[df_attribute_index(a)];
+  ct_pair *entry = ct_map_get(&s->columns, a);
+  df_column *c = entry ? (df_column *)entry->value : NULL;
+  if (!c) {
+    if (!next)
+      return true;
+    c = calloc(1, sizeof(*c));
+    if (!c || !ct_map_put(&s->columns, a, (uintptr_t)c)) {
+      free(c);
+      return df_fail(s, "out of memory");
+    }
+  }
   ct_pair *p = ct_map_get(&c->entities, id);
   if (p) {
     df_box *old = (df_box *)p->value;
@@ -199,8 +211,7 @@ static bool compile(df_store *s, df_query *q) {
   for (uint32_t i = 0; i < n; ++i) {
     df_clause *c = q->clauses + i;
     c->entity = read_term(&r);
-    df_bytes a = df_read_blob(&r);
-    c->attribute = df_attribute_id(a.data, a.size);
+    c->attribute = df_read32(&r);
     c->value = read_term(&r);
     if (r.failed || !c->attribute)
       return df_fail(s, "invalid query term or attribute");
@@ -271,11 +282,18 @@ static bool register_route(df_store *s, df_query *q, df_clause *c) {
       return df_fail(s, "out of memory");
     }
     if (predicate) {
-      ct_pair *p =
-          ct_map_get(&s->predicate_attributes[df_attribute_index(c->attribute)], predicate);
+      ct_pair *entry = ct_map_get(&s->predicate_attributes, c->attribute);
+      ct_map *predicates = entry ? (ct_map *)entry->value : NULL;
+      if (!predicates) {
+        predicates = calloc(1, sizeof(*predicates));
+        if (predicates && !ct_map_put(&s->predicate_attributes, c->attribute, (uintptr_t)predicates)) {
+          free(predicates);
+          predicates = NULL;
+        }
+      }
+      ct_pair *p = predicates ? ct_map_get(predicates, predicate) : NULL;
       uintptr_t count = p ? p->value : 0;
-      if (!df_memory(s, ct_map_put(&s->predicate_attributes[df_attribute_index(c->attribute)],
-                                   predicate, count + 1))) {
+      if (!df_memory(s, predicates && ct_map_put(predicates, predicate, count + 1))) {
         if (route->next)
           ct_map_get(map, key)->value = (uintptr_t)route->next;
         else
@@ -330,10 +348,11 @@ static void unregister_query(df_store *s, df_query *q) {
     if (!head->value)
       ct_map_erase(map, r->key);
     if (r->predicate) {
-      ct_pair *p =
-          ct_map_get(&s->predicate_attributes[df_attribute_index(r->attribute)], r->predicate);
+      ct_pair *entry = ct_map_get(&s->predicate_attributes, r->attribute);
+      ct_map *predicates = entry ? (ct_map *)entry->value : NULL;
+      ct_pair *p = predicates ? ct_map_get(predicates, r->predicate) : NULL;
       if (p && !--p->value)
-        ct_map_erase(&s->predicate_attributes[df_attribute_index(r->attribute)], r->predicate);
+        ct_map_erase(predicates, r->predicate);
     }
     df_release(r->value);
     ct_map_free(&r->groups);
@@ -423,8 +442,8 @@ bool df_subscribe_direct(df_store *s, df_query_spec spec, uint64_t *id) {
   bool ok = false, projected = spec.all;
   for (size_t i = 0; i < spec.count; ++i) {
     df_match m = spec.clauses[i];
-    if (!df_attribute_name(m.attribute)) {
-      df_fail(s, "unknown shared attribute");
+    if (!m.attribute) {
+      df_fail(s, "attribute zero is reserved");
       goto done;
     }
     clauses[i].attribute = m.attribute;
@@ -516,8 +535,12 @@ void df_queries_free(df_store *s) {
     }
     ct_map_free(m);
   }
-  for (unsigned a = 0; a < DF_ATTRIBUTE_COUNT; ++a)
-    ct_map_free(&s->predicate_attributes[a]);
+  for (size_t a = 0; a < s->predicate_attributes.size; ++a) {
+    ct_map *predicates = (ct_map *)s->predicate_attributes.items[a].value;
+    ct_map_free(predicates);
+    free(predicates);
+  }
+  ct_map_free(&s->predicate_attributes);
   ct_map_free(&s->wildcard);
   ct_map_free(&s->affected);
 }
@@ -557,7 +580,10 @@ bool df_route_changes(df_store *s, const ct_map *changes, bool predicates_only) 
       if (p && !visit(s, &((df_route *)p->value)->groups, e))
         return false;
     }
-    ct_map *predicates = &s->predicate_attributes[df_attribute_index(a)];
+    ct_pair *entry = ct_map_get(&s->predicate_attributes, a);
+    if (!entry)
+      continue;
+    ct_map *predicates = (ct_map *)entry->value;
     for (size_t j = 0; j < predicates->size; ++j) {
       uint32_t pred = (uint32_t)predicates->items[j].key;
       df_box *value = df_current(s, df_pair_key(e, pred));
@@ -642,7 +668,12 @@ static access_path choose(evaluator *e, df_entity_group *g) {
   }
   for (unsigned j = 0; j < g->count; ++j) {
     df_clause *c = e->query->clauses + g->checks[j];
-    df_column *column = &e->store->columns[df_attribute_index(c->attribute)];
+    ct_pair *entry = ct_map_get(&e->store->columns, c->attribute);
+    if (!entry) {
+      path.count = 0;
+      return path;
+    }
+    df_column *column = (df_column *)entry->value;
     const ct_map *ids = &column->entities;
     if (resolve(e, c->value, &b)) {
       df_values *v = df_values_find(column, b, df_hash(b));
@@ -761,10 +792,11 @@ bool df_evaluate(df_store *s, df_query *q, bool local, uint32_t id, bool track) 
       if (!df_memory(s, ct_map_put(&before, e.out->facts.items[i].key >> 32, 0)))
         goto done;
   if (q->all) {
-    for (unsigned a = 0; a < DF_ATTRIBUTE_COUNT; ++a) {
-      ct_map *m = &s->columns[a].entities;
+    for (size_t a = 0; a < s->columns.size; ++a) {
+      ct_pair column = s->columns.items[a];
+      ct_map *m = &((df_column *)column.value)->entities;
       for (size_t i = 0; i < m->size; ++i)
-        if (!apply(&e, df_pair_key((uint32_t)m->items[i].key, df_attributes[a].id),
+        if (!apply(&e, df_pair_key((uint32_t)m->items[i].key, (uint32_t)column.key),
                    (df_box *)m->items[i].value))
           goto done;
     }

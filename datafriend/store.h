@@ -107,9 +107,9 @@ struct df_store {
   MDB_dbi db, meta;
   int lock, mode, fd;
   df_scope *scope;
-  df_column columns[DF_ATTRIBUTE_COUNT];
+  ct_map columns; /* uint32 attribute -> df_column*, allocated on first fact. */
   ct_map groups, views, general_routes, fixed_routes, predicate_routes;
-  ct_map predicate_attributes[DF_ATTRIBUTE_COUNT];
+  ct_map predicate_attributes; /* uint32 attribute -> ct_map* of route counts. */
   ct_map wildcard, journal, affected;
   uint64_t next_view, next_entity, revision, recomputed, journal_floor;
   bool tracking, flushing, notifying;
@@ -138,10 +138,10 @@ static inline bool df_healthy(df_store *s) {
   return !s->scope->poisoned || df_fail(s, "Datafriend recovery failed; reopen store");
 }
 static inline df_box *df_current(df_store *s, uint64_t key) {
-  size_t a = df_attribute_index((uint32_t)key);
-  if (a >= DF_ATTRIBUTE_COUNT)
+  ct_pair *column = ct_map_get(&s->columns, (uint32_t)key);
+  if (!column)
     return NULL;
-  ct_pair *p = ct_map_get(&s->columns[a].entities, key >> 32);
+  ct_pair *p = ct_map_get(&((df_column *)column->value)->entities, key >> 32);
   return p ? (df_box *)p->value : NULL;
 }
 static inline uint64_t df_pair_key(uint32_t e, uint32_t a) { return (uint64_t)e << 32 | a; }

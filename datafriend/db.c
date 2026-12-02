@@ -64,7 +64,7 @@ size_t df_store_watch_count(const df_store *s) { return s ? s->watches.size : 0;
 const char *df_store_error(const df_store *s) { return s && s->error ? s->error : ""; }
 df_status df_store_get(df_store *s, uint32_t entity, uint32_t attribute, df_slice *out) {
   *out = (df_slice){0};
-  if (!s || !df_healthy(s) || !df_attribute_name(attribute))
+  if (!s || !df_healthy(s) || !attribute)
     return DF_ERROR;
   df_box *b = df_current(s, df_pair_key(entity, attribute));
   if (!b)
@@ -74,7 +74,7 @@ df_status df_store_get(df_store *s, uint32_t entity, uint32_t attribute, df_slic
 }
 df_status df_view_get(df_view *v, uint32_t entity, uint32_t attribute, df_slice *out) {
   *out = (df_slice){0};
-  if (!v || v->scope->poisoned || !df_attribute_name(attribute))
+  if (!v || v->scope->poisoned || !attribute)
     return DF_ERROR;
   df_box *b = df_view_box(v, df_pair_key(entity, attribute));
   if (!b)

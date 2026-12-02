@@ -1,5 +1,7 @@
 /* Native Janet bridge. The same Datafriend watches publish local and remote edits.
  * Resource references keep attached stores/identities alive until network teardown. */
+/* Application-owned attribute ID; keep stable across client versions. */
+enum { CANVAS_DOCUMENT_STATE = 35 };
 #include "janet.h"
 #include "datafriend/db.h"
 #include "datafriend/network.h"
@@ -83,7 +85,7 @@ static Janet open_store(int32_t argc, Janet *argv) {
     if (!s->db) { free(s); owned_error(error); }
     df_free(error.data);
     s->refs = 1;
-    df_match clause = {df_var(0), DF_ATTR_DOCUMENT_STATE, df_var(1), true};
+    df_match clause = {df_var(0), CANVAS_DOCUMENT_STATE, df_var(1), true};
     df_query_spec spec = {&clause, 1, false};
     s->watch = df_watch_query(s->db, spec, changed, s);
     if (!s->watch) { release_store(s); janet_panic("cannot watch canvas records"); }
@@ -100,7 +102,7 @@ static Janet put_record(int32_t argc, Janet *argv) {
     df_edit edit = {0};
     uint32_t id = (uint32_t)requested;
     if (!id) id = df_edit_create(&edit, s->db);
-    df_edit_set(&edit, id, DF_ATTR_DOCUMENT_STATE, df_string((const char *)text.bytes, (size_t)text.len));
+    df_edit_set(&edit, id, CANVAS_DOCUMENT_STATE, df_string((const char *)text.bytes, (size_t)text.len));
     df_status status = df_edit_apply(s->db, &edit);
     df_edit_free(&edit);
     if (status != DF_OK) janet_panic(df_store_error(s->db));
@@ -117,7 +119,7 @@ static Janet records(int32_t argc, Janet *argv) {
     JanetArray *result = janet_array((int32_t)ids.count);
     for (size_t i = 0; i < ids.count; ++i) {
         df_slice encoded, text;
-        if (df_view_get(view, ids.data[i], DF_ATTR_DOCUMENT_STATE, &encoded) != DF_OK ||
+        if (df_view_get(view, ids.data[i], CANVAS_DOCUMENT_STATE, &encoded) != DF_OK ||
             df_value_text(encoded, &text) != DF_OK || text.size > INT32_MAX) {
             df_entities_free(&ids); janet_panic("invalid persisted canvas record");
         }

@@ -1,3 +1,4 @@
+#include "attributes.h"
 // Real production-server interoperability; pass numeric host and port explicitly.
 #include "datafriend/network.h"
 #include "test_support.h"
@@ -84,13 +85,13 @@ int main(int argc, char **argv) {
     }
     require(initial_openings == 1 && initial_applies == 1, "Missing opening or signed empty creation");
     // First establish a signed baseline, then exercise only the fast path.
-    edit_store(owner, {{1, DF_ATTR_TITLE, "baseline"}}, {});
+    edit_store(owner, {{1, UINT32_MAX, "baseline"}}, {});
     wait([&] { return df_view_size(result) == 1; });
     auto responses = df_network_statistics(x)->request_count;
     auto requests = df_network_statistics(x)->requests,
          uploads = df_network_statistics(x)->optimistic_uploads,
          publications = df_network_statistics(y)->optimistic_publications;
-    edit_store(owner, {{1, DF_ATTR_TITLE, "one trip"}}, {});
+    edit_store(owner, {{1, UINT32_MAX, "one trip"}}, {});
     wait([&] { return export_records(owner) == export_records(replica); });
     if (df_network_statistics(x)->requests != requests + 1 ||
         df_network_statistics(x)->optimistic_uploads != uploads + 1 ||
@@ -117,7 +118,7 @@ int main(int argc, char **argv) {
     // subsequent edits before recovery; reconcile the newest owner state in full.
     {
       auto rogue = open_store((root / "rogue").string(), DF_ASYNC, 1 << 26, ka.c_str());
-      edit_store(rogue, {{7000, DF_ATTR_TITLE, "server-only"}}, {});
+      edit_store(rogue, {{7000, UINT32_MAX, "server-only"}}, {});
       auto z = df_network_open(argv[1], uint16_t(std::stoi(argv[2])), &error);
       require(z && df_network_push(z, rogue, a, &error), "rogue network");
       auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
@@ -133,32 +134,32 @@ int main(int argc, char **argv) {
     }
     auto owner_fallback = df_network_statistics(x)->optimistic_fallbacks;
     for (int i = 0; i < 20; i++) {
-      edit_store(owner, {{1, DF_ATTR_TITLE, "pipeline " + std::to_string(i)}}, {});
+      edit_store(owner, {{1, UINT32_MAX, "pipeline " + std::to_string(i)}}, {});
       df_network_pump(x, 2000);
     }
     wait([&] { return export_records(owner) == export_records(replica); });
     if (df_network_statistics(x)->optimistic_fallbacks <= owner_fallback)
       throw std::runtime_error("Missing owner recovery");
     // A corrupt replica must reject the candidate transaction and reconcile.
-    edit_store(replica, {{9000, DF_ATTR_TITLE, "replica-only"}}, {});
+    edit_store(replica, {{9000, UINT32_MAX, "replica-only"}}, {});
     auto fallback = df_network_statistics(y)->optimistic_fallbacks;
-    edit_store(owner, {{1, DF_ATTR_TITLE, "repair subscriber"}}, {});
+    edit_store(owner, {{1, UINT32_MAX, "repair subscriber"}}, {});
     wait([&] { return export_records(owner) == export_records(replica); });
     if (df_network_statistics(y)->optimistic_fallbacks != fallback + 1)
       throw std::runtime_error("Missing subscriber fallback");
     std::vector<fact> changes;
     for (int i = 1; i <= 300; i++)
-      changes.push_back({uint32_t(i), DF_ATTR_TITLE, std::string(1000, 'x')});
+      changes.push_back({uint32_t(i), UINT32_MAX, std::string(1000, 'x')});
     edit_store(owner, std::move(changes));
-    edit_store(other, {{1, DF_ATTR_TITLE, "peer"}}, {});
+    edit_store(other, {{1, UINT32_MAX, "peer"}}, {});
     wait([&] {
       return df_view_size(result) == 300 && export_records(other) == export_records(other_replica);
     });
     if (export_records(owner) != export_records(replica))
       throw std::runtime_error("Initial mismatch");
     df_network_online(y, 0);
-    edit_store(owner, {{1, DF_ATTR_TITLE, "edited 🌍"}},
-               {{2, DF_ATTR_TITLE, std::string(1000, 'x')}});
+    edit_store(owner, {{1, UINT32_MAX, "edited 🌍"}},
+               {{2, UINT32_MAX, std::string(1000, 'x')}});
     for (int i = 0; i < 100; i++) {
       df_network_pump(x, 2000);
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -170,7 +171,7 @@ int main(int argc, char **argv) {
     // Several revisions while snapshots/fetches are active: stale pages never publish
     // into a newer exchange; eventual contents equal the current owner exactly.
     for (int i = 0; i < 50; i++) {
-      edit_store(owner, {{1, DF_ATTR_TITLE, std::to_string(i)}}, {});
+      edit_store(owner, {{1, UINT32_MAX, std::to_string(i)}}, {});
       df_network_pump(x, 2000);
       df_network_pump(y, 2000);
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -187,7 +188,7 @@ int main(int argc, char **argv) {
       throw std::runtime_error("Missing publications/signatures");
     std::cout << "PASS native TCP: signed empty creation, one-trip optimistic updates, direct "
                  "publication, mismatch recovery, multiplexing, paged sync, Unicode, deletion, "
-                 "offline/reconnect, edits during sync, clear; sent="
+                 "offline/reconnect, edits during sync, unknown uint32 attributes, clear; sent="
               << df_network_statistics(x)->sent + df_network_statistics(y)->sent << " received="
               << df_network_statistics(x)->received + df_network_statistics(y)->received
               << " notifications=" << notifications << "\n";

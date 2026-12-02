@@ -1,6 +1,5 @@
 #include "../../littlebear/codec.h"
 #include "datafriend/c_api.h"
-#include "datafriend/schema.h"
 
 #include "monocypher-ed25519.h"
 #include <array>
@@ -25,12 +24,11 @@ struct buffer {
 };
 std::string envelope(std::string_view key) {
   lb_buffer w{};
-  lb_append(&w, "LBS\5", 4);
+  lb_append(&w, "LBS\6", 4);
   lb_u32(&w, 1);
   lb_u32(&w, 2);
   lb_u8(&w, 3);
   lb_blob(&w, lb_bytes_make(key.data(), key.size()));
-  lb_blob(&w, lb_bytes_make(DATAFRIEND_SCHEMA, strlen(DATAFRIEND_SCHEMA)));
   lb_u64(&w, 123);
   lb_u64(&w, 456);
   std::string payload(256 * 1024, 'x'), challenge(32, 'c');

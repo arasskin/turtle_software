@@ -1,7 +1,5 @@
-"""Check the LBS5 request loop with a read-only connection heartbeat."""
+"""Check the LBS6 request loop with a read-only connection heartbeat."""
 import argparse
-from pathlib import Path
-import re
 import socket
 import struct
 import sys
@@ -27,11 +25,7 @@ def main():
     parser.add_argument('--host', default='127.0.0.1')
     args = parser.parse_args()
     try:
-        header = Path(__file__).resolve().parents[1] / 'datafriend/schema.h'
-        deployed_schema = Path(__file__).resolve().parents[1] / 'SCHEMA'
-        schema = (deployed_schema.read_text().strip() if deployed_schema.exists() else
-                  re.search(r'DATAFRIEND_SCHEMA "([0-9a-f]+)"', header.read_text()).group(1)).encode()
-        request = (b'LBS\5' + struct.pack('!IIB', 1, 0, 7) + blob(b'') + blob(schema)
+        request = (b'LBS\6' + struct.pack('!IIB', 1, 0, 7) + blob(b'')
                    + struct.pack('!QQ', 0, 0) + blob(b''))
         with socket.create_connection((args.host, args.port), timeout=2) as connection:
             connection.sendall(blob(request))

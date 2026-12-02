@@ -95,8 +95,8 @@ bool df_rebuild(df_store *s) {
       goto done;
     }
     uint64_t key = df_integer(df_span(k.mv_data, k.mv_size));
-    if (!df_attribute_name((uint32_t)key)) {
-      df_fail(s, "unknown stored attribute");
+    if (!(uint32_t)key) {
+      df_fail(s, "stored attribute zero is reserved");
       goto done;
     }
     if ((key >> 32) >= s->next_entity) {
@@ -164,7 +164,9 @@ static bool open_store(df_store *s, char *path, size_t map_bytes) {
   if (!df_check(s, mdb_txn_begin(s->env, NULL, 0, &tx)) ||
       !df_check(s, mdb_dbi_open(tx, "meta", MDB_CREATE, &s->meta)))
     goto done;
-  const char *codec = "datafriend/3;xor64;ea32;fact-v1;" DATAFRIEND_SCHEMA;
+  const char *codec = "datafriend/4;xor64;ea32;fact-v1";
+  const char *previous_codec =
+      "datafriend/3;xor64;ea32;fact-v1;c38a3ce80a9e1f45bceb40cdb20f70059a0d871b6b95c41c7ebe84fbfcf1ac19";
   const char *old_codec =
       "datafriend/"
       "3;xor64;ea32;fact-v1;6105b134821d2173f88730e7bb22129a95388014580dd34caf7ee8d7062ec667";
@@ -178,7 +180,7 @@ static bool open_store(df_store *s, char *path, size_t map_bytes) {
     if (!df_check(s, rc))
       goto done;
     df_bytes stored = df_span(existing.mv_data, existing.mv_size);
-    if (df_equal(stored, df_text(old_codec))) {
+    if (df_equal(stored, df_text(old_codec)) || df_equal(stored, df_text(previous_codec))) {
       if (!df_check(s, mdb_put(tx, s->meta, &k, &v, 0)))
         goto done;
     } else if (!df_equal(stored, df_text(codec))) {
@@ -243,12 +245,7 @@ done:
 }
 void *df_alloc(size_t size) { return malloc(size); }
 void df_free(void *p) { free(p); }
-int df_attribute_schema(df_buffer *out) {
-  *out = (df_buffer){0};
-  df_writer w = {0};
-  df_append(&w, DATAFRIEND_SCHEMA, sizeof(DATAFRIEND_SCHEMA) - 1);
-  return df_reply(&w, out);
-}
+uint32_t df_api_version(void) { return 2; }
 void *df_open_sized(const uint8_t *path, size_t n, const uint8_t *name, size_t namesize, int mode,
                     size_t mapsize, df_buffer *out) {
   *out = (df_buffer){0};
@@ -381,8 +378,8 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
   for (size_t i = 0; i < changes->size;) {
     ct_pair p = changes->items[i];
     df_box *next = (df_box *)p.value, *old = df_current(s, p.key);
-    if (!df_attribute_name((uint32_t)p.key)) {
-      df_fail(s, "unknown shared attribute");
+    if (!(uint32_t)p.key) {
+      df_fail(s, "attribute zero is reserved");
       goto done;
     }
     if (df_box_equal(old, next)) {
@@ -539,8 +536,8 @@ static bool triples(df_store *s, df_reader *r, ct_map *changes, bool add) {
   uint32_t count = df_count(r, 16);
   for (uint32_t i = 0; i < count; ++i) {
     uint64_t id = df_read64(r);
-    df_bytes name = df_read_blob(r), value = df_read_blob(r);
-    uint32_t attr = df_attribute_id(name.data, name.size);
+    uint32_t attr = df_read32(r);
+    df_bytes value = df_read_blob(r);
     if (r->failed)
       return df_fail(s, "truncated triples");
     if (id > UINT32_MAX || !attr || value.size > 65527)
@@ -565,16 +562,16 @@ static bool decode_entity(df_store *s, uint64_t id, df_bytes input, ct_map *chan
   uint64_t expected = df_read64(&r);
   if (r.failed || fact_hash(id, r.data) != expected)
     return df_fail(s, "entity fingerprint mismatch");
-  if (df_read8(&r) != 1)
+  if (df_read8(&r) != 2)
     return df_fail(s, "unsupported entity codec");
   uint32_t n = df_count(&r, 8);
-  df_bytes previous = {0};
+  uint32_t previous = 0;
   for (uint32_t i = 0; i < n; ++i) {
-    df_bytes a = df_read_blob(&r), v = df_read_blob(&r);
-    uint32_t attr = df_attribute_id(a.data, a.size);
-    if (!attr || v.size > 65527 || (i && df_compare(a, previous) <= 0))
+    uint32_t attr = df_read32(&r);
+    df_bytes v = df_read_blob(&r);
+    if (!attr || v.size > 65527 || (i && attr <= previous))
       return df_fail(s, "noncanonical entity attributes");
-    previous = a;
+    previous = attr;
     if (!change(s, changes, df_pair_key((uint32_t)id, attr), v, true))
       return false;
   }
@@ -601,8 +598,8 @@ static bool imports(df_store *s, df_reader *r, ct_map *changes, bool entities) {
         df_fail(s, "entity ID exceeds uint32 range");
         goto done;
       }
-      for (size_t a = 0; a < DF_ATTRIBUTE_COUNT; ++a) {
-        uint64_t fact = df_pair_key((uint32_t)key, df_attributes[a].id);
+      for (size_t a = 0; a < s->columns.size; ++a) {
+        uint64_t fact = df_pair_key((uint32_t)key, (uint32_t)s->columns.items[a].key);
         if (df_current(s, fact) && !change(s, changes, fact, df_span(NULL, 0), false))
           goto done;
       }
@@ -621,32 +618,33 @@ done:
   ct_map_free(&seen);
   return ok;
 }
-static int attr_compare(const void *a, const void *b) {
-  const df_attribute_definition *const *x = a, *const *y = b;
-  return strcmp((*x)->name, (*y)->name);
-}
 static bool export_entity(df_store *s, uint32_t id, df_writer *out) {
-  const df_attribute_definition *attrs[DF_ATTRIBUTE_COUNT];
-  size_t n = 0;
-  for (size_t i = 0; i < DF_ATTRIBUTE_COUNT; ++i)
-    if (df_current(s, df_pair_key(id, df_attributes[i].id)))
-      attrs[n++] = df_attributes + i;
-  qsort(attrs, n, sizeof(*attrs), attr_compare);
+  ct_map attrs = {0};
   df_writer body = {0};
-  df_u8(&body, 1);
-  df_u32(&body, (uint32_t)n);
-  for (size_t i = 0; i < n; ++i) {
-    df_blob(&body, df_text(attrs[i]->name));
-    df_blob(&body, df_box_bytes(df_current(s, df_pair_key(id, attrs[i]->id))));
+  bool ok = false;
+  for (size_t i = 0; i < s->columns.size; ++i) {
+    uint32_t a = (uint32_t)s->columns.items[i].key;
+    df_box *box = df_current(s, df_pair_key(id, a));
+    if (box && !df_memory(s, ct_map_put(&attrs, a, (uintptr_t)box)))
+      goto done;
   }
-  if (!df_memory(s, !body.failed)) {
-    df_writer_free(&body);
-    return false;
+  if (attrs.size > 1)
+    qsort(attrs.items, attrs.size, sizeof(*attrs.items), ct_key_compare);
+  df_u8(&body, 2);
+  df_u32(&body, (uint32_t)attrs.size);
+  for (size_t i = 0; i < attrs.size; ++i) {
+    df_u32(&body, (uint32_t)attrs.items[i].key);
+    df_blob(&body, df_box_bytes((df_box *)attrs.items[i].value));
   }
+  if (!df_memory(s, !body.failed))
+    goto done;
   df_u64(out, fact_hash(id, df_written(&body)));
   df_append(out, body.data, body.size);
+  ok = df_memory(s, !out->failed);
+done:
+  ct_map_free(&attrs);
   df_writer_free(&body);
-  return df_memory(s, !out->failed);
+  return ok;
 }
 static bool exports(df_store *s, bool entities, df_writer *out) {
   MDB_txn *tx = NULL;
@@ -712,7 +710,7 @@ int df_call(void *handle, const uint8_t *input, size_t size, df_buffer *out) {
   ct_map changes = {0}, adds = {0};
   bool ok = false;
   unsigned op = 0;
-  if (df_read8(&r) != 1) {
+  if (df_read8(&r) != 2) {
     df_fail(s, "unsupported API version");
     goto done;
   }
@@ -805,16 +803,15 @@ int df_call(void *handle, const uint8_t *input, size_t size, df_buffer *out) {
   }
   case 9: {
     uint64_t id = df_read64(&r), entity = df_read64(&r);
-    df_bytes attr = df_read_blob(&r);
+    uint32_t a = df_read32(&r);
     if (!df_end(&r) || !view_exists(s, id) || entity > UINT32_MAX)
       goto done;
-    uint32_t a = df_attribute_id(attr.data, attr.size);
     df_view *v = ((df_query *)ct_map_get(&s->views, id)->value)->result;
     ct_pair *p = ct_map_get(&v->facts, df_pair_key((uint32_t)entity, a));
     df_u8(&w, p != NULL);
     if (p) {
       df_u64(&w, entity);
-      df_blob(&w, attr);
+      df_u32(&w, a);
       df_blob(&w, df_box_bytes((df_box *)p->value));
     }
     ok = true;
@@ -869,7 +866,7 @@ static bool edit_append(df_edit *e, uint32_t entity, uint32_t attribute, df_valu
                         unsigned op) {
   if (e->failed)
     return false;
-  if ((op != EDIT_DELETE && !df_attribute_name(attribute)) ||
+  if ((op != EDIT_DELETE && !attribute) ||
       !ct_array_reserve(&e->items, &e->capacity, e->count + 1, sizeof(edit_item)))
     goto fail;
   size_t offset = e->size;
@@ -950,12 +947,19 @@ df_status df_edit_apply(df_store *s, df_edit *e) {
     uint64_t key = df_pair_key(item.entity, item.attribute);
     df_bytes bytes = df_span(e->data ? e->data + item.offset : NULL, item.size);
     if (item.op == EDIT_DELETE) {
-      for (size_t a = 0; a < DF_ATTRIBUTE_COUNT; ++a) {
-        key = df_pair_key(item.entity, df_attributes[a].id);
+      for (size_t a = 0; a < s->columns.size; ++a) {
+        key = df_pair_key(item.entity, (uint32_t)s->columns.items[a].key);
         ct_pair *p = ct_map_get(&changes, key);
         if ((p ? p->value != 0 : df_current(s, key) != NULL) &&
             !change(s, &changes, key, df_span(NULL, 0), false))
           goto done;
+      }
+      for (size_t a = 0; a < changes.size; ++a) {
+        ct_pair *p = &changes.items[a];
+        if (p->key >> 32 == item.entity) {
+          df_release((df_box *)p->value);
+          p->value = 0;
+        }
       }
     } else if (item.op == EDIT_RETRACT) {
       ct_pair *p = ct_map_get(&changes, key);

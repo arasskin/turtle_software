@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#include "attributes.h"
 #include "datafriend/db.h"
 #include "datafriend/network.h"
 #include <stdio.h>

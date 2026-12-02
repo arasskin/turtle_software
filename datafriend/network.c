@@ -162,12 +162,11 @@ static bool send_request(network *n, uint32_t id, channel *c, uint8_t op, df_byt
   df_writer w = {0};
   outgoing *frame = NULL;
   bool ok = false;
-  df_append(&w, "LBS\5", 4);
+  df_append(&w, "LBS\6", 4);
   df_u32(&w, request);
   df_u32(&w, id);
   df_u8(&w, op);
   df_blob(&w, c ? df_span(c->key, 32) : df_span(NULL, 0));
-  df_blob(&w, df_text(DATAFRIEND_SCHEMA));
   df_u64(&w, c ? c->epoch : 0);
   df_u64(&w, c ? c->revision : 0);
   df_blob(&w, payload);

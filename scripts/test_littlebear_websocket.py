@@ -131,11 +131,11 @@ def check_close(port, frame, code):
         assert peer.socket.recv(1) == b''
 
 
-def framing(binary, schema):
+def framing(binary):
     with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as sockets:
         process, port = start(binary, directory)
         ws = WS_PORTS[port]
-        heartbeat = tcp.blob(tcp.body(schema, b'', 7, b'', channel=0, request_id=71))
+        heartbeat = tcp.blob(tcp.body(b'', 7, b'', channel=0, request_id=71))
         try:
             # HTTP split across reads, and first frame coalesced with the upgrade.
             for split in (False, True):
@@ -157,7 +157,7 @@ def framing(binary, schema):
                     assert tcp.response(peer)[0] == 0
                     # Extended 16- and 64-bit frame sizes, across recv buffer boundaries.
                     for length in (126, 65535, 65536, 100000):
-                        data = tcp.body(schema, bytes(32)) + bytes(length)
+                        data = tcp.body(bytes(32)) + bytes(length)
                         assert tcp.exchange(peer, data)[0] == 2
                     peer.socket.sendall(wire(b'\3\350bye', 8))
                     assert read_frame(peer.socket) == (8, b'\3\350bye')
@@ -197,10 +197,10 @@ def framing(binary, schema):
                 with (ws_connect(port) if writer_ws else RAW_CONNECT(port)) as writer, \
                      (RAW_CONNECT(port) if writer_ws else ws_connect(port)) as reader:
                     signer = tcp.Signer(110 + writer_ws)
-                    opening = tcp.exchange(writer, tcp.body(schema, signer.public, payload=b'LBR\3\1\0\0'))
+                    opening = tcp.exchange(writer, tcp.body(signer.public, payload=b'LBR\3\1\0\0'))
                     epoch, challenge = opening[1], opening[4]
                     assert opening[0] == 3 and len(challenge) == 32
-                    assert tcp.exchange(reader, tcp.body(schema, signer.public, 8, b'\1'))[0] == 3
+                    assert tcp.exchange(reader, tcp.body(signer.public, 8, b'\1'))[0] == 3
                     text = b'native and web share this record' * 1500
                     values = []
                     fingerprint = 0
@@ -213,14 +213,14 @@ def framing(binary, schema):
                         struct.pack('!QB', key, 1) + tcp.blob(value)
                         for key, value in enumerate(values, 1))
                     delta = struct.pack('!Q', fingerprint) + records
-                    signed = tcp.mutation(schema, signer, challenge, 0, epoch, 0, delta, operation=6)
+                    signed = tcp.mutation(signer, challenge, 0, epoch, 0, delta, operation=6)
                     writer.sendall(tcp.blob(signed))
                     event = tcp.response(reader)
                     assert event[:3] == (5, epoch, 1) and event[3] == delta
-                    fetched = tcp.exchange(reader, tcp.body(schema, signer.public, 2, struct.pack('!IQQ', 2, 1, 2), epoch, 1))
+                    fetched = tcp.exchange(reader, tcp.body(signer.public, 2, struct.pack('!IQQ', 2, 1, 2), epoch, 1))
                     assert fetched[3] == struct.pack('!I', 2) + b''.join(struct.pack('!Q', key) + tcp.blob(value) for key, value in enumerate(values, 1))
                     assert tcp.exchange(reader, signed)[0] == 2, 'connection replay crossed transports'
-                    assert tcp.exchange(reader, tcp.body(schema, signer.public, 5, b'', epoch, 1))[0] == 0
+                    assert tcp.exchange(reader, tcp.body(signer.public, 5, b'', epoch, 1))[0] == 0
             # Shutdown cancels both listeners, HTTP handshakes and partial frames.
             for data in (b'GET /', b''):
                 peer = sockets.enter_context(RAW_CONNECT(ws)); peer.sendall(data)
@@ -238,12 +238,11 @@ def main():
     parser.add_argument('--framing-only', action='store_true')
     args = parser.parse_args()
     binary = str(Path(args.server).resolve())
-    schema = re.search(r'DATAFRIEND_SCHEMA "([^"]+)"', (Path(__file__).resolve().parents[1] / 'datafriend/schema.h').read_text()).group(1)
-    framing(binary, schema)
+    framing(binary)
     if not args.framing_only:
         # The entire TCP authentication/reconciliation regression over WebSocket.
         tcp.start, tcp.connect = start, ws_connect
-        tcp.run(binary, schema)
+        tcp.run(binary)
         # TCP writer and WS subscribers: shared payload partial sends, slow-peer
         # overflow/fallback, unsubscribe, disconnect. Then all-WS during shutdown.
         delivery.start = start
@@ -253,9 +252,9 @@ def main():
             serial += 1
             return RAW_CONNECT(port) if serial == 1 else ws_connect(port)
         delivery.connect = mixed_connect
-        delivery.run(binary, schema)
+        delivery.run(binary)
         delivery.connect = ws_connect
-        delivery.run(binary, schema, shutdown=True)
+        delivery.run(binary, shutdown=True)
     print(json.dumps({'status': 'pass', 'checks': ['HTTP upgrade', 'fragmentation and coalescing',
         'controls and protocol errors', 'bounded input', 'bidirectional TCP/WebSocket records',
         'signed auth and cross-transport replay rejection', 'dual-listener shutdown'] +

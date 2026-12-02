@@ -1,7 +1,6 @@
 #ifndef DF_COMMON_H
 #define DF_COMMON_H
 #include "c_api.h"
-#include "schema.h"
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>

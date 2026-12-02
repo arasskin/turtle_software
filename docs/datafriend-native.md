@@ -19,14 +19,14 @@ unused value bindings. General joins recurse between entity groups.
 
 ## C ABI
 
-Storage is now [attribute-level AELMDB v3](datafriend-fact-storage.md), with a
-generated shared attribute schema. `df_attribute_schema(reply)` returns its
-UTF-8 fingerprint in an owned buffer; Dart verifies it before opening a store.
+Storage uses opaque nonzero uint32 attribute IDs. `df_api_version()` returns 2;
+language bindings verify that numeric ABI version before opening a store. The
+engine contains no application attribute names, enum, or schema fingerprint.
 
 `df_open_namespace`, `df_open`, `df_close`, `df_alloc`, `df_free` retain their
 ownership rules. Calls are synchronous, non-leaf FFI; no native-to-Dart callbacks.
-`df_call` takes version byte 1 followed by an operation byte. Integers are big-endian;
-`blob` is u32 length followed by bytes. Triple encoding is u64 entity, blob attribute,
+`df_call` takes version byte 2 followed by an operation byte. Integers are big-endian;
+`blob` is u32 length followed by bytes. Triple encoding is u64 entity, u32 attribute,
 blob value. Terms are u8(0)+blob constant or u8(1)+u8 variable number.
 
 The Dart query API accepts `(QueryClause, bool include)` pairs and derives the
@@ -35,7 +35,7 @@ wire projection indices below internally. Entity-position integer IDs and
 
 | Op | Request after version/op | Reply |
 | --- | --- | --- |
-| 1 | u8 all, u32 clause count, [term entity, blob attribute, term value], u32 projection count, [u32 clause index] | u64 subscription ID |
+| 1 | u8 all, u32 clause count, [term entity, u32 attribute, term value], u32 projection count, [u32 clause index] | u64 subscription ID |
 | 2 | u64 subscription ID | u32 count, [triple] |
 | 3 | u64 subscription ID, u32 remove count, [triple], u32 add count, [triple] | changed subscriptions |
 | 4 | u64 subscription ID | empty |
@@ -43,7 +43,7 @@ wire projection indices below internally. Entity-position integer IDs and
 | 6 | empty | u32 count, [u64 entity, blob envelope] |
 | 7 | u32 count, [u64 entity, u8 present, optional blob envelope] | changed subscriptions |
 | 8 | u32 batch count, [u64 subscription ID, u32 remove count, [triple], u32 add count, [triple]] | changed subscriptions |
-| 9 | u64 subscription ID, u64 entity, blob attribute | u8 present, optional triple |
+| 9 | u64 subscription ID, u64 entity, u32 attribute | u8 present, optional triple |
 | 10 | u32 remove count, [triple], u32 add count, [triple] | changed subscriptions |
 | 11 | none | blocking disk flush; empty reply |
 | 12 | none | u32 count, [u64 packed EA key, blob fact record] |
@@ -74,7 +74,7 @@ read locks or concurrent-reader contract. Engine calls execute directly on the
 caller; there is no engine queue or private owner thread. Query callbacks run in Dart, from the returned changed
 IDs, before edit returns. `subscribe(query, onChanged: callback)` needs no polling.
 Inside that callback, `view.changes` provides owned sets of changed result entity
-IDs and projected attribute names, plus `membershipChanged` and `reset` flags.
+IDs and projected attribute IDs, plus `membershipChanged` and `reset` flags.
 The summary reflects actual map writes/removals, including results affected by
 joins. Read it immediately in the callback; native summaries are not an event log.
 Failed Dart edit/import calls conservatively notify every subscription with
@@ -84,23 +84,21 @@ reset by dropping caches; poisoned storage still requires reopening.
 ## Direct map reads
 
 The production app uses [direct reads](datafriend-direct-reads.md), not triple export.
-New ABI functions are additive; older Dart binaries can use the new native
-library. The selective-cache Dart adapter requires a native rebuild that exports
-`df_result_changes`.
+Version-2 numeric bindings must be rebuilt with this native library. Version-1
+binding packets are rejected, rather than misinterpreted.
 
-- `df_result_attribute`: name bytes → shared schema ID (zero if undeclared).
 - `df_result_value`: numeric entity/attribute → borrowed value bytes, no allocation
   or serialization. Status 0 means present, 1 absent, -1 unavailable. Never free
   this buffer; consume it before any edit or close.
 - `df_result_entities`: owned host-endian uint32 ID array, optionally sorted by
   signed int64 order/secondary fields and entity ID. Its buffer is freed normally.
 - `df_result_find`: first matching entity, -1 absent, -2 unavailable.
-- `df_result_attributes`: one projected entity's attribute names, encoded as
-  `u32(count), [blob(name)]`. Owned buffer; no values or other rows copied.
-  Missing entities produce zero names. Exposed as `result.attributes(entity)`.
+- `df_result_attributes`: one projected entity's numeric attribute IDs, encoded as
+  `u32(count), [u32(attribute)]`. Owned buffer; no values or other rows copied.
+  Missing entities produce zero IDs. Exposed as `result.attributes(entity)`.
 - `df_result_count_value`: matching entity count, -1 unavailable.
 - `df_result_changes`: owned summary encoded as `u8(reset), u8(membership),
-  u32(entity_count), [u32(entity)], u32(attribute_count), [blob(attribute_name)]`.
+  u32(entity_count), [u32(entity)], u32(attribute_count), [u32(attribute)]`.
   Sets have unspecified order. Initial/rebuilt native results request a reset.
   Each affected query clears/accumulates its summary during an edit. Read only
   when processing its corresponding notification; unchanged reevaluations can
@@ -126,14 +124,14 @@ length followed by those bytes. Hashes are **XXH64, seed 0**, combined by XOR.
 | Fact fingerprint | `XXH64(u64(packed_key) + value_bytes)` |
 | AELMDB value / fact envelope | `u64(fact_fingerprint) + value_bytes` |
 
-Attribute names resolve through the generated shared schema; undeclared names
-are rejected in writes and queries. Each encoded value may contain at most
+Any nonzero uint32 attribute is valid in writes and queries. Semantic names and
+application versions are local to each application. Each encoded value may contain at most
 **65,527 bytes**, plus the eight-byte fingerprint prefix. That prefix is local
 envelope metadata: a future server driver supplies it separately from value bytes
 when writing LittleBear. Fact imports validate keys and fingerprints before
 publishing changes. Whole-entity import/export helpers remain document utilities;
-ordinary edits do not encode or decode whole entities. The v3 format starts fresh
-and rejects earlier codecs; there is no migration layer.
+ordinary edits do not encode or decode whole entities. The v4 disk codec upgrades known v3 numeric stores in place by updating metadata;
+physical fact bytes are unchanged. Other storage formats remain rejected.
 
 C++ treats values as immutable boxed opaque bytes, including small scalars. Dart uses these scalar tags:
 `0=null`, `1=bool + u8`, `2=string + blob(UTF-8)`, `3=int64 bits`,

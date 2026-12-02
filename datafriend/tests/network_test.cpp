@@ -1,3 +1,4 @@
+#include "attributes.h"
 #include "../../littlebear/tests/cache_driver.h"
 #include "test_support.h"
 

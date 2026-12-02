@@ -1,3 +1,4 @@
+#include "attributes.h"
 #include "lmdb.h"
 #include "test_support.h"
 #include <random>
@@ -338,8 +339,7 @@ void check_changes(df_view *view, const facts &before, const facts &after) {
     actual_entities.insert(lb_read_u32(&r));
   n = lb_read_u32(&r);
   while (n--) {
-    auto name = lb_read_blob(&r);
-    actual_attributes.insert(df_attribute_id(name.data, name.size));
+    actual_attributes.insert(lb_read_u32(&r));
   }
   require(lb_reader_end(&r) && actual_entities == entities && actual_attributes == attributes,
           "changed entities/attributes");
@@ -774,6 +774,13 @@ void storage_and_failures() {
   require(!mdb_env_create(&env) && !mdb_env_set_maxdbs(env, 2) &&
               !mdb_env_open(env, d.path.c_str(), 0, 0600),
           "codec env");
+  codec("datafriend/3;xor64;ea32;fact-v1;c38a3ce80a9e1f45bceb40cdb20f70059a0d871b6b95c41c7ebe84fbfcf1ac19");
+  mdb_env_close(env);
+  db = open_store(d.path);
+  require(export_records(db) == exported, "current iCare numeric codec upgrade");
+  close_store(db);
+  require(!mdb_env_create(&env) && !mdb_env_set_maxdbs(env, 2) &&
+              !mdb_env_open(env, d.path.c_str(), 0, 0600), "codec reopen");
   codec("datafriend/2;xor64;ea32;boxed;entity-v1");
   mdb_env_close(env);
   df_options options{d.path.c_str(), "default", DF_BUFFERED, 0};
@@ -887,11 +894,11 @@ void direct_reads() {
   df_buffer out{};
   require(!df_result_attributes(result, 1, &out), "attributes");
   lb_reader r{lb_bytes_make(out.data, out.size), false};
-  std::set<std::string> names;
+  std::set<uint32_t> names;
   auto n = lb_read_u32(&r);
   while (n--)
-    names.insert(text(lb_read_blob(&r)));
-  require(lb_reader_end(&r) && names == std::set<std::string>{"blob", "order", "part"},
+    names.insert(lb_read_u32(&r));
+  require(lb_reader_end(&r) && names == std::set<uint32_t>{DF_ATTR_BLOB, DF_ATTR_ORDER, DF_ATTR_PART},
           "attribute enumeration");
   df_free(out.data);
   require(!df_result_attributes(result, 99, &out) && out.size == 4 &&
@@ -957,12 +964,12 @@ void repeated_projection() {
   lb_u32(&w, 2);
   lb_u8(&w, 1);
   lb_u8(&w, 0);
-  lb_blob(&w, span("title"));
+  lb_u32(&w, attr("title"));
   lb_u8(&w, 1);
   lb_u8(&w, 1);
   lb_u8(&w, 1);
   lb_u8(&w, 2);
-  lb_blob(&w, span("group"));
+  lb_u32(&w, attr("group"));
   lb_u8(&w, 0);
   lb_blob(&w, span("g"));
   lb_u32(&w, 2);
@@ -1027,14 +1034,71 @@ void repeated_projection() {
   df_view_release(kept);
   df_view_release(view);
 }
+void numeric_attributes() {
+  directory d, copy;
+  auto db = open_store(d.path), replica = open_store(copy.path);
+  const uint32_t flag = UINT32_C(0x80000001), rank = UINT32_MAX, link = UINT32_C(0x70000003);
+  unsigned calls = 0;
+  df_match clauses[] = {{df_var(0), flag, df_const(df_bool(true)), false},
+                        {df_var(0), rank, df_var(1), true}};
+  auto watch = df_watch_query(db, {clauses, 2, false}, notified, &calls);
+  require(watch && !df_view_size(watch->result), "subscribe before unknown column exists");
+  auto all = df_watch_query(db, {nullptr, 0, true}, nullptr, nullptr);
+  df_edit edit{};
+  for (uint32_t i = 0; i < 128; ++i) {
+    require(df_edit_set(&edit, i, flag, df_bool(true)) &&
+                df_edit_set(&edit, i, rank, df_int(128 - i)) &&
+                df_edit_set(&edit, i, UINT32_C(0x90000000) + i, df_string_z("opaque")),
+            "sparse numeric batch");
+  }
+  require(df_edit_apply(db, &edit) == DF_OK && df_view_size(watch->result) == 128,
+          "unknown numeric predicate/projection");
+  df_entities ids{};
+  require(df_view_entities(watch->result, rank, 0, &ids) == DF_OK && ids.count == 128 && ids.data[0] == 127,
+          "sort by uint32 max attribute");
+  df_entities_free(&ids);
+  unsigned previous_calls = calls;
+  require(df_edit_set(&edit, 0, flag, df_bool(false)) && df_edit_apply(db, &edit) == DF_OK &&
+              calls == previous_calls + 1 && df_view_size(watch->result) == 127,
+          "unknown predicate invalidation");
+  require(df_edit_set(&edit, 1, link, df_entity(2)) && df_edit_apply(db, &edit) == DF_OK,
+          "unknown reference attribute");
+  df_match joined[] = {{df_id(1), link, df_var(0), false}, {df_var(0), rank, df_var(1), true}};
+  auto join = df_watch_query(db, {joined, 2, false}, nullptr, nullptr);
+  require(join && df_view_size(join->result) == 1, "join through unknown attribute");
+  auto before = export_records(db);
+  auto entities = export_records(db, 6);
+  std::map<uint64_t, std::optional<std::string>> imports;
+  for (auto &[id, bytes] : entities) imports[id] = bytes;
+  import_records(replica, imports, 7);
+  require(export_records(replica) == before, "numeric entity codec preserves unknown IDs");
+  auto facts = export_records(db);
+  imports.clear();
+  for (auto &[id, bytes] : facts) imports[id] = bytes;
+  import_records(replica, imports);
+  require(export_records(replica) == before, "numeric fact import preserves unknown IDs");
+  require(df_edit_set(&edit, 999, UINT32_C(0x81234567), df_bool(true)) &&
+              df_edit_delete(&edit, 999) && df_edit_apply(db, &edit) == DF_OK,
+          "delete attribute introduced in same batch");
+  require(export_records(db) == before, "no pending unknown field survives delete");
+  require(df_edit_delete(&edit, 1) && df_edit_apply(db, &edit) == DF_OK &&
+              !df_view_size(join->result), "delete unknown indexed fields and update join");
+  auto deleted = export_records(db);
+  df_edit_free(&edit);
+  df_watch_remove(db, &join);
+  df_watch_remove(db, &watch);
+  df_watch_remove(db, &all);
+  close_store(db);
+  db = open_store(d.path);
+  require(export_records(db) == deleted, "unknown numeric IDs survive reopen");
+  close_store(db);
+  close_store(replica);
+}
 void wire_api() {
   directory d;
   auto db = open_store(d.path);
   df_buffer out{};
-  require(!df_attribute_schema(&out) &&
-              text(lb_bytes_make(out.data, out.size)) == DATAFRIEND_SCHEMA,
-          "schema fingerprint");
-  df_free(out.data);
+  require(df_api_version() == 2, "numeric binding ABI version");
   auto w = request(1);
   lb_u8(&w, 1);
   lb_u32(&w, 0);
@@ -1051,7 +1115,7 @@ void wire_api() {
   w = request(9);
   lb_u64(&w, id);
   lb_u64(&w, 1);
-  lb_blob(&w, span("missing"));
+  lb_u32(&w, attr("missing"));
   require(!df_call(db, w.data, w.size, &out) && out.size == 1 && !out.data[0], "absent pair");
   df_free(out.data);
   for (size_t i = 0; i < w.size; ++i) {
@@ -1071,7 +1135,7 @@ void wire_api() {
   lb_u32(&w, 0);
   lb_u32(&w, 1);
   lb_u64(&w, uint64_t(UINT32_MAX) + 1);
-  lb_blob(&w, span("title"));
+  lb_u32(&w, attr("title"));
   lb_blob(&w, span("bad"));
   require(df_call(db, w.data, w.size, &out) == 1 && df_view_size(view) == 0, "out-of-range entity");
   df_free(out.data);
@@ -1084,7 +1148,7 @@ void wire_api() {
     lb_u32(&w, 0);
     lb_u32(&w, 1);
     lb_u64(&w, i + 1);
-    lb_blob(&w, span("title"));
+    lb_u32(&w, attr("title"));
     lb_blob(&w, span("multi"));
   }
   auto revision = df_revision(db);
@@ -1100,7 +1164,7 @@ void wire_api() {
     lb_u32(&w, 0);
     lb_u32(&w, 1);
     lb_u64(&w, i + 1);
-    lb_blob(&w, span("title"));
+    lb_u32(&w, attr("title"));
     lb_blob(&w, span(i ? std::string(65535, 'x') : "broken"));
   }
   require(df_call(db, w.data, w.size, &out) == 1 &&
@@ -1131,6 +1195,7 @@ int main() {
              {"identity/persistence", identity_and_persistence},
              {"direct reads", direct_reads},
              {"repeated projection", repeated_projection},
+             {"numeric attributes", numeric_attributes},
              {"wire API", wire_api}}) {
       std::cerr << "Running " << name << std::endl;
       test();

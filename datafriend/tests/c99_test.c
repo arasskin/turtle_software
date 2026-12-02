@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#include "attributes.h"
 #include "datafriend/core.h"
 #include "datafriend/network.h"
 #include "common.h"
@@ -54,18 +55,18 @@ static void map_churn(void) {
 }
 static df_writer query(void) {
   df_writer w = {0};
-  df_u8(&w, 1);
+  df_u8(&w, 2);
   df_u8(&w, 1);
   df_u8(&w, 0);
   df_u32(&w, 2);
   df_u8(&w, 1);
   df_u8(&w, 0);
-  df_blob(&w, df_text("title"));
+  df_u32(&w, DF_ATTR_TITLE);
   df_u8(&w, 0);
   df_blob(&w, df_text("x"));
   df_u8(&w, 1);
   df_u8(&w, 0);
-  df_blob(&w, df_text("color"));
+  df_u32(&w, DF_ATTR_COLOR);
   df_u8(&w, 1);
   df_u8(&w, 1);
   df_u32(&w, 2);
@@ -75,15 +76,15 @@ static df_writer query(void) {
 }
 static df_writer edit(void) {
   df_writer w = {0};
-  df_u8(&w, 1);
+  df_u8(&w, 2);
   df_u8(&w, 10);
   df_u32(&w, 0);
   df_u32(&w, 2);
   df_u64(&w, 7);
-  df_blob(&w, df_text("title"));
+  df_u32(&w, DF_ATTR_TITLE);
   df_blob(&w, df_text("x"));
   df_u64(&w, 7);
-  df_blob(&w, df_text("color"));
+  df_u32(&w, DF_ATTR_COLOR);
   df_blob(&w, df_text("blue"));
   return w;
 }
@@ -138,7 +139,7 @@ static void allocation_recovery(void) {
     if (!rc) {
       uint64_t id = df_integer(df_span(out.data, out.size));
       df_writer remove = {0};
-      df_u8(&remove, 1);
+      df_u8(&remove, 2);
       df_u8(&remove, 4);
       df_u64(&remove, id);
       df_free(out.data);

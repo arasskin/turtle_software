@@ -3,7 +3,7 @@
 The existing DrawDo deployment is at **147.182.181.182:7777**. Its workflow and
 bootstrap instructions are in the sibling `../drawdo/.github/workflows/deploy.yml`
 and `../drawdo/deploy/`. The reusable `deploy.sh` and `package.py` here were copied
-from that deployment; the packager now reads this repository's schema directly.
+from that deployment; the package records the LBS6 protocol version, independent of app schemas.
 
 The SSH deployment user is `drawdo-deploy`. On the original development machine,
 the authorized identity is `~/.ssh/dodo`. Do not copy that private key into source
@@ -24,7 +24,7 @@ after a service restart and owners restore their namespaces.
 ## Upload, compile, and test current sources
 
 Package the current working tree's `littlebear/`, `containers/`,
-`third_party/xxhash/`, `datafriend/schema.h`, `scripts/`, and `deploy/`. Exclude
+`third_party/xxhash/`, `scripts/`, and `deploy/`. Exclude
 build output, Git metadata, credentials, and app data. Keep their relative paths:
 Littlebear uses sibling headers. Record SHA-256 hashes of the uploaded sources
 when deploying uncommitted working-tree changes; a Git commit alone is insufficient
@@ -75,7 +75,7 @@ python3 deploy/healthcheck.py --host 147.182.181.182 --port 7777
 ./examples/canvas/test --external
 ```
 
-The health check is a read-only LBS5 heartbeat. The canvas integration test proves
+The health check is a read-only LBS6 heartbeat. The canvas integration test proves
 signed writes, subscription imports, native persistence, and reconnect through
 the externally reachable endpoint. These checks serve different purposes.
 
@@ -121,6 +121,20 @@ Clients still send an LBS heartbeat at intervals shorter than Littlebear's
 authorization. See the [transport contract](../littlebear/README.md#websocket-listener)
 for binary framing and limits. Test through the final `wss://` URL after enabling
 TLS; local transport regressions do not validate a proxy or certificate setup.
+
+## Deployment on 2026-11-29
+
+- Release: `fd3ad8fb313793379345fd16acb8aae415e9904f-1796002378-1` (LBS6; no application attribute schema).
+- Source build: `/opt/littlebear/incoming/source-fd3ad8fb313793379345fd16acb8aae415e9904f-1796002378-1/`.
+- `SOURCE_MANIFEST.json` records all 69 uploaded source files; every hash was
+  verified before the host build. This release includes uncommitted source changes.
+- Server binary SHA-256: `494ec4cc00fe73c11c60cb1508175afd490b5773718c13103f29eb2018aa1a78`.
+- Previous release retained: `fd3ad8fb313793379345fd16acb8aae415e9904f-1793559355-1`.
+- Host component, signed TCP, delivery, and WebSocket tests passed before activation.
+- Service restart, local and public LBS6 heartbeats, and an external Dart/native
+  signed create/update/delete test all passed. The sync test included `UINT32_MAX`
+  as an attribute absent from the app enum and used only an ephemeral test identity.
+- Existing listener (`0.0.0.0:7777`) and values-cache path were preserved.
 
 ## Deployment on 2026-10-28
 

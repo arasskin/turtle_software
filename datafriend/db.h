@@ -1,7 +1,6 @@
 #ifndef DATAFRIEND_DB_H
 #define DATAFRIEND_DB_H
 #include "core.h"
-#include "schema.h"
 #include <stdbool.h>
 #include <string.h>
 #ifdef __cplusplus
@@ -73,7 +72,7 @@ static inline df_match_term df_const(df_value v) {
 static inline df_match_term df_id(uint32_t n) { return df_const(df_entity(n)); }
 typedef struct df_match {
   df_match_term entity;
-  uint32_t attribute;
+  uint32_t attribute; /* Application-owned nonzero ID; no enum registration required. */
   df_match_term value;
   bool project;
 } df_match;

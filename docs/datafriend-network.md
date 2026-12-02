@@ -127,8 +127,8 @@ creation across threads/processes and atomically writes/verifies ciphertext.
 These are protected-at-rest Ed25519 identities, not hardware-only Ed25519 signing.
 Seeds are loaded into Datafriend memory for signing and owned secret buffers are
 wiped on close. Platform APIs may make internal copies. Monocypher 4.0.3 supplies
-portable RFC 8032 signing; native code restricts signing to this key's LBS5 write
-envelope and current schema. There is no plaintext-file fallback. Persistent
+portable RFC 8032 signing; native code restricts signing to this key's LBS6 write
+envelope. There is no plaintext-file fallback. Persistent
 identity storage is currently supported on Apple and Android; other hosts fail
 closed, while explicit ephemeral test identities work on Linux. Key recovery,
 export, cross-device transfer and rotation remain separate future features.
@@ -232,7 +232,7 @@ to the outer sync envelope.
 
 Each apply request includes that challenge, the next uint64 sequence, and an
 Ed25519 signature over the complete preceding request body: protocol/version,
-request ID, channel ID, operation, public-key namespace, schema, boot nonce, revision, changes, challenge
+request ID, channel ID, operation, public-key namespace, boot nonce, revision, changes, challenge
 and sequence. The server verifies against the full namespace public key. It
 consumes the sequence before entering storage, even if a validly signed request
 is stale or its storage operation fails. Reconnect/reconcile after a lost reply;
@@ -280,15 +280,14 @@ benchmark work, rather than claims established by the correctness tests.
 ## Envelope
 
 All integers use network byte order. Each TCP message has a uint32 byte length.
-Request body: `LBS5` magic (three ASCII bytes and byte 5), uint32 request ID,
-uint32 channel ID, uint8 operation, length-prefixed public-key namespace/schema,
+Request body: `LBS6` magic (three ASCII bytes and byte 6), uint32 request ID,
+uint32 channel ID, uint8 operation, length-prefixed public-key namespace,
 uint64 boot nonce, uint64 revision, length-prefixed payload. Request IDs are
 nonzero; channel IDs are nonzero except for connection heartbeats. Channels stay
 bound to their namespace until channel close/disconnect. Apply requests append 32
 challenge bytes, a uint64 sequence and a 64-byte detached signature; other requests
-have no auth trailer. The signed bytes run from `LBS5` through the sequence,
-including both IDs and excluding the outer frame length and signature. The schema
-is the generated shared attribute fingerprint. Older envelopes are rejected.
+have no auth trailer. The signed bytes run from `LBS6` through the sequence,
+including both IDs and excluding the outer frame length and signature. There is no application schema field. Older envelopes are rejected.
 
 | Operation | Payload / behavior |
 | --- | --- |
@@ -335,7 +334,7 @@ remains stateless between reconciliation messages. Record fetch replies carry
 count and key/blob pairs. The server validates apply syntax and fingerprints
 before mutation and rejects duplicate keys.
 
-The C ABI's existing version-1 `df_call` adds operation 14 (network command plus
+The C ABI's existing version-2 `df_call` adds operation 14 (network command plus
 blob) and 15 (stage/apply a pulled page, returning changed subscription IDs).
 Network commands: 0 begin, 1 reconcile, 2 next push page, 3 next fetch page
 (one-byte final-page flag then count/keys), 4 cancel, 5 begin from a server opening.

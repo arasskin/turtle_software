@@ -3,7 +3,6 @@ JOBS ?= 2
 .DEFAULT_GOAL := native
 .PHONY: native test native-test sanitize clean
 native:
-	python3 tool/generate_attributes.py --check
 	cmake -S . -B $(BUILD) -DCMAKE_BUILD_TYPE=Release
 	cmake --build $(BUILD) -j $(JOBS)
 test native-test: native

@@ -1,7 +1,6 @@
 /* Linux transport: one io_uring completion loop for sockets and file storage. */
 #define _GNU_SOURCE
 #include "../containers/map.h"
-#include "../datafriend/schema.h"
 #include "storage_uring.h"
 #include <arpa/inet.h>
 #include <netinet/tcp.h>
@@ -169,7 +168,7 @@ static bool frame(loop *s, client *c, uint32_t request, uint32_t id, lb_bytes re
   c->sent = 0;
   return !c->output.failed;
 }
-static bool parse_request_envelope(lb_bytes packet, lb_bytes schema, lb_request *out) {
+static bool parse_request_envelope(lb_bytes packet, lb_request *out) {
   lb_reader r = {packet, false};
   memset(out, 0, sizeof(*out));
   if (!lb_bytes_equal(lb_take(&r, sizeof(lb_envelope_magic)),
@@ -181,8 +180,6 @@ static bool parse_request_envelope(lb_bytes packet, lb_bytes schema, lb_request 
   if (!out->id || !lb_operation_supported(out->op))
     return false;
   out->public_key = lb_read_blob(&r);
-  if (!lb_bytes_equal(lb_read_blob(&r), schema))
-    return false;
   if (lb_operation_connection_scope(out->op)) {
     if (out->channel || out->public_key.size)
       return false;
@@ -218,8 +215,7 @@ static void dispatch(loop *s, client *c, lb_directory *namespaces, uint64_t epoc
     c->request_id = lb_read_u32(&reader);
     c->channel_id = lb_read_u32(&reader);
   }
-  if (!parse_request_envelope(lb_buffer_bytes(&c->input),
-                lb_bytes_make(DATAFRIEND_SCHEMA, sizeof(DATAFRIEND_SCHEMA) - 1), &request))
+  if (!parse_request_envelope(lb_buffer_bytes(&c->input), &request))
     goto reject;
   if (!lb_operation_connection_scope(request.op)) {
     uint8_t name[16];

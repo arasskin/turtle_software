@@ -1,6 +1,7 @@
 /* Run against the production server via scripts/test_native_sync.py. */
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#include "attributes.h"
 #include "common.h"
 #include "datafriend/network.h"
 #include <time.h>
@@ -62,19 +63,19 @@ static void *store(const char *path, const char *key) {
 static void edit(void *owner, const char *text) {
   df_writer w = {0};
   df_buffer reply = {0};
-  df_u8(&w, 1);
+  df_u8(&w, 2);
   df_u8(&w, 10);
   df_u32(&w, 0);
   df_u32(&w, 1);
   df_u64(&w, 1);
-  df_blob(&w, df_text("title"));
+  df_u32(&w, DF_ATTR_TITLE);
   df_blob(&w, df_text(text));
   require(!w.failed && !df_call(owner, w.data, w.size, &reply), "edit owner");
   df_writer_free(&w);
   df_free(reply.data);
 }
 static bool equal(void *a, void *b) {
-  uint8_t request[] = {1, 12};
+  uint8_t request[] = {2, 12};
   df_buffer x = {0}, y = {0};
   require(!df_call(a, request, sizeof(request), &x) && !df_call(b, request, sizeof(request), &y),
           "export facts");

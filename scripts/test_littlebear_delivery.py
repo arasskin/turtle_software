@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True
 from test_littlebear_tcp import Signer, blob, body, connect, exchange, mutation, response, start, stop
 
 
-def run(binary, schema, shutdown=False):
+def run(binary, shutdown=False):
     xxhash = ctypes.CDLL(ctypes.util.find_library('xxhash'))
     xxhash.XXH64.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulonglong]
     xxhash.XXH64.restype = ctypes.c_ulonglong
@@ -30,11 +30,11 @@ def run(binary, schema, shutdown=False):
             abrupt = sockets.enter_context(connect(port))
             for peer in (slow, abrupt):
                 peer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
-            opening = exchange(writer, body(schema, owner.public, payload=b'LBR\3\1\0\0'))
+            opening = exchange(writer, body(owner.public, payload=b'LBR\3\1\0\0'))
             assert opening[0] == 3 and len(opening[4]) == 32
             epoch, challenge = opening[1], opening[4]
             for peer in (fast, slow, abrupt):
-                assert exchange(peer, body(schema, owner.public, 8, b'\1'))[0] == 3
+                assert exchange(peer, body(owner.public, 8, b'\1'))[0] == 3
 
             def send_update(sequence):
                 text = struct.pack('!Q', sequence) + b'x' * (60000 - 8)
@@ -43,7 +43,7 @@ def run(binary, schema, shutdown=False):
                 value = struct.pack('!Q', fingerprint) + text
                 records = struct.pack('!IQB', 1, 1, 1) + blob(value)
                 delta = struct.pack('!Q', fingerprint) + records
-                writer.sendall(blob(mutation(schema, owner, challenge, sequence, epoch, sequence,
+                writer.sendall(blob(mutation(owner, challenge, sequence, epoch, sequence,
                                              delta, operation=6)))
                 event = response(fast)
                 assert event[:3] == (5, epoch, sequence + 1), event[:3]
@@ -79,14 +79,14 @@ def run(binary, schema, shutdown=False):
                     assert struct.unpack('!Q', event[3][33:41])[0] == previous - 1
             assert saw_fallback, 'slow-peer backlog did not exercise bounded fallback'
             # Fetch the current record, then prove later deltas resume normally.
-            fetched = exchange(slow, body(schema, owner.public, 2, struct.pack('!IQ', 1, 1),
+            fetched = exchange(slow, body(owner.public, 2, struct.pack('!IQ', 1, 1),
                                          epoch, rounds))
             assert fetched[:3] == (0, epoch, rounds)
             assert fetched[3] == struct.pack('!IQ', 1, 1) + blob(value)
             delta, _ = send_update(rounds)
             event = response(slow)
             assert event[:3] == (5, epoch, rounds + 1) and event[3] == delta
-            assert exchange(slow, body(schema, owner.public, 5, b'', epoch, rounds + 1))[0] == 0
+            assert exchange(slow, body(owner.public, 5, b'', epoch, rounds + 1))[0] == 0
             send_update(rounds + 1)
             stop(process)
         finally:
@@ -99,10 +99,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('server')
     args = parser.parse_args()
-    header = Path(__file__).resolve().parents[1] / 'datafriend/schema.h'
-    schema = re.search(r'DATAFRIEND_SCHEMA\s+"([^"]+)"', header.read_text()).group(1)
-    run(str(Path(args.server).resolve()), schema)
-    run(str(Path(args.server).resolve()), schema, shutdown=True)
+    run(str(Path(args.server).resolve()))
+    run(str(Path(args.server).resolve()), shutdown=True)
     print(json.dumps({'status': 'pass', 'checks': [
         'ordered direct delivery to fast subscriber', 'isolated slow-peer overflow and recovery',
         'disconnect during shared sends', 'unsubscribe cleanup', 'shutdown with pending deliveries']}))

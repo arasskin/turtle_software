@@ -1,7 +1,6 @@
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "c_api.h"
-#include "schema.h"
 #include "codec.h"
 #include "monocypher-ed25519.h"
 #include <errno.h>
@@ -100,7 +99,7 @@ int df_identity_sign(void *handle, const uint8_t *packet, size_t size, df_buffer
   df_identity *key = handle;
   *out = (df_buffer){0};
   const char *failure = "invalid owner write envelope";
-  if (!key || !packet || size > 8 * 1024 * 1024 - 64 || size < 13 || memcmp(packet, "LBS\5", 4))
+  if (!key || !packet || size > 8 * 1024 * 1024 - 64 || size < 13 || memcmp(packet, "LBS\6", 4))
     goto fail;
   lb_reader r = {lb_bytes_make(packet + 4, size - 4), false};
   uint32_t request = lb_read_u32(&r), channel = lb_read_u32(&r);
@@ -109,9 +108,6 @@ int df_identity_sign(void *handle, const uint8_t *packet, size_t size, df_buffer
     goto fail;
   lb_bytes pub = lb_read_blob(&r);
   if (pub.size != 32 || crypto_verify32(pub.data, key->public_key))
-    goto fail;
-  if (!lb_bytes_equal(lb_read_blob(&r),
-                      lb_bytes_make(DATAFRIEND_SCHEMA, sizeof(DATAFRIEND_SCHEMA) - 1)))
     goto fail;
   lb_read_u64(&r);
   lb_read_u64(&r);

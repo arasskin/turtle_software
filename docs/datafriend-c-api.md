@@ -26,8 +26,13 @@ allocation. One store represents one namespace. Network namespaces are public
 key hex strings; local stores may have ordinary names.
 
 An entity ID and an attribute ID are both uint32. Together they identify one
-value. `schema.h` generates `DF_ATTR_*` constants from the existing schema; this
-change does not change schema IDs, fingerprints or stored data.
+value. Applications define their own stable nonzero uint32 attribute IDs; Datafriend
+stores and queries the numbers without a semantic dictionary. Zero is reserved.
+For the examples below, define a local enum:
+
+```c
+enum { DF_ATTR_KIND = 1, DF_ATTR_TITLE = 2, DF_ATTR_DONE = 3, DF_ATTR_ORDER = 4 };
+```
 
 `df_int`, `df_bool`, `df_real`, `df_entity`, `df_string`, `df_string_z` and
 `df_bytes_value` construct typed values. `df_encoded` accepts opaque already

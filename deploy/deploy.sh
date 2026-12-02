@@ -22,7 +22,7 @@ test -f "$archive"
 mkdir "$release"
 tar --extract --gzip --file="$archive" --directory="$release" --no-same-owner
 test -x "$release/littlebear/build/server"
-test -f "$release/SCHEMA"
+test "$(cat "$release/PROTOCOL")" = LBS6
 (cd "$release" && sha256sum --check SHA256SUMS)
 # Reject cross-built binaries before disturbing the running service.
 python3 - "$release/littlebear/build/server" <<'PY'

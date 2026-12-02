@@ -33,7 +33,7 @@ def batch(records):
     return bytes(result)
 
 
-def run(binary, schema, shutdown):
+def run(binary, shutdown):
     with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as sockets:
         process, port = start(binary, directory)
         try:
@@ -43,10 +43,10 @@ def run(binary, schema, shutdown):
                 peer = sockets.enter_context(connect(port))
                 peer.settimeout(15)
                 signer = Signer(seed)
-                opening = exchange(peer, body(schema, signer.public, payload=b'LBR\3\1\0\0'))
+                opening = exchange(peer, body(signer.public, payload=b'LBR\3\1\0\0'))
                 assert opening[0] == 3
                 clients.append(peer)
-                packets.append(blob(mutation(schema, signer, opening[4], 0, opening[1], 0, payload)))
+                packets.append(blob(mutation(signer, opening[4], 0, opening[1], 0, payload)))
             # Queue input on every connection before resuming the server. A
             # whole batch need not fit in a host's socket buffers while the
             # receiver is stopped; finish partial sends together after resume.
@@ -92,7 +92,7 @@ def run(binary, schema, shutdown):
                     result = response(peer)
                     assert result[0] == 0, f'capacity caused a wire retry: {result[0]}'
             with connect(port) as peer:
-                assert exchange(peer, body(schema, b'', 7, b'', channel=0))[0] == 0
+                assert exchange(peer, body(b'', 7, b'', channel=0))[0] == 0
             stop(process)
         finally:
             if process.poll() is None:
@@ -105,10 +105,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('server')
     args = parser.parse_args()
-    header = Path(__file__).resolve().parents[1] / 'datafriend/schema.h'
-    schema = re.search(r'DATAFRIEND_SCHEMA\s+"([^"]+)"', header.read_text()).group(1)
-    run(os.path.abspath(args.server), schema, False)
-    run(os.path.abspath(args.server), schema, True)
+    run(os.path.abspath(args.server), False)
+    run(os.path.abspath(args.server), True)
     print(json.dumps({'status': 'pass', 'checks': [
         '192 simultaneous signed write batches', 'no capacity retry responses',
         'disconnected writers and waiter cleanup', 'shutdown during storage pressure']}))
