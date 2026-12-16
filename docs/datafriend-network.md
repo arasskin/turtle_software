@@ -127,8 +127,11 @@ creation across threads/processes and atomically writes/verifies ciphertext.
 These are protected-at-rest Ed25519 identities, not hardware-only Ed25519 signing.
 Seeds are loaded into Datafriend memory for signing and owned secret buffers are
 wiped on close. Platform APIs may make internal copies. Monocypher 4.0.3 supplies
-portable RFC 8032 signing; native code restricts signing to this key's LBS6 write
-envelope. There is no plaintext-file fallback. Persistent
+portable RFC 8032 signing; `df_identity_sign` restricts signing to this key's LBS6 write
+envelope. `df_identity_sign_message` separately signs application messages inside
+a `DFM1` envelope with a length-prefixed context and body. Application signatures
+cannot be replayed as Littlebear writes; the application verifies its context,
+recipient permissions, freshness and replay protection. There is no plaintext-file fallback. Persistent
 identity storage is currently supported on Apple and Android; other hosts fail
 closed, while explicit ephemeral test identities work on Linux. Key recovery,
 export, cross-device transfer and rotation remain separate future features.

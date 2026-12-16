@@ -91,6 +91,22 @@ int main() {
     check(df_identity_sign(first, reinterpret_cast<const uint8_t *>(bad.data()), bad.size(),
                            &error.out) != 0);
   }
+  const std::string context = "icare.push.v1.POST/v1/notify", message = "request";
+  buffer app_proof;
+  check(df_identity_sign_message(first, (const uint8_t *)context.data(), context.size(),
+                                (const uint8_t *)message.data(), message.size(), &app_proof.out) == 0);
+  lb_buffer framed{};
+  lb_append(&framed, "DFM1", 4);
+  lb_blob(&framed, lb_bytes_make(context.data(), context.size()));
+  lb_blob(&framed, lb_bytes_make(message.data(), message.size()));
+  check(crypto_ed25519_check(app_proof.out.data, a.out.data, framed.data, framed.size) == 0);
+  check(crypto_ed25519_check(app_proof.out.data, a.out.data,
+                            (const uint8_t *)message.data(), message.size()) != 0);
+  framed.data[8] ^= 1;
+  check(crypto_ed25519_check(app_proof.out.data, a.out.data, framed.data, framed.size) != 0);
+  lb_buffer_free(&framed);
+  buffer bad_context;
+  check(df_identity_sign_message(first, nullptr, 0, nullptr, 0, &bad_context.out) != 0);
   buffer invalid;
   check(!df_identity_open(reinterpret_cast<const uint8_t *>("../bad"), 6, 0, &invalid.out));
   df_identity_close(first);

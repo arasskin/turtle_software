@@ -19,6 +19,11 @@ DF_API void* df_identity_open(const uint8_t* alias, size_t size, int ephemeral, 
 // Only signs an LBS6 write envelope matching this key.
 // Returns owned 64-byte Ed25519 signature, or error. Calls must be serialized.
 DF_API int df_identity_sign(void* identity, const uint8_t* message, size_t size, df_buffer* reply);
+// Signs DFM1 || BE32(context size) || context || BE32(message size) || message.
+// Domain separation prevents application signatures from authorizing LBS writes.
+// Context: 1..128 bytes, message: at most 64 KiB. Same ownership as identity_sign.
+DF_API int df_identity_sign_message(void* identity, const uint8_t* context, size_t context_size,
+                                   const uint8_t* message, size_t size, df_buffer* reply);
 // Wipes the in-memory key. Does not delete the stored identity.
 DF_API void df_identity_close(void* identity);
 // Numeric binding ABI version, independent of application attributes.

@@ -128,6 +128,30 @@ fail:
   error(out, failure);
   return 1;
 }
+int df_identity_sign_message(void *handle, const uint8_t *context, size_t context_size,
+                             const uint8_t *message, size_t size, df_buffer *out) {
+  df_identity *key = handle;
+  *out = (df_buffer){0};
+  if (!key || !context || !context_size || context_size > 128 ||
+      (!message && size) || size > 65536) {
+    error(out, "invalid application signing input");
+    return 1;
+  }
+  lb_buffer packet = {0};
+  lb_append(&packet, "DFM1", 4);
+  lb_blob(&packet, lb_bytes_make(context, context_size));
+  lb_blob(&packet, lb_bytes_make(message, size));
+  out->data = packet.failed ? NULL : malloc(64);
+  if (!out->data) {
+    lb_buffer_free(&packet);
+    error(out, "out of memory");
+    return 1;
+  }
+  crypto_ed25519_sign(out->data, key->secret, packet.data, packet.size);
+  out->size = 64;
+  lb_buffer_free(&packet);
+  return 0;
+}
 void df_identity_close(void *handle) {
   if (handle) {
     crypto_wipe(handle, sizeof(df_identity));
