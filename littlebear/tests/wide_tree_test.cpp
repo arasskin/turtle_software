@@ -11,20 +11,20 @@ bool operator==(ct_record a, ct_record b) {
 
 namespace {
 struct controlled_allocator {
-  ct_pool *pool;
+  lb_rank_arenas *arenas;
   size_t *budget;
 };
-void *allocate(void *context, size_t bytes) {
+void *allocate(void *context, unsigned rank, size_t bytes) {
   auto *a = static_cast<controlled_allocator *>(context);
   if (*a->budget != SIZE_MAX) {
     if (!*a->budget)
       return nullptr;
     --*a->budget;
   }
-  return ct_pool_allocate(a->pool, bytes);
+  return lb_index_allocate(a->arenas, rank, bytes);
 }
-void release(void *context, void *p, size_t bytes) {
-  ct_pool_deallocate(static_cast<controlled_allocator *>(context)->pool, p, bytes);
+void release(void *context, unsigned rank, void *p, size_t bytes) {
+  lb_index_release(static_cast<controlled_allocator *>(context)->arenas, rank, p, bytes);
 }
 uint64_t ranks(uint64_t k) { return k == UINT64_MAX ? 0 : lb_key_hash(k); }
 ct_record entry(uint64_t k) { return {k, k ^ 73, lb_key_hash(k ^ 123)}; }
@@ -32,6 +32,37 @@ std::vector<ct_record> snapshot(const ct_tree *tree) {
   std::vector<ct_record> records(ct_node_count(tree->root));
   CHECK(ct_tree_list(tree, {}, records.data(), records.size()) == records.size());
   return records;
+}
+
+void check_empty(lb_rank_arenas &arenas) {
+  lb_rank_arenas_destroy(&arenas);
+  for (const auto &pool : arenas.by_rank)
+    CHECK(!pool.stats.live_bytes && !pool.stats.reserved_bytes);
+}
+
+// A maximum-rank key creates one node at each rank. Two namespaces share
+// those chunks, and destroying either tree must leave the other intact.
+void rank_placement() {
+  lb_rank_arenas arenas{};
+  lb_rank_arenas_init(&arenas, nullptr);
+  auto a = lb_index_create(&arenas), b = lb_index_create(&arenas);
+  auto first = lb_index_view(&a), second = lb_index_view(&b);
+  first.key_hash = second.key_hash = ranks;
+  CHECK(ct_tree_set(&first, entry(UINT64_MAX)) == 1);
+  CHECK(first.rank + 1 == CT_TREE_RANK_COUNT);
+  CHECK(ct_tree_set(&second, entry(UINT64_MAX)) == 1);
+  const size_t bytes = sizeof(ct_node) + 4 * sizeof(ct_slot);
+  for (const auto &pool : arenas.by_rank) {
+    CHECK(pool.stats.live_bytes == 2 * bytes);
+    CHECK(pool.stats.chunk_allocations == 1);
+  }
+  CHECK(ct_tree_erase(&first, UINT64_MAX) == 1);
+  for (const auto &pool : arenas.by_rank)
+    CHECK(pool.stats.live_bytes == bytes);
+  CHECK(ct_tree_validate(&second) && ct_node_count(second.root) == 1);
+  ct_tree_destroy(&first);
+  ct_tree_destroy(&second);
+  check_empty(arenas);
 }
 
 // Fail each allocation along successful insert/delete paths, including joining
@@ -48,11 +79,11 @@ void failures() {
       const uint64_t key = trial == 0 ? UINT64_MAX : removing ? base[trial].key : rng();
       bool completed = false;
       for (size_t allowed = 0; allowed < 64 && !completed; ++allowed) {
-        ct_pool pool{};
-        ct_pool_init(&pool, nullptr);
+        lb_rank_arenas arenas{};
+        lb_rank_arenas_init(&arenas, nullptr);
         size_t budget = SIZE_MAX;
         {
-          controlled_allocator allocator{&pool, &budget};
+          controlled_allocator allocator{&arenas, &budget};
           ct_tree tree{};
           tree.key_hash = ranks;
           tree.allocator = {&allocator, allocate, release};
@@ -85,10 +116,7 @@ void failures() {
           CHECK(snapshot(&tree) == expected);
           ct_tree_destroy(&tree);
         }
-        CHECK(pool.stats.live_bytes == 0);
-        ct_pool_trim(&pool);
-        CHECK(pool.stats.reserved_bytes == 0);
-        ct_pool_destroy(&pool);
+        check_empty(arenas);
       }
       CHECK(completed);
     }
@@ -98,9 +126,9 @@ void failures() {
 }
 
 void model() {
-  ct_pool pool{};
-  ct_pool_init(&pool, nullptr);
-  auto h = lb_index_create(&pool);
+  lb_rank_arenas arenas{};
+  lb_rank_arenas_init(&arenas, nullptr);
+  auto h = lb_index_create(&arenas);
   std::map<uint64_t, ct_record> expected;
   std::mt19937_64 rng(857);
   for (size_t i = 0; i < 20000; ++i) {
@@ -151,13 +179,12 @@ void model() {
     }
   }
   lb_index_destroy(&h);
-  CHECK(!h.root && pool.stats.live_bytes == 0);
-  ct_pool_trim(&pool);
-  CHECK(pool.stats.reserved_bytes == 0);
-  ct_pool_destroy(&pool);
+  CHECK(!h.root);
+  check_empty(arenas);
 }
 } // namespace
 int main() {
+  rank_placement();
   failures();
   model();
   std::puts(

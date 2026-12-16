@@ -6,33 +6,29 @@ and completion adapter. The storage API uses namespace functions and explicit
 lifetime management; the dense directory owns its backing arrays through C++.
 
 The index uses the shared ClojureDart-derived hash-ranked wide tree through
-`index.h`, with one size-class slab pool per store.
-The generic implementation lives in `datafriend/include/datafriend/` and
+`index.h`, with one arena per rank shared by all namespaces in a store.
+The generic implementation lives in `containers/tree.h` and
 requires no Dart runtime or OpenSSL. The value-file allocator and I/O state
 machine retain their existing formats and completion rules.
 
 Each leaf entry contains a 64-bit key, packed value-file reference and cached
 fingerprint. Internal nodes hold separators and direct child pointers. Every
 node has a count/XOR summary. Stable key ranks use XXH64(seed 0) over the
-big-endian 8-byte key, grouped in four trailing-zero bits. Replacements preserve
+big-endian 8-byte key. The low 32 bits determine the rank, with one level
+for every four trailing zero bits. Ranks range from 0 to 8. Replacements preserve
 rank and topology. `record_index` exposes size, selection by ordinal, range
 count/XOR, bounded enumeration and count-balanced split keys.
 
 Namespace headers are relocatable, non-owning 24-byte records: root pointer,
-allocator pointer and root rank. The namespace directory uses vendored
-`ankerl::unordered_dense` v5.1.0, with a separate group index and a dense array of
-40-byte key/header pairs. It reuses the fingerprint's low half for hashing and
-compares both halves for equality.
-The storage owner destroys all roots before destroying their shared pool,
-including the ordinary all-ones namespace key. A temporary stack view accesses
-the shared implementation; it does not allocate a tree object per namespace.
+allocator pointer and root rank. The namespace directory uses a dense entry array
+and 32-bit linear probing indices. The store destroys all roots before
+destroying the rank arenas. A temporary stack view accesses each tree.
 
-Slabs are 64 KiB and allocated lazily by node capacity class. Each class retains
-one empty slab; larger requests above 4 KiB use malloc. The pool's `stats()`
-reports live requested bytes and whole reserved slabs, including holes, and
-`trim()` releases retained empty slabs. Partial slabs remain available for reuse.
-The old binary node arena and separate fingerprint mapping are no longer
-allocated by storage. They remain in the repository for reference tests.
+Each rank arena has a pool of size classes. A size class acquires aligned
+64 KiB chunks on demand, subdivides them into equal-sized slabs and retains
+at most one empty chunk. A node occupies one slab. Requests above 4 KiB
+go to malloc. Each pool tracks requested and reserved bytes separately.
+`ct_pool_trim` releases retained empty chunks.
 
 ## Scope and record format
 

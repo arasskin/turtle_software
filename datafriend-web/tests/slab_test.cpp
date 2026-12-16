@@ -13,10 +13,10 @@ int main() {
     datafriend::slab_pool pool;
     std::vector<size_t> sizes;
     for(size_t cap=4;cap<1500;cap+=std::max<size_t>(1,cap/4)) sizes.push_back(24+8*cap);
-    struct block { void* p=nullptr; size_t bytes=0; uint8_t marker=0; };
-    std::vector<block> live(4000);
+    struct slab { void* p=nullptr; size_t bytes=0; uint8_t marker=0; };
+    std::vector<slab> live(4000);
     std::mt19937_64 rng(735);
-    auto release=[&](block& b) {
+    auto release=[&](slab& b) {
       if(!b.p) return;
       const auto* p=static_cast<uint8_t*>(b.p);
       for(size_t i=0;i<b.bytes;++i) require(p[i]==b.marker,"slab overlap/corruption");
@@ -28,21 +28,21 @@ int main() {
       b.p=pool.allocate(b.bytes);
       require(reinterpret_cast<uintptr_t>(b.p)%8==0,"slab alignment");
       std::memset(b.p,b.marker,b.bytes);
-      if(step%1000==0) pool.trim(); // must preserve every live block
+      if(step%1000==0) pool.trim(); // must preserve every live slab
     }
     for(auto& b:live) release(b);
     require(pool.stats().live_bytes==0 && pool.stats().fallback_live_bytes==0,"slab leak");
-    require(pool.stats().slab_frees>0 && pool.stats().fallback_allocations>0,"unexercised paths");
-    pool.trim(); require(pool.stats().reserved_bytes==0,"trim retained slabs");
-    // Fill multiple slabs in one class, release/reuse without a system allocation.
-    std::vector<void*> blocks;
-    for(size_t i=0;i<3000;++i) blocks.push_back(pool.allocate(56));
-    pool.deallocate(blocks[100],56);
-    const auto allocs=pool.stats().slab_allocations;
-    blocks[100]=pool.allocate(56);
-    require(pool.stats().slab_allocations==allocs,"free slot not reused");
-    for(auto* p:blocks) pool.deallocate(p,56);
-    require(pool.stats().reserved_bytes==datafriend::slab_pool::slab_bytes,"empty slab cache is unbounded");
+    require(pool.stats().chunk_frees>0 && pool.stats().fallback_allocations>0,"unexercised paths");
+    pool.trim(); require(pool.stats().reserved_bytes==0,"trim retained chunks");
+    // Fill multiple chunks in one class, release/reuse without a system allocation.
+    std::vector<void*> slabs;
+    for(size_t i=0;i<3000;++i) slabs.push_back(pool.allocate(56));
+    pool.deallocate(slabs[100],56);
+    const auto allocs=pool.stats().chunk_allocations;
+    slabs[100]=pool.allocate(56);
+    require(pool.stats().chunk_allocations==allocs,"free slab not reused");
+    for(auto* p:slabs) pool.deallocate(p,56);
+    require(pool.stats().reserved_bytes==datafriend::slab_pool::chunk_bytes,"empty chunk cache is unbounded");
     pool.trim();
     {
       datafriend::wide_tree reference(key_hash);
@@ -54,7 +54,7 @@ int main() {
         temporary.validate();
       }
       pool.trim(); survivor.validate();
-      require(survivor.list({},SIZE_MAX)==reference.list({},SIZE_MAX),"shared slab lifetime");
+      require(survivor.list({},SIZE_MAX)==reference.list({},SIZE_MAX),"shared pool lifetime");
       require(survivor.shape_digest()==reference.shape_digest(),"allocator changed shape");
       require(survivor.allocations().copied_bytes==reference.allocations().copied_bytes,"allocator changed copies");
       survivor.erase(key_hash(71)); survivor.set(datafriend::record{UINT64_MAX,7,7});

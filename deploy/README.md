@@ -122,6 +122,14 @@ authorization. See the [transport contract](../littlebear/README.md#websocket-li
 for binary framing and limits. Test through the final `wss://` URL after enabling
 TLS; local transport regressions do not validate a proxy or certificate setup.
 
+## Deployment on 2026-12-15
+
+- Release `223367511d834fb2f2518ac669fb196d25c03014-1797387437-1` uses one arena per tree rank, shared across namespaces. LBS6 and the TCP listener are unchanged.
+- Source build `/opt/littlebear/incoming/source-223367511d834fb2f2518ac669fb196d25c03014-1797387437-1/` includes uncommitted allocator and test changes. All 69 file hashes in `SOURCE_MANIFEST.json` were verified before the build.
+- Server binary SHA-256 `29639ee3d1ea84bbfb85d6909d5e5d27d7dd5341bc9b5b5a9aafe2af77a0aee2`.
+- The previous release `fd3ad8fb313793379345fd16acb8aae415e9904f-1796002378-1` remains available for rollback.
+- Linux component, signed TCP, delivery and WebSocket tests passed. Local and external heartbeats passed after restart. Two independent native clients synced in both directions and converged after offline edits and reconnect.
+
 ## Deployment on 2026-11-29
 
 - Release: `fd3ad8fb313793379345fd16acb8aae415e9904f-1796002378-1` (LBS6; no application attribute schema).

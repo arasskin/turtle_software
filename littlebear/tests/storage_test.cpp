@@ -221,7 +221,8 @@ void index_failure() {
   fail_index_allocation = true;
   CHECK(drive(&r).code == lb_error_no_memory);
   CHECK(lb_store_lookup_namespace(&f.s, A) == lb_presence_empty);
-  CHECK(f.s.nodes.stats.live_bytes == 0 && f.s.nodes.stats.reserved_bytes == 0);
+  for (const auto &pool : f.s.arenas.by_rank)
+    CHECK(pool.stats.live_bytes == 0 && pool.stats.reserved_bytes == 0);
   fail_index_allocation = false;
   put(&f.s, A, 1, "old");
   CHECK(offset(&f.s, A, 1) == failed_offset);
@@ -233,7 +234,8 @@ void index_failure() {
   CHECK(lb_store_create_namespace(&f.s, lb_namespace{UINT64_MAX, UINT64_MAX}).code == lb_error_ok);
   put(&f.s, lb_namespace{UINT64_MAX, UINT64_MAX}, UINT64_MAX, "special");
   CHECK(lb_store_destroy(&f.s).code == lb_error_ok);
-  CHECK(f.s.nodes.stats.live_bytes == 0 && f.s.nodes.stats.reserved_bytes == 0);
+  for (const auto &pool : f.s.arenas.by_rank)
+    CHECK(pool.stats.live_bytes == 0 && pool.stats.reserved_bytes == 0);
   destroy(&f);
 }
 void deletion_failure() {
@@ -252,22 +254,23 @@ void deletion_failure() {
   }
   bool failed = false;
   for (auto key : keys) {
-    // Occupy the pool's spare blocks and deny new system allocations. This
-    // forces a joining deletion to fail without depending on slab occupancy.
-    std::vector<std::pair<void *, size_t>> held;
+    // Exhaust the free slabs at each rank to force a joining deletion to fail.
+    struct held_slab { ct_pool *pool; void *memory; size_t bytes; };
+    std::vector<held_slab> held;
     fail_index_allocation = true;
     for (size_t cap = 4; 24 + 8 * cap <= 4096; cap += std::max<size_t>(1, cap / 4)) {
       const auto bytes = 24 + 8 * cap;
-      while (auto *block = ct_pool_allocate(&f.s.nodes, bytes))
-        held.emplace_back(block, bytes);
+      for (auto &pool : f.s.arenas.by_rank)
+        while (auto *slab = ct_pool_allocate(&pool, bytes))
+          held.push_back({&pool, slab, bytes});
     }
     auto *index = lb_directory_get(&f.s.namespaces, A);
     auto tree = lb_index_view(index);
     std::vector<ct_record> before(ct_node_count(index->root));
     CHECK(ct_tree_list(&tree, {}, before.data(), before.size()) == before.size());
     const auto erased = lb_store_erase_record(&f.s, A, key);
-    for (auto [block, bytes] : held)
-      ct_pool_deallocate(&f.s.nodes, block, bytes);
+    for (auto [pool, slab, bytes] : held)
+      ct_pool_deallocate(pool, slab, bytes);
     fail_index_allocation = false;
     if (erased.code == lb_error_no_memory) {
       tree = lb_index_view(index);

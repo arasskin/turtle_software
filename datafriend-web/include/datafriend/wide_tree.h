@@ -23,14 +23,14 @@ template <class Allocator = malloc_nodes, bool TrackAllocations = true> class ba
   Allocator allocator_;
   ct_tree_stats stats_{};
   ct_tree tree_{};
-  static void *allocate(void *p, size_t n) {
+  static void *allocate(void *p, unsigned, size_t n) {
     try {
       return static_cast<Allocator *>(p)->allocate(n);
     } catch (const std::bad_alloc &) {
       return nullptr;
     }
   }
-  static void release(void *p, void *memory, size_t n) {
+  static void release(void *p, unsigned, void *memory, size_t n) {
     static_cast<Allocator *>(p)->deallocate(memory, n);
   }
   static ct_range bounds(key_range r) { return {r.low, r.high.value_or(0), r.high.has_value()}; }

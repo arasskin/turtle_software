@@ -9,7 +9,7 @@ using model_key = std::pair<uint64_t, uint64_t>;
 using model = std::map<model_key, lb_index>;
 model_key pair(lb_namespace k) { return {k.high64, k.low64}; }
 bool same(lb_index a, lb_index b) {
-  return a.root == b.root && a.node_allocator == b.node_allocator && a.rank == b.rank;
+  return a.root == b.root && a.arenas == b.arenas && a.rank == b.rank;
 }
 void verify(lb_directory *t, const model &expected) {
   CHECK(t->count == expected.size());
@@ -227,12 +227,12 @@ void grows_past_former_limit() {
   lb_directory_destroy(&t);
 }
 void actual_namespaces() {
-  ct_pool nodes{};
-  ct_pool_init(&nodes, nullptr);
+  lb_rank_arenas arenas{};
+  lb_rank_arenas_init(&arenas, nullptr);
   auto t = lb_directory_create(1, ct_system_allocate);
   const lb_namespace a{1, 2}, b{3, 4};
-  CHECK(lb_directory_insert(&t, a, lb_index_create(&nodes)));
-  CHECK(lb_directory_insert(&t, b, lb_index_create(&nodes)));
+  CHECK(lb_directory_insert(&t, a, lb_index_create(&arenas)));
+  CHECK(lb_directory_insert(&t, b, lb_index_create(&arenas)));
   CHECK(lb_index_set(lb_directory_get(&t, a), 10, 11, UINT64_MAX) == 1);
   CHECK(lb_index_set(lb_directory_get(&t, b), 20, 22, UINT64_MAX) == 1);
   CHECK(lb_directory_reserve(&t, 16));
@@ -248,10 +248,9 @@ void actual_namespaces() {
   lb_directory_clear(&t);
   CHECK(lb_directory_get(&t, b) == nullptr);
   lb_directory_destroy(&t);
-  CHECK(nodes.stats.live_bytes == 0);
-  ct_pool_trim(&nodes);
-  CHECK(nodes.stats.reserved_bytes == 0);
-  ct_pool_destroy(&nodes);
+  lb_rank_arenas_destroy(&arenas);
+  for (const auto &pool : arenas.by_rank)
+    CHECK(pool.stats.live_bytes == 0 && pool.stats.reserved_bytes == 0);
 }
 } // namespace table_tests
 int main() {

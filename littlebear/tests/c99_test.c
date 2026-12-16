@@ -17,14 +17,14 @@ static uint64_t random_word(void) {
   return random_state;
 }
 static void model(void) {
-  ct_pool pool;
+  lb_rank_arenas arenas;
   lb_index index;
   ct_record expected[2048];
   bool present[2048] = {false};
   size_t step, i;
   ct_range all = {0, 0, false};
-  ct_pool_init(&pool, NULL);
-  index = lb_index_create(&pool);
+  lb_rank_arenas_init(&arenas, NULL);
+  index = lb_index_create(&arenas);
   for (step = 0; step < 20000; ++step) {
     size_t k = (size_t)(random_word() % 2048);
     ct_record r = {k, random_word() | 1, random_word()};
@@ -64,9 +64,11 @@ static void model(void) {
     CHECK(out.size >= 4 && !memcmp(bytes, "LBR\3", 4));
   }
   lb_index_destroy(&index);
-  CHECK(pool.stats.live_bytes == 0);
-  ct_pool_destroy(&pool);
-  CHECK(pool.stats.reserved_bytes == 0);
+  lb_rank_arenas_destroy(&arenas);
+  for (i = 0; i < CT_TREE_RANK_COUNT; ++i) {
+    CHECK(arenas.by_rank[i].stats.live_bytes == 0);
+    CHECK(arenas.by_rank[i].stats.reserved_bytes == 0);
+  }
 }
 static lb_buffer batch(uint64_t id, const char *value) {
   lb_buffer fact = {0}, hashed = {0}, out = {0};

@@ -4,9 +4,9 @@
 #include <vector>
 
 int main() {
-  ct_pool nodes{};
-  ct_pool_init(&nodes, nullptr);
-  auto a = lb_index_create(&nodes), b = lb_index_create(&nodes);
+  lb_rank_arenas arenas{};
+  lb_rank_arenas_init(&arenas, nullptr);
+  auto a = lb_index_create(&arenas), b = lb_index_create(&arenas);
   std::set<uint64_t> expected_have, expected_need, got_have, got_need;
   for (uint64_t i = 1; i < 4000; ++i) {
     const uint64_t id = i, hash = lb_key_hash(i);
@@ -60,7 +60,7 @@ int main() {
   CHECK(ct_tree_validate(&av) && ct_tree_validate(&bv));
   lb_index_destroy(&a);
   lb_index_destroy(&b);
-  ct_pool_destroy(&nodes);
+  lb_rank_arenas_destroy(&arenas);
   std::puts("PASS: key-ordered wide-tree reconciliation with independent hashes and 100 same-key "
             "content edits");
 }

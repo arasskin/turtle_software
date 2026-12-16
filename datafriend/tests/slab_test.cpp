@@ -28,14 +28,14 @@ int main() {
     std::vector<size_t> sizes;
     for (size_t cap = 4; cap < 1500; cap += std::max<size_t>(1, cap / 4))
       sizes.push_back(24 + 8 * cap);
-    struct block {
+    struct slab {
       void *p = nullptr;
       size_t bytes = 0;
       uint8_t marker = 0;
     };
-    std::vector<block> live(4000);
+    std::vector<slab> live(4000);
     std::mt19937_64 rng(735);
-    auto release = [&](block &b) {
+    auto release = [&](slab &b) {
       if (!b.p)
         return;
       const auto *p = static_cast<uint8_t *>(b.p);
@@ -53,37 +53,37 @@ int main() {
       require(b.p && reinterpret_cast<uintptr_t>(b.p) % 8 == 0, "slab alignment");
       std::memset(b.p, b.marker, b.bytes);
       if (step % 1000 == 0)
-        ct_pool_trim(&pool); // must preserve every live block
+        ct_pool_trim(&pool); // must preserve every live slab
     }
     for (auto &b : live)
       release(b);
     require(pool.stats.live_bytes == 0 && pool.stats.fallback_live_bytes == 0, "slab leak");
-    require(pool.stats.slab_frees > 0 && pool.stats.fallback_allocations > 0, "unexercised paths");
+    require(pool.stats.chunk_frees > 0 && pool.stats.fallback_allocations > 0, "unexercised paths");
     ct_pool_trim(&pool);
-    require(pool.stats.reserved_bytes == 0, "trim retained slabs");
-    // Fill multiple slabs in one class, release/reuse without a system allocation.
-    std::vector<void *> blocks;
+    require(pool.stats.reserved_bytes == 0, "trim retained chunks");
+    // Fill multiple chunks in one class, release/reuse without a system allocation.
+    std::vector<void *> slabs;
     for (size_t i = 0; i < 3000; ++i)
-      blocks.push_back(ct_pool_allocate(&pool, 56));
-    ct_pool_deallocate(&pool, blocks[100], 56);
-    const auto allocs = pool.stats.slab_allocations;
-    blocks[100] = ct_pool_allocate(&pool, 56);
-    require(pool.stats.slab_allocations == allocs, "free slot not reused");
-    for (auto *p : blocks)
+      slabs.push_back(ct_pool_allocate(&pool, 56));
+    ct_pool_deallocate(&pool, slabs[100], 56);
+    const auto allocs = pool.stats.chunk_allocations;
+    slabs[100] = ct_pool_allocate(&pool, 56);
+    require(pool.stats.chunk_allocations == allocs, "free slab not reused");
+    for (auto *p : slabs)
       ct_pool_deallocate(&pool, p, 56);
-    require(pool.stats.reserved_bytes == CT_SLAB_BYTES, "empty slab cache is unbounded");
+    require(pool.stats.reserved_bytes == CT_CHUNK_BYTES, "empty chunk cache is unbounded");
     ct_pool_trim(&pool);
     {
       ct_tree_stats reference_stats{}, survivor_stats{};
       ct_tree reference{nullptr,
                         0,
                         key_hash,
-                        {nullptr, [](void *, size_t n) { return malloc(n); },
-                         [](void *, void *p, size_t) { free(p); }},
+                        {nullptr, [](void *, unsigned, size_t n) { return malloc(n); },
+                         [](void *, unsigned, void *p, size_t) { free(p); }},
                         &reference_stats};
       ct_node_allocator allocator{
-          &pool, [](void *p, size_t n) { return ct_pool_allocate(static_cast<ct_pool *>(p), n); },
-          [](void *p, void *b, size_t n) { ct_pool_deallocate(static_cast<ct_pool *>(p), b, n); }};
+          &pool, [](void *p, unsigned, size_t n) { return ct_pool_allocate(static_cast<ct_pool *>(p), n); },
+          [](void *p, unsigned, void *b, size_t n) { ct_pool_deallocate(static_cast<ct_pool *>(p), b, n); }};
       ct_tree survivor{nullptr, 0, key_hash, allocator, &survivor_stats};
       for (size_t i = 0; i < 2500; ++i) {
         auto r = ct_record{key_hash(i), i + 1, i + 1};
@@ -99,7 +99,7 @@ int main() {
       }
       ct_pool_trim(&pool);
       require(ct_tree_validate(&survivor), "tree validation");
-      require(snapshot(survivor) == snapshot(reference), "shared slab lifetime");
+      require(snapshot(survivor) == snapshot(reference), "shared pool lifetime");
       require(ct_tree_shape(survivor.root, survivor.rank) ==
                   ct_tree_shape(reference.root, reference.rank),
               "allocator changed shape");

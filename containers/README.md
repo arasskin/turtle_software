@@ -14,7 +14,7 @@ Consumers of `pool.h` must enable POSIX declarations before system headers
 | `buffer.h` | Binary byte buffer with sticky errors, capacity reuse and optional byte limit |
 | `map.h` | Dense `uint64_t → uintptr_t` map, 32-bit probing indices, backward-shift deletion; all 64-bit keys are valid |
 | `tree.h` | Hash-ranked wide tree with record keys, values, fingerprints, rank/select and range summaries |
-| `pool.h` | Stable-address size-class slab allocator used by tree nodes; POSIX aligned allocation |
+| `pool.h` | Size classes backed by aligned 64 KiB chunks of equal-sized slabs |
 | `arena.h` | Growable fixed-size slots with an index free list; used for value-file allocator metadata |
 | `base.h` | Small shared helpers and allocator callback type for the tree/pools |
 
@@ -22,6 +22,19 @@ Public names use `ct_` / `CT_`. Storage is explicit, functions are `static inlin
 and allocation failures return to the caller. No per-element destructors run:
 the owner releases payloads before releasing a container. Maps store non-owning
 integer/pointer values. Tree allocation is supplied through callbacks.
+
+## Tree storage
+
+A pool groups requests by size class. Each class gets 64 KiB chunks on demand.
+A chunk contains a header and equal-sized slabs. The allocator reuses freed
+slabs before issuing fresh ones and retains at most one empty chunk per class.
+Requests outside the supported classes go directly to the system allocator.
+
+The tree uses one slab for a node, including its 24-byte header and array of
+8-byte slots. A node can grow by moving to a larger slab. Littlebear gives
+each rank its own pool shared across namespaces in a store. Tree allocator
+callbacks receive the rank on both allocation and release. Other users can
+ignore it and share a pool across all ranks.
 
 ## Array contract
 

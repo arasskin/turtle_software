@@ -1,21 +1,23 @@
-#ifndef CT_NODES_H
-#define CT_NODES_H
+#ifndef CT_POOL_H
+#define CT_POOL_H
 #include "base.h"
-enum { CT_SLAB_BYTES = 65536, CT_MAX_BLOCK = 4096 };
-typedef struct ct_slab {
-  struct ct_slab *prev, *next, *all_prev, *all_next;
-  void *free;
-  size_t block_bytes, issued, live, capacity;
-} ct_slab;
-typedef struct ct_bucket {
-  ct_slab *available, *all, *spare;
-} ct_bucket;
+enum { CT_CHUNK_BYTES = 65536, CT_MAX_SLAB_BYTES = 4096 };
+/* Each size class owns chunks of equal-sized slabs. Only the tree interprets
+ * a live slab as a node. A free slab stores the next free pointer. */
+typedef struct ct_chunk {
+  struct ct_chunk *prev, *next, *all_prev, *all_next;
+  void *free_slabs;
+  size_t slab_bytes, issued, live, capacity;
+} ct_chunk;
+typedef struct ct_size_class {
+  ct_chunk *available, *all, *spare;
+} ct_size_class;
 typedef struct ct_pool_stats {
-  size_t reserved_bytes, peak_reserved_bytes, live_bytes, allocations, slab_allocations, slab_frees,
+  size_t reserved_bytes, peak_reserved_bytes, live_bytes, allocations, chunk_allocations, chunk_frees,
       fallback_allocations, fallback_live_bytes;
 } ct_pool_stats;
 typedef struct ct_pool {
-  ct_bucket buckets[64];
+  ct_size_class classes[64];
   ct_pool_stats stats;
   ct_allocate_fn allocate;
 } ct_pool;
@@ -26,7 +28,7 @@ static inline void *ct_system_allocate(size_t alignment, size_t bytes) {
   return posix_memalign(&p, alignment, bytes) == 0 ? p : NULL;
 }
 static inline size_t ct_class_id(size_t bytes) {
-  /* Direct lookup for the 24-byte header and 25% slot capacity sequence. */
+  /* Sizes follow the wide tree's 24-byte header and 25% slot capacity growth. */
   static const uint8_t table[513] = {
       0,  0,  0,  0,  0, 0, 0, 1, 2, 3,  4, 5, 0,  6, 0, 7, 0,  0,  8,  0,  0, 9, 0,  0, 0, 10, 0,
       0,  0,  0,  11, 0, 0, 0, 0, 0, 12, 0, 0, 0,  0, 0, 0, 0,  13, 0,  0,  0, 0, 0,  0, 0, 0,  0,
@@ -47,69 +49,69 @@ static inline size_t ct_class_id(size_t bytes) {
       0,  0,  0,  0,  0, 0, 0, 0, 0, 0,  0, 0, 0,  0, 0, 0, 0,  0,  0,  0,  0, 0, 0,  0, 0, 0,  0,
       0,  24, 0,  0,  0, 0, 0, 0, 0, 0,  0, 0, 0,  0, 0, 0, 0,  0,  0,  0,  0, 0, 0,  0, 0, 0,  0,
       0,  0,  0,  0,  0, 0, 0, 0, 0, 0,  0, 0, 0,  0, 0, 0, 0,  0,  0,  0,  0, 0, 0,  0, 0, 0,  0};
-  return bytes <= CT_MAX_BLOCK && bytes % 8 == 0 ? table[bytes / 8] : 0;
+  return bytes <= CT_MAX_SLAB_BYTES && bytes % 8 == 0 ? table[bytes / 8] : 0;
 }
-static inline size_t ct_slab_offset(void) { return (sizeof(ct_slab) + 7) & ~(size_t)7; }
+static inline size_t ct_chunk_offset(void) { return (sizeof(ct_chunk) + 7) & ~(size_t)7; }
 static inline void ct_pool_init(ct_pool *p, ct_allocate_fn fn) {
   memset(p, 0, sizeof(*p));
   p->allocate = fn ? fn : ct_system_allocate;
 }
-static inline void ct_available_add(ct_bucket *b, ct_slab *s) {
-  s->prev = NULL;
-  s->next = b->available;
-  if (s->next)
-    s->next->prev = s;
-  b->available = s;
+static inline void ct_available_add(ct_size_class *cls, ct_chunk *chunk) {
+  chunk->prev = NULL;
+  chunk->next = cls->available;
+  if (chunk->next)
+    chunk->next->prev = chunk;
+  cls->available = chunk;
 }
-static inline void ct_available_remove(ct_bucket *b, ct_slab *s) {
-  if (s->prev)
-    s->prev->next = s->next;
+static inline void ct_available_remove(ct_size_class *cls, ct_chunk *chunk) {
+  if (chunk->prev)
+    chunk->prev->next = chunk->next;
   else
-    b->available = s->next;
-  if (s->next)
-    s->next->prev = s->prev;
-  s->prev = s->next = NULL;
+    cls->available = chunk->next;
+  if (chunk->next)
+    chunk->next->prev = chunk->prev;
+  chunk->prev = chunk->next = NULL;
 }
 static inline void ct_pool_peak(ct_pool *p) {
   if (p->stats.reserved_bytes > p->stats.peak_reserved_bytes)
     p->stats.peak_reserved_bytes = p->stats.reserved_bytes;
 }
-static inline ct_slab *ct_slab_make(ct_pool *p, ct_bucket *b, size_t bytes) {
-  ct_slab *s = (ct_slab *)p->allocate(CT_SLAB_BYTES, CT_SLAB_BYTES);
-  if (!s)
+static inline ct_chunk *ct_chunk_make(ct_pool *p, ct_size_class *cls, size_t bytes) {
+  ct_chunk *chunk = (ct_chunk *)p->allocate(CT_CHUNK_BYTES, CT_CHUNK_BYTES);
+  if (!chunk)
     return NULL;
-  memset(s, 0, sizeof(*s));
-  s->block_bytes = bytes;
-  s->capacity = (CT_SLAB_BYTES - ct_slab_offset()) / bytes;
-  s->all_next = b->all;
-  if (b->all)
-    b->all->all_prev = s;
-  b->all = s;
-  ct_available_add(b, s);
-  p->stats.reserved_bytes += CT_SLAB_BYTES;
-  ++p->stats.slab_allocations;
+  memset(chunk, 0, sizeof(*chunk));
+  chunk->slab_bytes = bytes;
+  chunk->capacity = (CT_CHUNK_BYTES - ct_chunk_offset()) / bytes;
+  chunk->all_next = cls->all;
+  if (cls->all)
+    cls->all->all_prev = chunk;
+  cls->all = chunk;
+  ct_available_add(cls, chunk);
+  p->stats.reserved_bytes += CT_CHUNK_BYTES;
+  ++p->stats.chunk_allocations;
   ct_pool_peak(p);
-  return s;
+  return chunk;
 }
-static inline void ct_slab_drop(ct_pool *p, ct_bucket *b, ct_slab *s) {
-  assert(!s->live);
-  ct_available_remove(b, s);
-  if (s->all_prev)
-    s->all_prev->all_next = s->all_next;
+static inline void ct_chunk_drop(ct_pool *p, ct_size_class *cls, ct_chunk *chunk) {
+  assert(!chunk->live);
+  ct_available_remove(cls, chunk);
+  if (chunk->all_prev)
+    chunk->all_prev->all_next = chunk->all_next;
   else
-    b->all = s->all_next;
-  if (s->all_next)
-    s->all_next->all_prev = s->all_prev;
-  if (b->spare == s)
-    b->spare = NULL;
-  free(s);
-  p->stats.reserved_bytes -= CT_SLAB_BYTES;
-  ++p->stats.slab_frees;
+    cls->all = chunk->all_next;
+  if (chunk->all_next)
+    chunk->all_next->all_prev = chunk->all_prev;
+  if (cls->spare == chunk)
+    cls->spare = NULL;
+  free(chunk);
+  p->stats.reserved_bytes -= CT_CHUNK_BYTES;
+  ++p->stats.chunk_frees;
 }
 static inline void *ct_pool_allocate(ct_pool *p, size_t bytes) {
   size_t id = ct_class_id(bytes);
-  ct_bucket *b;
-  ct_slab *s;
+  ct_size_class *cls;
+  ct_chunk *chunk;
   void *out;
   if (!p->allocate)
     p->allocate = ct_system_allocate;
@@ -125,28 +127,28 @@ static inline void *ct_pool_allocate(ct_pool *p, size_t bytes) {
     ct_pool_peak(p);
     return out;
   }
-  b = &p->buckets[id];
-  s = b->available ? b->available : ct_slab_make(p, b, bytes);
-  if (!s)
+  cls = &p->classes[id];
+  chunk = cls->available ? cls->available : ct_chunk_make(p, cls, bytes);
+  if (!chunk)
     return NULL;
   ++p->stats.allocations;
   p->stats.live_bytes += bytes;
-  assert(s->block_bytes == bytes);
-  if (b->spare == s)
-    b->spare = NULL;
-  if (s->free) {
-    out = s->free;
-    memcpy(&s->free, out, sizeof(void *));
+  assert(chunk->slab_bytes == bytes);
+  if (cls->spare == chunk)
+    cls->spare = NULL;
+  if (chunk->free_slabs) {
+    out = chunk->free_slabs;
+    memcpy(&chunk->free_slabs, out, sizeof(void *));
   } else
-    out = (char *)s + ct_slab_offset() + (s->issued++) * bytes;
-  if (++s->live == s->capacity)
-    ct_available_remove(b, s);
+    out = (char *)chunk + ct_chunk_offset() + (chunk->issued++) * bytes;
+  if (++chunk->live == chunk->capacity)
+    ct_available_remove(cls, chunk);
   return out;
 }
 static inline void ct_pool_deallocate(ct_pool *p, void *memory, size_t bytes) {
   size_t id = ct_class_id(bytes);
-  ct_slab *s;
-  ct_bucket *b;
+  ct_chunk *chunk;
+  ct_size_class *cls;
   assert(memory && p->stats.live_bytes >= bytes);
   p->stats.live_bytes -= bytes;
   if (!id) {
@@ -155,25 +157,25 @@ static inline void ct_pool_deallocate(ct_pool *p, void *memory, size_t bytes) {
     p->stats.fallback_live_bytes -= bytes;
     return;
   }
-  s = (ct_slab *)((uintptr_t)memory & ~(uintptr_t)(CT_SLAB_BYTES - 1));
-  b = &p->buckets[id];
-  assert(s->block_bytes == bytes && s->live);
-  if (s->live == s->capacity)
-    ct_available_add(b, s);
-  memcpy(memory, &s->free, sizeof(void *));
-  s->free = memory;
-  if (--s->live == 0) {
-    if (b->spare)
-      ct_slab_drop(p, b, s);
+  chunk = (ct_chunk *)((uintptr_t)memory & ~(uintptr_t)(CT_CHUNK_BYTES - 1));
+  cls = &p->classes[id];
+  assert(chunk->slab_bytes == bytes && chunk->live);
+  if (chunk->live == chunk->capacity)
+    ct_available_add(cls, chunk);
+  memcpy(memory, &chunk->free_slabs, sizeof(void *));
+  chunk->free_slabs = memory;
+  if (--chunk->live == 0) {
+    if (cls->spare)
+      ct_chunk_drop(p, cls, chunk);
     else
-      b->spare = s;
+      cls->spare = chunk;
   }
 }
 static inline void ct_pool_trim(ct_pool *p) {
   size_t i;
   for (i = 0; i < 64; ++i)
-    if (p->buckets[i].spare)
-      ct_slab_drop(p, &p->buckets[i], p->buckets[i].spare);
+    if (p->classes[i].spare)
+      ct_chunk_drop(p, &p->classes[i], p->classes[i].spare);
 }
 static inline void ct_pool_destroy(ct_pool *p) {
   assert(!p->stats.live_bytes);

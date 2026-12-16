@@ -27,10 +27,13 @@ struct ct_node {
 typedef struct ct_tree_stats {
   size_t live_bytes, peak_bytes, live_nodes, allocations, copied_bytes;
 } ct_tree_stats;
+/* The tree consumes four trailing zero bits per rank, including rank 8
+ * for a zero low word. Allocators may share storage across ranks. */
+enum { CT_TREE_RANK_BITS = 4, CT_TREE_RANK_COUNT = 32 / CT_TREE_RANK_BITS + 1 };
 typedef struct ct_node_allocator {
   void *context;
-  void *(*allocate)(void *, size_t);
-  void (*deallocate)(void *, void *, size_t);
+  void *(*allocate)(void *, unsigned rank, size_t);
+  void (*deallocate)(void *, unsigned rank, void *, size_t);
 } ct_node_allocator;
 /* A view owns no metadata allocation; namespace headers carry root and rank.
  * All fallible mutations return -1 and preserve logical contents on failure. */
@@ -46,7 +49,7 @@ static inline const ct_slot *ct_cdata(const ct_node *n) { return (const ct_slot 
 static inline uint64_t ct_node_count(const ct_node *n) { return n ? n->count : 0; }
 static inline uint64_t ct_node_hash(const ct_node *n) { return n ? n->hash : 0; }
 static inline unsigned ct_tree_rank(const ct_tree *t, uint64_t k) {
-  return ct_ctz32((uint32_t)t->key_hash(k)) / 4;
+  return ct_ctz32((uint32_t)t->key_hash(k)) / CT_TREE_RANK_BITS;
 }
 static inline ct_record ct_entry(const ct_node *n, size_t i) {
   ct_record r = {ct_cdata(n)[i].word, ct_cdata(n)[i + 1].word, ct_cdata(n)[i + 2].word};
@@ -56,7 +59,7 @@ static inline void ct_copied(ct_tree *t, size_t n) {
   if (t->stats)
     t->stats->copied_bytes += n * sizeof(ct_slot);
 }
-static inline ct_node *ct_node_make(ct_tree *t, size_t size) {
+static inline ct_node *ct_node_make(ct_tree *t, unsigned rank, size_t size) {
   size_t capacity = 4, bytes;
   ct_node *n;
   while (capacity < size) {
@@ -67,7 +70,7 @@ static inline ct_node *ct_node_make(ct_tree *t, size_t size) {
   if (capacity > UINT32_MAX || capacity > (SIZE_MAX - sizeof(ct_node)) / sizeof(ct_slot))
     return NULL;
   bytes = sizeof(ct_node) + capacity * sizeof(ct_slot);
-  n = (ct_node *)t->allocator.allocate(t->allocator.context, bytes);
+  n = (ct_node *)t->allocator.allocate(t->allocator.context, rank, bytes);
   if (!n)
     return NULL;
   n->count = n->hash = 0;
@@ -81,7 +84,7 @@ static inline ct_node *ct_node_make(ct_tree *t, size_t size) {
   }
   return n;
 }
-static inline void ct_node_release(ct_tree *t, ct_node *n) {
+static inline void ct_node_release(ct_tree *t, unsigned rank, ct_node *n) {
   size_t bytes;
   if (!n)
     return;
@@ -90,7 +93,7 @@ static inline void ct_node_release(ct_tree *t, ct_node *n) {
     t->stats->live_bytes -= bytes;
     --t->stats->live_nodes;
   }
-  t->allocator.deallocate(t->allocator.context, n, bytes);
+  t->allocator.deallocate(t->allocator.context, rank, n, bytes);
 }
 static inline void ct_node_destroy(ct_tree *t, ct_node *n, unsigned rank) {
   size_t i;
@@ -99,18 +102,18 @@ static inline void ct_node_destroy(ct_tree *t, ct_node *n, unsigned rank) {
   if (rank)
     for (i = 0; i < n->size; i += 2)
       ct_node_destroy(t, ct_data(n)[i].child, rank - 1);
-  ct_node_release(t, n);
+  ct_node_release(t, rank, n);
 }
 static inline void ct_tree_destroy(ct_tree *t) {
   ct_node_destroy(t, t->root, t->rank);
   t->root = NULL;
   t->rank = 0;
 }
-static inline bool ct_node_reserve(ct_tree *t, ct_node **p, size_t size) {
+static inline bool ct_node_reserve(ct_tree *t, unsigned rank, ct_node **p, size_t size) {
   ct_node *n = *p, *next;
   if (n && n->capacity >= size)
     return true;
-  next = ct_node_make(t, size);
+  next = ct_node_make(t, rank, size);
   if (!next)
     return false;
   next->size = n ? n->size : 0;
@@ -119,30 +122,30 @@ static inline bool ct_node_reserve(ct_tree *t, ct_node **p, size_t size) {
     next->hash = n->hash;
     memcpy(ct_data(next), ct_data(n), n->size * sizeof(ct_slot));
     ct_copied(t, n->size);
-    ct_node_release(t, n);
+    ct_node_release(t, rank, n);
   }
   *p = next;
   return true;
 }
-static inline void ct_node_trim(ct_tree *t, ct_node **p) {
+static inline void ct_node_trim(ct_tree *t, unsigned rank, ct_node **p) {
   ct_node *n = *p, *next;
   if (!n)
     return;
   if (!n->count) {
-    ct_node_destroy(t, n, 0);
+    ct_node_destroy(t, n, rank);
     *p = NULL;
     return;
   }
   if (n->size >= n->capacity / 2 || n->capacity <= 8)
     return;
-  next = ct_node_make(t, n->size);
+  next = ct_node_make(t, rank, n->size);
   if (!next)
     return;
   next->count = n->count;
   next->hash = n->hash;
   memcpy(ct_data(next), ct_data(n), n->size * sizeof(ct_slot));
   ct_copied(t, n->size);
-  ct_node_release(t, n);
+  ct_node_release(t, rank, n);
   *p = next;
 }
 static inline size_t ct_leaf_lower(const ct_node *n, uint64_t k) {
@@ -206,7 +209,7 @@ static inline bool ct_node_replace(ct_node *n, unsigned rank, ct_record r) {
 static inline bool ct_leaf_insert(ct_tree *t, ct_node **p, ct_record r, size_t i) {
   size_t old = *p ? (*p)->size : 0;
   ct_node *n;
-  if (!ct_node_reserve(t, p, old + 3))
+  if (!ct_node_reserve(t, 0, p, old + 3))
     return false;
   n = *p;
   memmove(ct_data(n) + i + 3, ct_data(n) + i, (old - i) * sizeof(ct_slot));
@@ -232,7 +235,7 @@ static inline bool ct_split_insert(ct_tree *t, ct_node *old, unsigned rank, ct_r
       *right_out = old;
       return true;
     }
-    right = ct_node_make(t, old->size - i + 3);
+    right = ct_node_make(t, rank, old->size - i + 3);
     if (!right)
       return false;
     ct_data(right)[0].word = r.key;
@@ -243,18 +246,18 @@ static inline bool ct_split_insert(ct_tree *t, ct_node *old, unsigned rank, ct_r
     old->size = (uint32_t)i;
     ct_refresh(old, 0);
     ct_refresh(right, 0);
-    ct_node_trim(t, &old);
+    ct_node_trim(t, rank, &old);
     *left_out = old;
     *right_out = right;
     return true;
   }
   i = old ? 2 * ct_branch(old, r.key) : 0;
-  right = ct_node_make(t, old ? old->size - i : 1);
+  right = ct_node_make(t, rank, old ? old->size - i : 1);
   if (!right)
     return false;
   if (!ct_split_insert(t, old ? ct_data(old)[i].child : NULL, rank - 1, r, &left_child,
                        &right_child)) {
-    ct_node_release(t, right);
+    ct_node_release(t, rank, right);
     return false;
   }
   if (old) {
@@ -267,7 +270,7 @@ static inline bool ct_split_insert(ct_tree *t, ct_node *old, unsigned rank, ct_r
       ct_node_destroy(t, old, rank);
       old = NULL;
     } else
-      ct_node_trim(t, &old);
+      ct_node_trim(t, rank, &old);
   }
   ct_data(right)[0].child = right_child;
   ct_refresh(right, rank);
@@ -284,7 +287,7 @@ static inline bool ct_node_insert(ct_tree *t, ct_node **p, unsigned rank, unsign
     return ct_leaf_insert(t, p, r, *p ? ct_leaf_lower(*p, r.key) : 0);
   created = !*p;
   if (created) {
-    *p = ct_node_make(t, 1);
+    *p = ct_node_make(t, rank, 1);
     if (!*p)
       return false;
     ct_data(*p)[0].child = NULL;
@@ -293,7 +296,7 @@ static inline bool ct_node_insert(ct_tree *t, ct_node **p, unsigned rank, unsign
   i = 2 * ct_branch(n, r.key);
   if (rank == kr) {
     old = n->size;
-    if (!ct_node_reserve(t, p, old + 2))
+    if (!ct_node_reserve(t, rank, p, old + 2))
       goto fail;
     n = *p;
     if (!ct_split_insert(t, ct_data(n)[i].child, rank - 1, r, &left, &right))
@@ -311,7 +314,7 @@ static inline bool ct_node_insert(ct_tree *t, ct_node **p, unsigned rank, unsign
   return true;
 fail:
   if (created) {
-    ct_node_release(t, *p);
+    ct_node_release(t, rank, *p);
     *p = NULL;
   }
   return false;
@@ -323,7 +326,7 @@ static inline int ct_tree_set(ct_tree *t, ct_record r) {
   rank = ct_tree_rank(t, r.key);
   old_top = t->rank;
   while (t->rank < rank) {
-    ct_node *parent = ct_node_make(t, 1);
+    ct_node *parent = ct_node_make(t, t->rank + 1, 1);
     if (!parent)
       goto fail;
     ct_data(parent)[0].child = t->root;
@@ -335,7 +338,7 @@ static inline int ct_tree_set(ct_tree *t, ct_record r) {
 fail:
   while (t->rank > old_top) {
     ct_node *child = ct_data(t->root)[0].child;
-    ct_node_release(t, t->root);
+    ct_node_release(t, t->rank, t->root);
     t->root = child;
     --t->rank;
   }
@@ -346,8 +349,8 @@ static inline bool ct_prepare_join(ct_tree *t, ct_node **left, const ct_node *ri
   if (!*left || !right || right->count == 1)
     return true;
   if (!rank)
-    return ct_node_reserve(t, left, (size_t)(*left)->size + right->size - 3);
-  if (!ct_node_reserve(t, left, (size_t)(*left)->size + right->size - 1))
+    return ct_node_reserve(t, rank, left, (size_t)(*left)->size + right->size - 3);
+  if (!ct_node_reserve(t, rank, left, (size_t)(*left)->size + right->size - 1))
     return false;
   return ct_prepare_join(t, &ct_data(*left)[(*left)->size - 1].child, ct_cdata(right)[0].child,
                          rank - 1);
@@ -372,7 +375,7 @@ static inline ct_node *ct_join(ct_tree *t, ct_node *left, ct_node *right, unsign
     ct_copied(t, right->size - 1);
     left->size += right->size - 1;
   }
-  ct_node_release(t, right);
+  ct_node_release(t, rank, right);
   ct_refresh(left, rank);
   return left;
 }
@@ -391,7 +394,7 @@ static inline int ct_node_remove(ct_tree *t, ct_node **p, unsigned rank, uint64_
     memmove(ct_data(n) + i, ct_data(n) + i + 3, (n->size - i - 3) * sizeof(ct_slot));
     ct_copied(t, n->size - i - 3);
     n->size -= 3;
-    ct_node_trim(t, p);
+    ct_node_trim(t, rank, p);
     return 1;
   }
   i = 2 * ct_branch(n, k);
@@ -412,7 +415,7 @@ static inline int ct_node_remove(ct_tree *t, ct_node **p, unsigned rank, uint64_
     ct_node_destroy(t, n, rank);
     *p = NULL;
   } else
-    ct_node_trim(t, p);
+    ct_node_trim(t, rank, p);
   return 1;
 }
 static inline int ct_tree_erase(ct_tree *t, uint64_t k) {
@@ -421,7 +424,7 @@ static inline int ct_tree_erase(ct_tree *t, uint64_t k) {
     return rc;
   while (t->root && t->rank && t->root->size == 1) {
     ct_node *child = ct_data(t->root)[0].child;
-    ct_node_release(t, t->root);
+    ct_node_release(t, t->rank, t->root);
     t->root = child;
     --t->rank;
   }

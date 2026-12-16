@@ -7,9 +7,21 @@
 #endif
 #include "../third_party/xxhash/xxhash.h"
 #define LB_OFFSET_MASK UINT64_C(0x0000FFFFFFFFFFFF)
+/* All namespaces in a store share the same arenas. Chunks are lazy. */
+typedef struct lb_rank_arenas {
+  ct_pool by_rank[CT_TREE_RANK_COUNT];
+} lb_rank_arenas;
+static inline void lb_rank_arenas_init(lb_rank_arenas *arenas, ct_allocate_fn allocate) {
+  for (unsigned i = 0; i < CT_TREE_RANK_COUNT; ++i)
+    ct_pool_init(&arenas->by_rank[i], allocate);
+}
+static inline void lb_rank_arenas_destroy(lb_rank_arenas *arenas) {
+  for (unsigned i = 0; i < CT_TREE_RANK_COUNT; ++i)
+    ct_pool_destroy(&arenas->by_rank[i]);
+}
 typedef struct lb_index {
   ct_node *root;
-  ct_pool *node_allocator;
+  lb_rank_arenas *arenas;
   unsigned rank;
 } lb_index;
 static inline uint64_t lb_vpointer(uint64_t offset, uint16_t size) {
@@ -28,25 +40,25 @@ static inline uint64_t lb_key_hash(uint64_t k) {
     b[i] = (uint8_t)(k >> (56 - 8 * i));
   return XXH64(b, sizeof(b), 0);
 }
-static inline void *lb_index_allocate(void *p, size_t n) {
-  return ct_pool_allocate((ct_pool *)p, n);
+static inline void *lb_index_allocate(void *p, unsigned rank, size_t n) {
+  return ct_pool_allocate(&((lb_rank_arenas *)p)->by_rank[rank], n);
 }
-static inline void lb_index_release(void *p, void *memory, size_t n) {
-  ct_pool_deallocate((ct_pool *)p, memory, n);
+static inline void lb_index_release(void *p, unsigned rank, void *memory, size_t n) {
+  ct_pool_deallocate(&((lb_rank_arenas *)p)->by_rank[rank], memory, n);
 }
 static inline ct_tree lb_index_view(const lb_index *h) {
   ct_tree t = CT_ZERO;
   t.root = h->root;
   t.rank = h->rank;
   t.key_hash = lb_key_hash;
-  t.allocator.context = h->node_allocator;
+  t.allocator.context = h->arenas;
   t.allocator.allocate = lb_index_allocate;
   t.allocator.deallocate = lb_index_release;
   return t;
 }
-static inline lb_index lb_index_create(ct_pool *pool) {
+static inline lb_index lb_index_create(lb_rank_arenas *arenas) {
   lb_index h = CT_ZERO;
-  h.node_allocator = pool;
+  h.arenas = arenas;
   return h;
 }
 static inline void lb_index_destroy(lb_index *h) {

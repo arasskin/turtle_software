@@ -11,7 +11,7 @@ class slab_pool : public ct_pool {
 public:
   using system_allocate_fn = ct_allocate_fn;
   using statistics = ct_pool_stats;
-  static constexpr size_t slab_bytes = CT_SLAB_BYTES, max_block_bytes = CT_MAX_BLOCK;
+  static constexpr size_t chunk_bytes = CT_CHUNK_BYTES, max_slab_bytes = CT_MAX_SLAB_BYTES;
   explicit slab_pool(system_allocate_fn fn = ct_system_allocate) { ct_pool_init(this, fn); }
   slab_pool(const slab_pool &) = delete;
   slab_pool &operator=(const slab_pool &) = delete;
