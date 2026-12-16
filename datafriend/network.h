@@ -14,6 +14,10 @@ typedef struct df_network_stats {
   uint64_t connections, requests, exchanges, restarts, signed_batches;
   uint64_t sent, received, reconcile_us, sign_us, apply_us, request_us, request_count;
   uint64_t optimistic_uploads, optimistic_publications, optimistic_fallbacks;
+  /* Timings include whole atomic applies: the pump budget is cooperative.
+   * Queue gauges are sampled by df_network_statistics (parsed updates only). */
+  uint64_t pump_calls, pump_us, pump_max_us, pump_last_us, pump_over_budget;
+  uint64_t queued_updates, queued_bytes, oldest_update_us;
 } df_network_stats;
 /* Calls and callbacks run on the caller. Stores/identities outlive the network.
  * Callbacks may read views/edit other stores, but must not pump or destroy it.

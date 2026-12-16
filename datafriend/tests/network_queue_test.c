@@ -146,6 +146,63 @@ static void ordered_budget(void) {
   CHECK(df_network_settled(f.n) && df_network_prepare(f.n).timeout_us > 0);
   destroy(&f);
 }
+static void catch_up_in_one_frame(void) {
+  fixture f;
+  create(&f);
+  for (unsigned i = 1; i <= 20; ++i) {
+    df_writer w = update(&f, i, "burst");
+    CHECK(receive(f.n, df_written(&w)));
+    df_writer_free(&w);
+  }
+  const df_network_stats *stats = df_network_statistics(f.n);
+  CHECK(stats->queued_updates == 20 && stats->queued_bytes > 0);
+  CHECK(stats->oldest_update_us > 0);
+  df_network_pump(f.n, 1500);
+  CHECK(!pending(&f) && f.publications == 20);
+  for (unsigned i = 1; i <= 20; ++i)
+    CHECK(has(&f, i));
+  stats = df_network_statistics(f.n);
+  CHECK(stats->pump_calls == 1 && stats->pump_last_us < 1500);
+  CHECK(stats->pump_us == stats->pump_last_us && stats->pump_max_us == stats->pump_last_us);
+  CHECK(!stats->queued_updates && !stats->queued_bytes && !stats->oldest_update_us);
+  CHECK(!stats->optimistic_fallbacks && !stats->restarts);
+  destroy(&f);
+}
+
+static void busy_channel_is_fair(void) {
+  fixture f;
+  create(&f);
+  char second_path[300];
+  snprintf(second_path, sizeof(second_path), "%s/second", f.root);
+  df_buffer error = {0};
+  df_options options = {second_path, key, DF_BUFFERED, 1 << 24};
+  df_store *second = df_store_open(&options, &error);
+  CHECK(second);
+  CHECK(df_network_subscribe(f.n, second, key, NULL, NULL, &error) == 2);
+  f.n->channels[1].subscribed = true;
+  f.n->channels[1].epoch = 1;
+  for (unsigned i = 1; i <= 20; ++i) {
+    df_writer w = update(&f, i, "busy channel");
+    CHECK(receive(f.n, df_written(&w)));
+    if (i == 1) {
+      w.data[7] = 2; /* Same first delta, addressed to the second channel. */
+      CHECK(receive(f.n, df_written(&w)));
+    }
+    df_writer_free(&w);
+  }
+  df_network_pump(f.n, 12);
+  df_slice value;
+  CHECK(df_store_get(second, 1, DF_ATTR_TITLE, &value) == DF_OK);
+  CHECK(pending(&f) > 0 && pending(&f) < 20);
+  df_network_pump(f.n, 1500);
+  CHECK(!pending(&f) && has(&f, 20));
+  CHECK(df_network_detach(f.n, 2, &error) == DF_OK);
+  CHECK(df_store_close(second, &error) == DF_OK);
+  df_free(error.data);
+  clean(second_path);
+  destroy(&f);
+}
+
 static void missing_predecessor(void) {
   fixture f;
   create(&f);
@@ -232,6 +289,8 @@ static void in_flight(void) {
 }
 int main(void) {
   ordered_budget();
+  catch_up_in_one_frame();
+  busy_channel_is_fair();
   missing_predecessor();
   overflow();
   lifecycle();

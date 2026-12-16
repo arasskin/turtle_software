@@ -21,6 +21,7 @@ typedef struct response {
 typedef struct incoming {
   struct incoming *next;
   size_t size;
+  uint64_t queued_at;
   uint8_t data[];
 } incoming;
 typedef struct channel {
@@ -53,6 +54,7 @@ struct df_network {
   ct_map channel_index;
   uint32_t next_channel_id;
   bool pumping;
+  uint64_t pump_started_us;
   int fd;
   bool connecting, enabled, measuring;
   uint32_t next_request, heartbeat;
@@ -394,6 +396,7 @@ static bool save_opening(network *n, channel *c, df_bytes packet) {
     return false;
   b->next = NULL;
   b->size = packet.size;
+  b->queued_at = n->pumping ? n->pump_started_us : now_us();
   memcpy(b->data, packet.data, packet.size);
   if (c->opening_tail)
     c->opening_tail->next = b;
@@ -623,10 +626,16 @@ static bool pump(network *n, uint64_t budget) {
   }
   if (!io(n, deadline))
     return false;
-  /* Visit the channels present at entry once, resuming after the last visited
-   * channel next pump. Publication callbacks may append channels. */
+  /* Visit channels round-robin, repeating while queued updates make progress.
+   * A quiet pass stops immediately; a busy one shares the remaining budget
+   * fairly. Callbacks may append channels, so only visit those present at entry. */
   size_t count = n->count;
-  for (size_t visited = 0; visited < count; ++visited) {
+  bool progressed = false;
+  for (size_t visited = 0; visited < count || progressed; ++visited) {
+    if (visited == count) {
+      visited = 0;
+      progressed = false;
+    }
     if (now_us() >= deadline)
       break;
     size_t i = n->next_channel;
@@ -648,6 +657,7 @@ static bool pump(network *n, uint64_t budget) {
       free(opening);
       if (!ok)
         return false;
+      progressed = true;
       continue;
     }
     if (c->state != IDLE)
@@ -873,8 +883,17 @@ void df_network_pump(void *p, uint64_t budget) {
   if (!n || n->pumping)
     return;
   n->pumping = true;
+  n->pump_started_us = now_us();
   if (!pump(n, budget))
     fail(n);
+  uint64_t elapsed = now_us() - n->pump_started_us;
+  ++n->stats.pump_calls;
+  n->stats.pump_us += elapsed;
+  n->stats.pump_last_us = elapsed;
+  if (elapsed > n->stats.pump_max_us)
+    n->stats.pump_max_us = elapsed;
+  if (elapsed > budget)
+    ++n->stats.pump_over_budget;
   n->pumping = false;
 }
 static void watch_deadline(df_network_watch *w, uint64_t now, uint64_t base, uint64_t span) {
@@ -973,7 +992,23 @@ int df_network_settled(void *p) {
   return 1;
 }
 const char *df_network_error(void *p) { return ((network *)p)->error; }
-const df_network_stats *df_network_statistics(void *p) { return &((network *)p)->stats; }
+const df_network_stats *df_network_statistics(void *p) {
+  network *n = p;
+  n->stats.queued_updates = n->stats.queued_bytes = n->stats.oldest_update_us = 0;
+  uint64_t now = now_us();
+  for (size_t i = 0; i < n->count; ++i) {
+    channel *c = n->channels + i;
+    n->stats.queued_bytes += c->opening_bytes;
+    for (incoming *b = c->opening_head; b; b = b->next)
+      ++n->stats.queued_updates;
+    if (c->opening_head) {
+      uint64_t age = now - c->opening_head->queued_at;
+      if (age > n->stats.oldest_update_us)
+        n->stats.oldest_update_us = age;
+    }
+  }
+  return &n->stats;
+}
 const df_request_timing *df_network_samples(void *p, size_t *size) {
   network *n = p;
   *size = n->sample_count;
