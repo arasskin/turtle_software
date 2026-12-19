@@ -1,9 +1,15 @@
 # External Littlebear server
 
-The existing DrawDo deployment is at **147.182.181.182:7777**. Its workflow and
-bootstrap instructions are in the sibling `../drawdo/.github/workflows/deploy.yml`
-and `../drawdo/deploy/`. The reusable `deploy.sh` and `package.py` here were copied
-from that deployment; the package records the LBS6 protocol version, independent of app schemas.
+[Deploy Littlebear](../.github/workflows/deploy.yml) builds and checks the server
+on pushes and pull requests to main. On main it also packages the tested binary.
+Use **Actions → Deploy Littlebear → Run workflow** on main for a manual rollout.
+Set the repository variable `LITTLEBEAR_AUTO_DEPLOY` to `true` to also deploy
+successful pushes to main. The default leaves production unchanged on push.
+
+Before deploying, configure the Turtle Software repository's Actions secrets
+`DODO_SSH_PRIVATE_KEY` and `DODO_SSH_KNOWN_HOSTS` for the deployment account and
+verified host key. The workflow uses the existing service at **147.182.181.182:7777**.
+Use [bootstrap.sh](bootstrap.sh) only for a new host.
 
 The SSH deployment user is `drawdo-deploy`. On the original development machine,
 the authorized identity is `~/.ssh/dodo`. Do not copy that private key into source
@@ -66,7 +72,7 @@ and checks the actual protocol. It automatically restores the previous symlink i
 startup checks fail. The package includes a compatibility launcher for the existing
 unit's `/opt/littlebear/current/littlebear/core` path. A fresh installation can use
 the `deploy/littlebear.service` unit directly after an administrator provisions the
-service account and dependencies using DrawDo's bootstrap instructions.
+service account and dependencies with [bootstrap.sh](bootstrap.sh).
 
 Verify from the development machine:
 
