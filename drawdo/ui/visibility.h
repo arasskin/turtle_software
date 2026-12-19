@@ -14,6 +14,10 @@ typedef struct {
   size_t remaining;
   ui_direction direction;
 } ui_range_cursor;
+/* Enumerate one list by entity-valued predecessor, rooted at zero. Detached
+ * chains, forks and cycles are visited once in deterministic fallback order.
+ * As with df_view_entities, the caller owns and reuses the output storage. */
+bool ui_linked_entities(df_view *, uint32_t predecessor, df_entities *out);
 bool ui_range_begin(ui_range_cursor *, df_view *, ui_direction);
 bool ui_range_next(ui_range_cursor *, uint32_t *id);
 

@@ -1,0 +1,168 @@
+--- engine.c
++++ engine.c
+@@ -130,7 +130,7 @@
+     df_bytes bytes;
+     if (!df_fact_decode(s, key, df_span(v.mv_data, v.mv_size), &bytes))
+       goto done;
+-    df_box *box = df_fact_box(s, bytes);
++    df_box *box = lab_box(bytes, s->database != NULL);
+     if (!df_memory(s, box != NULL))
+       goto done;
+     bool indexed = df_index_fact(s, key, box);
+@@ -405,6 +405,32 @@
+   if (!recovered)
+     s->scope->poisoned = true;
+   s->error = failure;
++}
++size_t lab_pages, lab_rows, lab_moved, lab_neighbors;
++int lab_commit(MDB_txn *, void *);
++void lab_move(void *ctx, const unsigned char *key, unsigned char *bytes, size_t size) {
++  df_store *writer = ctx;
++  df_reader r = {df_span(key, 12), false};
++  uint32_t ns = df_read32(&r);
++  df_store *s = writer;
++  ++lab_rows;
++  if (ns != s->namespace_id) {
++    ct_pair *p = ct_map_get(&s->database->stores, ns);
++    if (!p)
++      return;
++    s = (df_store *)p->value;
++    ++lab_neighbors;
++  }
++  df_box *b = df_current(s, df_read64(&r));
++  if (!b || b->size != size)
++    abort();
++  if (b->data == bytes || (size && bytes[0] == 2))
++    return;
++  if (!b->mapped)
++    free(b->data);
++  b->data = bytes;
++  b->mapped = true;
++  ++lab_moved;
+ }
+ /* Consumes the writer, if any. */
+ static bool finish_write(df_store *s, MDB_txn *tx) {
+@@ -417,7 +443,7 @@
+   }
+ #endif
+   if (tx) {
+-    if (!df_check(s, mdb_txn_commit(tx)))
++    if (!df_check(s, s->database ? lab_commit(tx, s) : mdb_txn_commit(tx)))
+       return false;
+     written(s);
+   }
+--- query.c
++++ query.c
+@@ -57,6 +57,8 @@
+       }
+     }
+     ct_map_free(&c->values);
++    for (size_t i = 0; i < c->entities.size; ++i)
++      lab_detach((df_box *)c->entities.items[i].value);
+     df_boxes_free(&c->entities);
+     free(c);
+   }
+@@ -97,6 +99,7 @@
+         ct_map_erase(&c->values, old->hash);
+     }
+     ct_map_erase(&c->entities, id);
++    lab_detach(old);
+     df_release(old);
+   }
+   if (!next)
+--- store.h
++++ store.h
+@@ -5,56 +5,63 @@
+ #include "flush.h"
+ #include "lmdb.h"
+ typedef struct df_box {
+-#ifdef DATAFRIEND_IPC
+-  uint32_t refs, size;
++  uint32_t refs;
++  uint16_t size;
++  bool mapped;
+   uint64_t hash;
+   uint8_t *data;
+-#else
+-  size_t refs;
+-  uint64_t hash;
+-  size_t size;
+-  uint8_t data[];
+-#endif
+ } df_box;
+-#ifdef DATAFRIEND_IPC
+-void df_shared_release(df_box *);
+-#endif
+ static inline df_bytes df_box_bytes(const df_box *v) { return df_span(v->data, v->size); }
+-static inline df_box *df_box_new(df_bytes bytes) {
+-  /* The sentinel is private to the in-memory box. Keep the encoded size and hash intact. */
+-  bool text = bytes.size && bytes.data[0] == 2;
+-  if (bytes.size > UINT32_MAX || bytes.size > SIZE_MAX - sizeof(df_box) - text)
++/* Text retains the C API's extra NUL. Pending and transient values are owned. */
++static inline df_box *lab_box(df_bytes bytes, bool mapped) {
++  if (bytes.size > UINT16_MAX)
+     return NULL;
+-  df_box *v = malloc(sizeof(*v) + bytes.size + text);
++  df_box *v = malloc(sizeof(*v));
+   if (!v)
+     return NULL;
+-#ifdef DATAFRIEND_IPC
+-  v->data = (uint8_t *)(v + 1);
+-#endif
++  bool text = bytes.size && bytes.data[0] == 2;
++  v->mapped = mapped && !text;
+   v->refs = 1;
+   v->hash = df_hash(bytes);
+   v->size = bytes.size;
+-  if (bytes.size)
+-    memcpy(v->data, bytes.data, bytes.size);
+-  if (text)
++  if (v->mapped) {
++    v->data = (uint8_t *)bytes.data;
++  } else {
++    v->data = malloc(bytes.size + 1);
++    if (!v->data) {
++      free(v);
++      return NULL;
++    }
++    if (bytes.size)
++      memcpy(v->data, bytes.data, bytes.size);
+     v->data[bytes.size] = 0;
++  }
+   return v;
+ }
++static inline df_box *df_box_new(df_bytes bytes) { return lab_box(bytes, false); }
++/* A retained view, adapter or reverse value index may still own this version.
++ * Copy before the last current entity index drops it, including on recovery. */
++static inline void lab_detach(df_box *v) {
++  if (!v->mapped || v->refs <= 1)
++    return;
++  uint8_t *data = malloc(v->size + 1);
++  if (!data)
++    abort(); /* Prototype only: production would have to reserve before edits. */
++  memcpy(data, v->data, v->size);
++  v->data = data;
++  v->mapped = false;
++}
+ static inline df_box *df_retain(df_box *v) {
+   if (v)
+     ++v->refs;
+   return v;
+ }
+ static inline void df_release(df_box *v) {
+-  if (!v || --v->refs)
+-    return;
+-#ifdef DATAFRIEND_IPC
+-  if (v->data != (uint8_t *)(v + 1)) {
+-    df_shared_release(v);
+-    return;
++  if (v && !--v->refs) {
++    if (!v->mapped)
++      free(v->data);
++    free(v);
+   }
+-#endif
+-  free(v);
+ }
+ static inline bool df_box_equal(const df_box *a, const df_box *b) {
+   return a == b || (a && b && a->hash == b->hash && df_equal(df_box_bytes(a), df_box_bytes(b)));

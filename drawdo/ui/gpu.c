@@ -61,7 +61,13 @@ static bool build(void *ctx, cache_resource *r) {
   return image.view != 0;
 }
 bool ui_gpu_open(void) {
-  cache_init(&cache, 16u << 20, 480, release);
+  // Every text entry owns an image and a view. Evict before allocating
+  // when an application uses Sokol's smaller default pools.
+  sg_desc desc = sg_query_desc();
+  int slots = desc.image_pool_size < desc.view_pool_size ? desc.image_pool_size : desc.view_pool_size;
+  if (slots <= 0)
+    return false;
+  cache_init(&cache, 16u << 20, slots < 480 ? (size_t)slots : 480, release);
   if (!text_raster_init())
     return false;
   sampler = sg_make_sampler(&(sg_sampler_desc){.min_filter = SG_FILTER_LINEAR,

@@ -175,6 +175,26 @@ Columns and predicate routing use the shared `ct_map` dense map, keyed by numeri
 attribute; queries can subscribe before an attribute has appeared. Unknown IDs
 survive edits, enumeration, export/import, persistence, and synchronization.
 
+### Multiple namespaces
+
+Use `df_database_open` and `df_namespace_open` to keep multiple scoped stores
+in one AELMDB environment. All namespaces share three trees and a single writer.
+Each has its own queries, watches, entity IDs and sync stream.
+See [the C API guide](../docs/datafriend-c-api.md#multiple-namespaces-in-one-directory)
+for the directory format and ownership rules.
+
+### Local worker processes
+
+The [desktop worker API](../docs/datafriend-c-api.md#local-worker-processes)
+supports two kinds of Unix socket connection. Trusted workers attached with
+`df_host_attach` map the whole immutable arena and can write at most one
+namespace. Use `df_host_attach_restricted` for a namespace allowlist. The
+host checks each request and sends the selected values inline. Both kinds
+of worker maintain local view maps and receive changes on edit or poll.
+
+[GenesisDF](volume/README.md) exposes an application's authorized
+namespaces as files on macOS.
+
 ### Scoped stores
 
 Call `df_store_open_scoped` once to opt a database into attribute storage

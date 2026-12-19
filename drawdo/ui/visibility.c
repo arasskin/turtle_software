@@ -1,4 +1,5 @@
 #include "visibility.h"
+#include "containers/map.h"
 #include <math.h>
 #include <assert.h>
 
@@ -9,6 +10,41 @@ bool ui_window(df_watch **w, df_index *index, double start, double end, double e
     return df_range_set(*w, low, high) == DF_OK;
   *w = df_watch_range(index, low, high, changed);
   return *w != NULL;
+}
+
+bool ui_linked_entities(df_view *view, uint32_t predecessor, df_entities *out) {
+  if (df_view_entities(view, 0, 0, out) != DF_OK)
+    return false;
+  ct_map next = {0}, visited = {0};
+  bool ok = ct_map_reserve(&next, out->count) && ct_map_reserve(&visited, out->count);
+  if (!ok)
+    goto done;
+  for (size_t i = 0; i < out->count; i++) {
+    uint32_t id = out->data[i], prev;
+    df_slice link;
+    if (!id || df_view_get(view, id, predecessor, &link) != DF_OK ||
+        df_value_entity(link, &prev) != DF_OK || ct_map_get(&next, prev))
+      continue;
+    ct_map_put(&next, prev, id);
+  }
+  /* Follow the head first, then try each unvisited row as a new root.
+   * Dense map entries retain insertion order until the first erase. */
+  ct_pair *head = ct_map_get(&next, 0);
+  for (size_t i = 0; i <= out->count && visited.size < out->count; i++) {
+    uint32_t id = i ? out->data[i - 1] : head ? (uint32_t)head->value : 0;
+    while (id && !ct_map_get(&visited, id)) {
+      ct_map_put(&visited, id, 1);
+      ct_pair *successor = ct_map_get(&next, id);
+      id = successor ? (uint32_t)successor->value : 0;
+    }
+  }
+  out->count = visited.size;
+  for (size_t i = 0; i < out->count; i++)
+    out->data[i] = (uint32_t)visited.items[i].key;
+done:
+  ct_map_free(&next);
+  ct_map_free(&visited);
+  return ok;
 }
 
 bool ui_range_begin(ui_range_cursor *it, df_view *view, ui_direction direction) {

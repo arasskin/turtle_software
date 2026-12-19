@@ -482,7 +482,103 @@ static void propagation(void) {
   CHECK(df_store_close(s, &err) == DF_OK);
   clean(path);
 }
+static void namespaces(void) {
+  char path[] = "/tmp/datafriend-namespaces-XXXXXX";
+  CHECK(mkdtemp(path));
+  df_buffer err = {0};
+  df_database *db = df_database_open(path, DF_ASYNC, 1 << 24, &err);
+  CHECK(db && !df_namespace_open(db, "", &err));
+  df_free(err.data);
+  df_store *a = df_namespace_open(db, "calendar", &err);
+  df_store *b = df_namespace_open(db, "calendar-2", &err);
+  CHECK(a && b && a != b && df_store_is_scoped(a) && df_store_is_scoped(b));
+  CHECK(df_namespace_open(db, "calendar", &err) == a);
+  CHECK(df_store_close(a, &err) == DF_ERROR);
+  df_free(err.data);
+  const uint32_t shared = DF_ATTR_ORDER, local = DF_LOCAL | 1, temp = DF_TRANSIENT | 1;
+  df_edit e = {0};
+  CHECK(df_edit_create(&e, a) == 1 && df_edit_apply(b, &e) == DF_ERROR);
+  for (unsigned i = 0; i < 2; ++i) {
+    df_store *s = i ? b : a;
+    CHECK(df_edit_create(&e, s) == 1);
+    CHECK(df_edit_set(&e, 1, shared, df_int(10 + i)));
+    CHECK(df_edit_set(&e, 1, local, df_int(20 + i)));
+    CHECK(df_edit_set(&e, 1, temp, df_int(30 + i)));
+    CHECK(df_edit_apply(s, &e) == DF_OK);
+  }
+  CHECK(number(a, 1, temp) == 30 && number(b, 1, temp) == 31);
+  CHECK(df_edit_create(&e, b) == 2 && df_edit_apply(b, &e) == DF_OK);
+  df_view *snapshot = df_query_once(a, (df_query_spec){.all = true});
+  CHECK(snapshot && df_view_size(snapshot) == 3);
+  /* The callback edits b while a still has the environment's only writer. */
+  context c = {.s = b};
+  df_watch *w = df_watch_entity(a, 1, &local, 1, (df_closure){count, &c});
+  CHECK(w && c.calls == 1 && df_local_batch_begin(a) == DF_OK);
+  CHECK(df_local_batch_begin(b) == DF_ERROR && df_database_close(db, &err) == DF_ERROR);
+  df_free(err.data);
+  c.mutate = true;
+  CHECK(df_edit_set(&e, 1, local, df_int(22)) && df_edit_apply(a, &e) == DF_OK);
+  CHECK(c.calls == 2 && number(b, 1, shared) == 999 && number(a, 1, shared) == 10);
+  CHECK(df_revision(a) == 1 && df_revision(b) == 2);
+  CHECK(df_edit_set(&e, 1, local, df_int(23)) && df_edit_apply(a, &e) == DF_OK);
+  df_test_commit_failure(a);
+  CHECK(df_edit_set(&e, 1, shared, df_int(77)) && df_edit_apply(b, &e) == DF_ERROR);
+  CHECK(number(a, 1, local) == 22 && number(b, 1, shared) == 999);
+  CHECK(df_local_batch_end(a) == DF_OK);
+  df_watch_remove(a, &w);
+  df_watch_remove(b, &c.added);
+  CHECK(df_store_flush(b) == DF_OK && df_test_flush_attempts(a) > 0);
+  df_network *network = df_network_open("127.0.0.1", 7777, &err);
+  char key[65] = {0};
+  memset(key, 'a', 64);
+  df_store *remote = df_namespace_open(db, key, &err);
+  CHECK(network && remote && df_network_follow(network, remote, &err));
+  CHECK(df_database_close(db, &err) == DF_ERROR && number(a, 1, local) == 22);
+  df_free(err.data);
+  df_network_close(network);
+  CHECK(df_database_close(db, &err) == DF_OK);
+  df_slice value;
+  CHECK(df_view_get(snapshot, 1, temp, &value) == DF_OK);
+  df_view_release(snapshot);
+  df_options o = {path, "calendar", DF_BUFFERED, 1 << 24};
+  CHECK(!df_store_open(&o, &err));
+  df_free(err.data);
+  db = df_database_open(path, DF_BUFFERED, 1 << 24, &err);
+  CHECK(db);
+  b = df_namespace_open(db, "calendar-2", &err);
+  a = df_namespace_open(db, "calendar", &err);
+  CHECK(a && b && number(a, 1, local) == 22 && number(b, 1, local) == 21);
+  CHECK(number(a, 1, shared) == 10 && number(b, 1, shared) == 999);
+  CHECK(df_store_get(a, 1, temp, &value) == DF_ABSENT);
+  CHECK(df_edit_create(&e, b) == 3);
+  df_edit_clear(&e);
+  CHECK(df_edit_create(&e, a) == 2 && df_edit_delete(&e, 1) && df_edit_apply(a, &e) == DF_OK);
+  CHECK(number(b, 1, shared) == 999 && number(b, 1, local) == 21);
+  for (unsigned i = 0; i < 300; ++i) {
+    char name[32];
+    snprintf(name, sizeof(name), "workspace-%u", i);
+    df_store *s = df_namespace_open(db, name, &err);
+    CHECK(s && df_edit_set(&e, 1, shared, df_int(i)) && df_edit_apply(s, &e) == DF_OK);
+  }
+  df_edit_free(&e);
+  CHECK(df_database_close(db, &err) == DF_OK);
+  db = df_database_open(path, DF_BUFFERED, 1 << 24, &err);
+  CHECK(db && number(df_namespace_open(db, "workspace-299", &err), 1, shared) == 299);
+  CHECK(number(df_namespace_open(db, "workspace-0", &err), 1, shared) == 0);
+  CHECK(df_store_get(df_namespace_open(db, "calendar", &err), 1, shared, &value) == DF_ABSENT);
+  CHECK(df_database_close(db, &err) == DF_OK);
+  clean(path);
+
+  df_store *legacy = df_store_open_scoped(&o, &err);
+  CHECK(legacy && df_store_close(legacy, &err) == DF_OK);
+  CHECK(!df_database_open(path, DF_BUFFERED, 1 << 24, &err));
+  df_free(err.data);
+  legacy = df_store_open(&o, &err);
+  CHECK(legacy && df_store_close(legacy, &err) == DF_OK);
+  clean(path);
+}
 int main(void) {
+  namespaces();
   propagation();
   ranges();
   moving_ranges();

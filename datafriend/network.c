@@ -775,7 +775,7 @@ static uint32_t attach(network *n, df_store *s, void *signer, const char *hex,
                        df_publication callback, void *context, df_buffer *out) {
   *out = (df_buffer){0};
   const char *message = "invalid channel";
-  if (!n || !s || !hex)
+  if (!n || !s || s->client || !hex)
     goto fail;
   if (!n->next_channel_id) {
     message = "channel IDs exhausted";

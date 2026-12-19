@@ -341,6 +341,10 @@ static bool register_route(df_store *s, df_query *q, uint32_t i, uint32_t id) {
   return true;
 }
 static void query_free(df_query *q) {
+#ifdef DATAFRIEND_IPC
+  if (q->remote_id)
+    df_client_unsubscribe(q);
+#endif
   df_writer_free(&q->key);
   free(q->clauses);
   free(q->entities);
@@ -450,13 +454,23 @@ static bool subscribe(df_store *s, df_bytes packet, const df_clause *clauses, ui
   q->result = df_view_new(s->scope);
   if (q->result)
     q->result->source = q;
-  if (!df_memory(s, q->result != NULL) || !df_evaluate(s, q, false, 0, false))
+  if (!df_memory(s, q->result != NULL))
     goto fail;
-  if (q->all && !df_memory(s, ct_map_put(&s->wildcard, (uintptr_t)q, 0)))
-    goto fail;
-  for (uint32_t i = 0; i < q->count; ++i)
-    if (!resolved_subject(q, &q->clauses[i]) && !register_route(s, q, i, 0))
+#ifdef DATAFRIEND_IPC
+  if (s->client) {
+    if (!df_client_subscribe(q))
       goto fail;
+  } else
+#endif
+  {
+    if (!df_evaluate(s, q, false, 0, false))
+      goto fail;
+    if (q->all && !df_memory(s, ct_map_put(&s->wildcard, (uintptr_t)q, 0)))
+      goto fail;
+    for (uint32_t i = 0; i < q->count; ++i)
+      if (!resolved_subject(q, &q->clauses[i]) && !register_route(s, q, i, 0))
+        goto fail;
+  }
   if (!df_memory(s, ct_map_reserve(&s->views, s->views.size + 1)))
     goto fail;
   head = ct_map_get(&s->groups, hash);
@@ -710,6 +724,10 @@ static bool resolve_references(evaluator *e, bool *eligible) {
   return true;
 }
 static bool mark(evaluator *e, uint64_t key) {
+#ifdef DATAFRIEND_IPC
+  if (e->track && e->query->subscribers)
+    df_host_changed(e->query, key);
+#endif
   return !e->track || (df_memory(e->store, ct_map_put(&e->out->entities, key >> 32, 0)) &&
                        df_memory(e->store, ct_map_put(&e->out->attributes, (uint32_t)key, 0)));
 }

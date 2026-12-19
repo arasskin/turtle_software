@@ -56,6 +56,155 @@ Borrowed values expire at mutation or release. Copy them if needed beyond that
 point. Errors from native store operations are available through
 `df_store_error`; open/close retain owned error buffers for use after store release.
 
+## Multiple namespaces in one directory
+
+For an application that hosts several workspaces, open a database once and
+pass each workspace its own scoped store. Here is a complete lifetime example.
+
+```c
+df_buffer error = {0};
+df_database *db = df_database_open("./workspaces", DF_ASYNC, 0, &error);
+if (db) {
+    df_store *calendar = df_namespace_open(db, "calendar", &error);
+    df_store *desktop = calendar ? df_namespace_open(db, "desktop", &error) : NULL;
+    if (desktop) {
+        /* Pass calendar and desktop to the usual edit, query and watch APIs. */
+    }
+    df_free(error.data);
+    df_database_close(db, &error);
+}
+df_free(error.data);
+```
+
+Use a fresh directory. The two directory formats reject each other on open.
+Existing single-store applications keep their current format and API.
+
+- A name is nonempty and case-sensitive. Its length in bytes is limited to
+  the smaller of 1024 and the AELMDB maximum key size minus one.
+  First open creates the namespace. Later opens return the same borrowed handle.
+- Each namespace owns its entity counter, query indexes, watches, transient
+  facts, revision and sync state. An entity reference is relative to its store.
+  To refer to another workspace, keep the namespace name alongside the ID.
+- The database loads a namespace's indexes on first use and retains them until
+  close. Call `df_database_close` once for the whole database. Calling
+  `df_store_close` on a borrowed store returns `DF_ERROR`. Detach all network
+  channels, finish callbacks and end local batches before closing. Violating
+  these conditions leaves the database open. A final flush error consumes it.
+- Serialize calls across the database. One local batch may be active at a time.
+  Editing another namespace, creating a namespace or flushing any store commits
+  pending local writes first. A callback may edit a different namespace. The
+  two edits commit separately. Durability and flush errors apply to the whole file.
+
+Three trees hold metadata, shared facts and local facts. The metadata tree maps
+names to database-local IDs. Persistent fact keys start with this four-byte ID
+followed by the usual entity and attribute. Littlebear receives the usual
+eight-byte keys and fact fingerprints. A sync snapshot can delay page reuse
+for every namespace in this file. Keep exchanges short and cancel abandoned ones.
+
+## Local worker processes
+
+Desktop Unix builds include `datafriend/ipc.h` by default. Set
+`-DDATAFRIEND_IPC=OFF` to omit this feature. A shared host uses the same
+multi-namespace directory format. Sharing only changes where the live
+immutable value bytes reside.
+
+**Processes attached with `df_host_attach` can read every namespace**, including local and
+transient facts and bytes remaining in unused slots. Give the socket only
+to a process allowed to read this data. The host selects one writable
+namespace per connection. Pass NULL in place of the writable store to
+make the connection read-only.
+
+For a restricted worker, call
+`df_host_attach_restricted(db, host_fd, authorize, context, &error)`. The
+callback receives the context and the namespace name as a byte span.
+Return `DF_ACCESS_NONE`, `DF_ACCESS_READ` or `DF_ACCESS_WRITE` (includes read).
+Keep the context alive until disconnect. The host filters namespace lists
+and rechecks open handles on each request. Restricted clients receive
+selected values inline and never map the arena. Revocation blocks further
+delivery. A worker retains any values it has already read. An application
+must separately restrict access to its database files and other sockets.
+
+`df_namespace_find` opens an existing host namespace without creating it.
+
+Use a connected Unix stream socket, for example a pair from
+`socketpair(AF_UNIX, SOCK_STREAM, 0, fds)`. Give the worker only its own
+endpoint. Close redundant copies so process exit produces EOF. Start the
+worker before opening the database or use a fresh executable so it does
+not inherit the host's writable mappings. See the
+[IPC test](../datafriend/tests/ipc_test.c) for complete setup and cleanup.
+
+On the host, enable sharing before opening the first namespace. This
+example assumes successful calls and an already distributed socket pair.
+
+```c
+df_buffer error = {0};
+df_database *db = df_database_open("./workspaces", DF_ASYNC, 0, &error);
+df_host_enable(db, 0, &error);
+df_store *calendar = df_namespace_open(db, "calendar", &error);
+df_store *desktop = df_namespace_open(db, "desktop", &error);
+df_host_attach(db, host_fd, calendar, &error);
+
+/* Repeatedly service connected workers on the serialized database thread. */
+size_t connected = df_host_pump(db);
+```
+
+The pump handles at most one request per peer per pass and uses nonblocking
+socket I/O. It runs queries, commits and host callbacks on the calling thread.
+Keep servicing it while workers are active. A worker waiting on a synchronous
+call waits until the host runs the pump. Waiting for a worker from inside a
+host callback can deadlock. The host owns persistence, local write batches
+and Littlebear synchronization.
+
+On the worker, use the native store and watch API.
+
+```c
+df_buffer error = {0};
+df_store *calendar = df_store_connect(worker_fd, "calendar", &error);
+df_store *desktop = df_store_sibling(calendar, "desktop", &error);
+uint32_t fields[] = {1};
+df_watch *title = df_watch_entity(desktop, 1, fields, 1, (df_closure){0});
+
+df_edit edit = {0};
+df_edit_set(&edit, 1, 1, df_string_z("Monday"));
+df_edit_apply(calendar, &edit);
+df_edit_free(&edit);
+
+/* Poll each namespace whose externally driven updates are needed. */
+df_store_poll(desktop);
+const char *text = df_view_text_z(title->result, 1, 1);
+
+/* After using text, close each worker handle independently. */
+df_watch_remove(desktop, &title);
+df_store_close(desktop, &error);
+df_store_close(calendar, &error);
+```
+
+- Attach and connect take ownership of their socket descriptors even on
+  failure. One connection supports one open handle per name. Use
+  `df_store_namespaces` to list existing names as consecutive NUL-terminated
+  strings in an owned `df_buffer`. Release its data with `df_free`.
+  Opening a missing namespace from a worker fails without creating it.
+- Subscribing delivers a snapshot. Subsequent edits and polls deliver changed
+  keys with shared offsets or inline values. Each worker keeps its own view maps and range
+  indexes. A view read stays local. Direct `df_store_get`, creating the first
+  entity in an edit, watch setup and teardown require host round trips.
+- An edit refreshes all affected local views of that namespace before callbacks
+  run. Callbacks may submit nested edits. Other workers see changes on their
+  next poll or edit. Multiple changes to the same key may coalesce. Poll each
+  handle independently. The binary `df_call` interface is local to the host.
+- For unrestricted connections the host passes a read-only shared memory descriptor over the socket.
+  The default arena is 64 MiB per database. Its size is fixed independently
+  of the AELMDB map. Slots are reused in powers of two from 16 B to 64 KiB.
+  Size the arena for current values, pending edits and retained versions.
+  Allocation can fail if its size class runs out of space. Protocol frames
+  have a 64 MiB limit.
+- Every shared reference has a connection-local ticket. The worker
+  returns released tickets on its next request. Retained results and boxes
+  keep the mapping and connection alive after store close. Disconnect
+  releases outstanding host references when the host next pumps. If transport
+  fails during a write, reopen and check the state before retrying because the
+  host may already have committed it.
+
 ## Atomic edits
 
 ```c

@@ -20,7 +20,7 @@ launcher builds its interpreter from [the bundled source](../third_party/janet/)
   and [Mac development handoff](native/macos/mac.h). The [snapshot helper](ui/snapshot.h)
   transfers transient Datafriend facts between debug processes.
 - [Text buffers](text_buffers/README.md) and [accessibility](accessible_ui/README.md)
-  include C interfaces and native mobile adapters.
+  include C interfaces and native mobile adapters. Text buffers also support macOS through AppKit.
 - [Clipboard](clipboard/README.md), [haptics](haptics/README.md),
   [file picker](file_picker/README.md), [app links](app_links/README.md) and
   [notifications](notifications/README.md) provide mobile services.

@@ -63,10 +63,13 @@ static inline void df_u64(df_writer *w, uint64_t x) {
   df_store64(p, x);
   df_append(w, p, 8);
 }
-static inline void df_u32(df_writer *w, uint32_t x) {
-  uint8_t p[4];
+static inline void df_store32(uint8_t p[4], uint32_t x) {
   for (unsigned i = 0; i < 4; ++i)
     p[i] = (uint8_t)(x >> (24 - 8 * i));
+}
+static inline void df_u32(df_writer *w, uint32_t x) {
+  uint8_t p[4];
+  df_store32(p, x);
   df_append(w, p, 4);
 }
 static inline void df_blob(df_writer *w, df_bytes b) {

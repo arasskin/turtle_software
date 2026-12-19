@@ -93,12 +93,35 @@ static void dispatch_test(df_store *s, df_index *rows, df_index *ink, ui_canvas 
   ui_pointer_event cancel = {UI_POINTER_CANCEL, 12, {0}, 1.3};
   CHECK(ui_dispatch_pointer(&finger, cancel, 6, NULL) && !finger.active);
 }
+static void linked_test(df_store *store) {
+  const uint32_t link = DF_TRANSIENT | 5;
+  df_watch *watch = source(store, link);
+  df_entities ids = {0};
+  df_edit edit = {0};
+  CHECK(watch && ui_linked_entities(watch->result, link, &ids) && !ids.count);
+  CHECK(df_edit_set(&edit, 40, link, df_entity(0)) &&
+        df_edit_set(&edit, 10, link, df_entity(40)) &&
+        df_edit_set(&edit, 30, link, df_entity(10)) && df_edit_apply(store, &edit) == DF_OK);
+  CHECK(ui_linked_entities(watch->result, link, &ids) && ids.count == 3 &&
+        !memcmp(ids.data, (uint32_t[]){40,10,30}, 3 * sizeof(uint32_t)));
+  // One fork, one detached row and a cycle must still terminate and visit each row once.
+  CHECK(df_edit_set(&edit, 20, link, df_entity(40)) &&
+        df_edit_set(&edit, 50, link, df_entity(99)) &&
+        df_edit_set(&edit, 60, link, df_entity(70)) &&
+        df_edit_set(&edit, 70, link, df_entity(60)) && df_edit_apply(store, &edit) == DF_OK);
+  CHECK(ui_linked_entities(watch->result, link, &ids) && ids.count == 7 &&
+        !memcmp(ids.data, (uint32_t[]){40,10,30,20,50,60,70}, 7 * sizeof(uint32_t)));
+  df_entities_free(&ids);
+  df_edit_free(&edit);
+  df_watch_remove(store, &watch);
+}
 int main(void) {
   char path[] = "/tmp/drawdo-walk-XXXXXX";
   CHECK(mkdtemp(path));
   df_buffer error = {0};
   df_store *s = df_store_open_scoped(&(df_options){path, "walk", DF_BUFFERED, 1 << 24}, &error);
   CHECK(s);
+  linked_test(s);
   df_edit e = {0};
   CHECK(df_edit_set(&e, 9, page_x, df_real(0)) && df_edit_set(&e, 8, page_x, df_real(100)));
   CHECK(df_edit_set(&e, 6, row_y, df_real(0)) && df_edit_set(&e, 5, row_y, df_real(70)));

@@ -5,20 +5,32 @@
 #include "flush.h"
 #include "lmdb.h"
 typedef struct df_box {
+#ifdef DATAFRIEND_IPC
+  uint32_t refs, size;
+  uint64_t hash;
+  uint8_t *data;
+#else
   size_t refs;
   uint64_t hash;
   size_t size;
   uint8_t data[];
+#endif
 } df_box;
+#ifdef DATAFRIEND_IPC
+void df_shared_release(df_box *);
+#endif
 static inline df_bytes df_box_bytes(const df_box *v) { return df_span(v->data, v->size); }
 static inline df_box *df_box_new(df_bytes bytes) {
   /* The sentinel is private to the in-memory box. Keep the encoded size and hash intact. */
   bool text = bytes.size && bytes.data[0] == 2;
-  if (bytes.size > SIZE_MAX - sizeof(df_box) - text)
+  if (bytes.size > UINT32_MAX || bytes.size > SIZE_MAX - sizeof(df_box) - text)
     return NULL;
   df_box *v = malloc(sizeof(*v) + bytes.size + text);
   if (!v)
     return NULL;
+#ifdef DATAFRIEND_IPC
+  v->data = (uint8_t *)(v + 1);
+#endif
   v->refs = 1;
   v->hash = df_hash(bytes);
   v->size = bytes.size;
@@ -34,8 +46,15 @@ static inline df_box *df_retain(df_box *v) {
   return v;
 }
 static inline void df_release(df_box *v) {
-  if (v && !--v->refs)
-    free(v);
+  if (!v || --v->refs)
+    return;
+#ifdef DATAFRIEND_IPC
+  if (v->data != (uint8_t *)(v + 1)) {
+    df_shared_release(v);
+    return;
+  }
+#endif
+  free(v);
 }
 static inline bool df_box_equal(const df_box *a, const df_box *b) {
   return a == b || (a && b && a->hash == b->hash && df_equal(df_box_bytes(a), df_box_bytes(b)));
@@ -104,6 +123,10 @@ typedef struct df_query {
   uint8_t steps[32], step_count; /* reference clauses in dependency order */
   ct_map affected;
   bool scheduled, updated;
+#ifdef DATAFRIEND_IPC
+  struct df_subscription *subscribers;
+  uint64_t remote_id;
+#endif
 } df_query;
 struct df_route {
   df_route *next;
@@ -113,7 +136,21 @@ struct df_route {
   ct_map groups;
 };
 typedef struct df_snapshot df_snapshot;
+struct df_database {
+  df_store *owner; /* Owns the environment, directory lock and flush worker. */
+  df_store *batch;
+  ct_map stores; /* Local namespace ID -> borrowed store. */
+  struct df_host *host;
+};
 struct df_store {
+  struct df_host *host;
+  struct df_client *client;
+#ifdef DATAFRIEND_IPC
+  bool remote_writable;
+  char remote_error[128];
+#endif
+  df_database *database; /* NULL for standalone stores. */
+  uint32_t namespace_id;
   MDB_env *env;
   MDB_dbi db, meta, local;
   bool scoped, batching_local;
@@ -143,6 +180,72 @@ struct df_store {
   bool fail_flush;
 #endif
 };
+/* The prefix exists only on disk. Wire keys and fact hashes use the last 8 bytes. */
+static inline MDB_val df_disk_key(uint32_t ns, uint64_t key, uint8_t bytes[12]) {
+  if (ns)
+    df_store32(bytes, ns);
+  df_store64(bytes + (ns ? 4 : 0), key);
+  return (MDB_val){ns ? 12 : 8, bytes};
+}
+/* MDB_NOTFOUND also signals the end of this namespace in a forward scan. */
+static inline int df_disk_read(uint32_t ns, MDB_val k, uint64_t *key) {
+  if (k.mv_size != (ns ? 12u : 8u))
+    return MDB_CORRUPTED;
+  df_reader r = {df_span(k.mv_data, k.mv_size), false};
+  if (ns && df_read32(&r) != ns)
+    return MDB_NOTFOUND;
+  *key = df_read64(&r);
+  return 0;
+}
+static inline int df_disk_next(MDB_cursor *cursor, uint32_t ns, MDB_cursor_op op,
+                               uint64_t *key, MDB_val *value) {
+  uint8_t bytes[12];
+  MDB_val k = {0};
+  if (op == MDB_SET_RANGE)
+    k = df_disk_key(ns, *key, bytes);
+  int rc = mdb_cursor_get(cursor, &k, value, op);
+  return rc ? rc : df_disk_read(ns, k, key);
+}
+static inline int df_disk_range(MDB_txn *tx, MDB_dbi db, uint32_t ns,
+                                uint64_t low, uint64_t high, MDB_agg *out) {
+  if (!ns && !low && !high)
+    return mdb_agg_totals(tx, db, out);
+  uint8_t lo[12], hi[12];
+  MDB_val first = df_disk_key(ns, low, lo);
+  MDB_val last = df_disk_key(ns, high ? high : UINT64_MAX, hi);
+  return mdb_agg_range(tx, db, &first, NULL, &last, NULL,
+                       MDB_RANGE_LOWER_INCL | (high ? 0 : MDB_RANGE_UPPER_INCL), out);
+}
+typedef struct edit_item {
+  uint32_t entity, attribute;
+  size_t offset, size;
+  unsigned op;
+} edit_item;
+enum { EDIT_SET, EDIT_UNSET, EDIT_RETRACT, EDIT_DELETE };
+df_store *df_new_store(const uint8_t *, size_t, int, df_buffer *);
+#ifdef DATAFRIEND_IPC
+void df_host_close(df_database *);
+void df_client_close(df_store *);
+df_box *df_host_box(df_store *, df_bytes);
+void df_host_changed(df_query *, uint64_t);
+void df_host_reset(df_query *);
+void df_host_membership(df_query *);
+bool df_client_subscribe(df_query *);
+void df_client_unsubscribe(df_query *);
+df_status df_client_edit(df_store *, df_edit *, const uint64_t *, size_t);
+df_status df_client_get(df_store *, uint64_t, df_slice *);
+bool df_client_flush(df_store *);
+bool df_client_counter(df_store *);
+#endif
+static inline df_box *df_fact_box(df_store *s, df_bytes b) {
+#ifdef DATAFRIEND_IPC
+  if (s->host)
+    return df_host_box(s, b);
+#else
+  (void)s;
+#endif
+  return df_box_new(b);
+}
 static inline uint32_t df_storage(const df_store *s, uint64_t key) {
   return s->scoped ? (uint32_t)key & DF_SCOPE_MASK : DF_SHARED;
 }

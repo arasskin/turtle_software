@@ -10,6 +10,9 @@ set(DATAFRIEND_SHARED OFF CACHE BOOL "" FORCE)
 add_subdirectory("${TURTLE_SOFTWARE_ROOT}/datafriend" datafriend)
 set(DRAWDO_MACOS ON)
 add_subdirectory("${DRAWDO_ROOT}/ui" ui)
+if(NOT TARGET text_buffers)
+  add_subdirectory("${DRAWDO_ROOT}/text_buffers" text_buffers)
+endif()
 add_library(drawdo_mac STATIC
   "${DRAWDO_ROOT}/native/macos/sokol.m"
   "${DRAWDO_ROOT}/native/macos/directory.m"

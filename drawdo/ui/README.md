@@ -98,7 +98,10 @@ one or four bytes per pixel respectively.
 Use `ui_text_scaled` for a smaller render target. It keeps the original
 layout scale for measuring and wrapping. The target scale controls the bitmap
 resolution and is part of the cache key. Text textures are valid through the current scene. The next `ui_text_begin`
-allows eviction. The cache has a 16 MiB budget and a 480-texture limit.
+allows eviction. The cache has a 16 MiB budget and retains at most 480 labels.
+DrawDo caps that count at the smaller of Sokol's image and view pool sizes.
+Each label uses one image and one view. For the full cache, size both pools
+for 480 labels plus the other resources the application uses.
 
 When preparing an offscreen target while the current scene stays on screen,
 save the value returned by `ui_text_begin_temporary()`. Pass it to

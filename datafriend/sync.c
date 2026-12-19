@@ -4,11 +4,12 @@
 struct df_snapshot {
   MDB_txn *tx;
   MDB_dbi db;
-  uint64_t revision;
+  uint32_t namespace_id;
+  uint64_t revision, base;
   ct_map have, need, incoming;
   ct_pair *outgoing, *fetching;
   size_t outgoing_count, fetching_count, push_offset, fetch_offset;
-  bool complete, prepared;
+  bool complete, prepared, base_known;
 };
 static void snapshot_free(df_snapshot *s) {
   if (!s)
@@ -31,6 +32,7 @@ static df_snapshot *snapshot_new(df_store *store) {
   if (!df_memory(store, s != NULL))
     return NULL;
   s->db = store->db;
+  s->namespace_id = store->namespace_id;
   s->revision = store->revision;
   if (!df_check(store, mdb_txn_begin(store->env, NULL, MDB_RDONLY, &s->tx))) {
     free(s);
@@ -40,13 +42,8 @@ static df_snapshot *snapshot_new(df_store *store) {
 }
 static bool summary(void *ctx, lb_recon_range part, lb_recon_summary *out) {
   df_snapshot *s = ctx;
-  uint8_t lo[8], hi[8];
-  df_store64(lo, part.low);
-  df_store64(hi, part.high);
-  MDB_val low = {8, lo}, high = {8, hi};
   MDB_agg a = {0};
-  if (mdb_agg_range(s->tx, s->db, &low, NULL, part.high ? &high : NULL, NULL, MDB_RANGE_LOWER_INCL,
-                    &a))
+  if (df_disk_range(s->tx, s->db, s->namespace_id, part.low, part.high, &a))
     return false;
   out->count = a.mv_agg_entries;
   out->fingerprint = df_integer(df_span(a.mv_agg_hashes, 8));
@@ -54,32 +51,40 @@ static bool summary(void *ctx, lb_recon_range part, lb_recon_summary *out) {
 }
 static bool select_id(void *ctx, uint64_t rank, uint64_t *out) {
   df_snapshot *s = ctx;
+  /* Only reconciliation needs ranks. Calculate the offset in this snapshot
+   * once, on the first selection, so delta sync needs no extra tree walk. */
+  if (s->namespace_id && !s->base_known) {
+    uint8_t bytes[12];
+    MDB_val first = df_disk_key(s->namespace_id, 0, bytes);
+    MDB_agg before = {0};
+    if (mdb_agg_prefix(s->tx, s->db, &first, NULL, 0, &before))
+      return false;
+    s->base = before.mv_agg_entries;
+    s->base_known = true;
+  }
   MDB_val k = {0}, v = {0};
-  if (mdb_agg_select(s->tx, s->db, MDB_AGG_WEIGHT_ENTRIES, rank, &k, &v, NULL) || k.mv_size != 8)
-    return false;
-  *out = df_integer(df_span(k.mv_data, 8));
-  return true;
+  return rank <= UINT64_MAX - s->base &&
+         !mdb_agg_select(s->tx, s->db, MDB_AGG_WEIGHT_ENTRIES, s->base + rank, &k, &v, NULL) &&
+         !df_disk_read(s->namespace_id, k, out);
 }
 static size_t list(void *ctx, lb_recon_range part, lb_recon_item *out, size_t capacity) {
   df_snapshot *s = ctx;
   MDB_cursor *c = NULL;
   if (mdb_cursor_open(s->tx, s->db, &c))
     return SIZE_MAX;
-  uint8_t key[8];
-  df_store64(key, part.low);
-  MDB_val k = {8, key}, v = {0};
-  int rc = mdb_cursor_get(c, &k, &v, MDB_SET_RANGE);
+  uint64_t id = part.low;
+  MDB_val v;
   size_t n = 0;
-  while (!rc && n < capacity) {
-    if (k.mv_size != 8 || v.mv_size < 8) {
+  int rc = 0;
+  for (MDB_cursor_op op = MDB_SET_RANGE; n < capacity; op = MDB_NEXT) {
+    rc = df_disk_next(c, s->namespace_id, op, &id, &v);
+    if (rc || (part.high && id >= part.high))
+      break;
+    if (v.mv_size < 8) {
       n = SIZE_MAX;
       break;
     }
-    uint64_t id = df_integer(df_span(k.mv_data, 8));
-    if (part.high && id >= part.high)
-      break;
     out[n++] = (lb_recon_item){id, df_integer(df_span(v.mv_data, 8))};
-    rc = mdb_cursor_get(c, &k, &v, MDB_NEXT);
   }
   mdb_cursor_close(c);
   return rc && rc != MDB_NOTFOUND ? SIZE_MAX : n;
@@ -89,9 +94,8 @@ static lb_recon_source source(df_snapshot *s) {
   return src;
 }
 static bool record(df_store *store, df_snapshot *s, uint64_t id, df_bytes *out) {
-  uint8_t bytes[8];
-  df_store64(bytes, id);
-  MDB_val k = {8, bytes}, v = {0};
+  uint8_t bytes[12];
+  MDB_val k = df_disk_key(s->namespace_id, id, bytes), v = {0};
   if (!df_check(store, mdb_get(s->tx, s->db, &k, &v)))
     return false;
   *out = df_span(v.mv_data, v.mv_size);
@@ -252,7 +256,7 @@ bool df_sync_apply(df_store *store, df_bytes packet, df_writer *out) {
     }
     if (!df_fact_decode(store, id, record_bytes, &value))
       goto done;
-    df_box *box = df_box_new(value);
+    df_box *box = df_fact_box(store, value);
     if (!df_memory(store, box != NULL))
       goto done;
     if (!ct_map_put(&batch, id, (uintptr_t)box)) {
@@ -369,7 +373,7 @@ bool df_sync_apply_delta(df_store *store, df_bytes packet, df_writer *out, bool 
       df_fail(store, "invalid or duplicate delta key");
       goto done;
     }
-    df_box *box = present ? df_box_new(value) : NULL;
+    df_box *box = present ? df_fact_box(store, value) : NULL;
     if (present && !df_memory(store, box != NULL))
       goto done;
     if (!ct_map_put(&changes, id, (uintptr_t)box)) {
@@ -393,9 +397,9 @@ int df_delta(void *handle, uint64_t after, df_buffer *out) {
   *out = (df_buffer){0};
   df_writer w = {0};
   bool available = false;
-  if (!s || !df_sync_delta(s, after, &w, &available)) {
+  if (!s || s->client || !df_sync_delta(s, after, &w, &available)) {
     df_writer_free(&w);
-    df_error(out, s ? s->error : "closed engine");
+    df_error(out, s && s->error ? s->error : "sync requires a local store");
     return 1;
   }
   if (!available) {
@@ -409,7 +413,7 @@ int df_apply_delta(void *handle, const uint8_t *bytes, size_t size, df_buffer *o
   *out = (df_buffer){0};
   df_writer w = {0};
   bool mismatch = false;
-  if (!s || (!bytes && size) || !df_sync_apply_delta(s, df_span(bytes, size), &w, &mismatch)) {
+  if (!s || s->client || (!bytes && size) || !df_sync_apply_delta(s, df_span(bytes, size), &w, &mismatch)) {
     df_writer_free(&w);
     df_error(out, s && s->error ? s->error : "invalid delta");
     if (s) df_notify_reset(s);

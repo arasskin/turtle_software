@@ -1,0 +1,40 @@
+name: GenesisVolumes
+options:
+  deploymentTarget:
+    macOS: "27.0"
+settings:
+  CODE_SIGN_STYLE: Automatic
+  SWIFT_VERSION: "5.0"
+  GENERATE_INFOPLIST_FILE: YES
+  CURRENT_PROJECT_VERSION: 1
+  MARKETING_VERSION: "1.0"
+  ENABLE_APP_SANDBOX: YES
+targets:
+  GenesisVolumes:
+    platform: macOS
+    type: application
+    sources: [Launcher.swift]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: dev.genesis.studio.plus.volumes
+      INFOPLIST_KEY_LSUIElement: YES
+    dependencies:
+      - target: GenesisDF
+        embed: true
+  GenesisDF:
+    platform: macOS
+    type: extensionkit-extension
+    sources: [Entry.swift, Module.h, Module.m, ../channel.m]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: dev.genesis.studio.plus.volumes.extension
+      SWIFT_OBJC_BRIDGING_HEADER: Module.h
+      CODE_SIGN_ENTITLEMENTS: Filesystem.entitlements
+      INFOPLIST_FILE: Module.plist
+      SKIP_INSTALL: YES
+      ENABLE_OUTGOING_NETWORK_CONNECTIONS: YES
+    dependencies:
+      - sdk: FSKit.framework
+schemes:
+  GenesisVolumes:
+    build:
+      targets:
+        GenesisVolumes: all

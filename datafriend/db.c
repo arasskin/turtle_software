@@ -69,6 +69,10 @@ df_status df_store_get(df_store *s, uint32_t entity, uint32_t attribute, df_slic
   *out = (df_slice){0};
   if (!s || !df_healthy(s) || !attribute)
     return DF_ERROR;
+#ifdef DATAFRIEND_IPC
+  if (s->client)
+    return df_client_get(s, df_pair_key(entity, attribute), out);
+#endif
   df_box *b = df_current(s, df_pair_key(entity, attribute));
   if (!b)
     return DF_ABSENT;

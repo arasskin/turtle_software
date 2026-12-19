@@ -7,6 +7,7 @@
 extern "C" {
 #endif
 /* Native C API. Serialize access on one application thread. */
+typedef struct df_database df_database;
 typedef struct df_store df_store;
 typedef struct df_view df_view;
 typedef struct df_watch df_watch;
@@ -123,6 +124,16 @@ DF_API void df_store_set_budget(df_store *store, df_budget *budget);
 /* Returns true if any watches still need a turn. */
 DF_API bool df_propagate(df_store *store);
 DF_API df_store *df_store_open(const df_options *options, df_buffer *error);
+/* Multi-namespace directories use a separate format. Each namespace is scoped.
+ * Open returns a borrowed store, shared by repeated opens of the same name.
+ * Serialize calls across the whole database. Close it after detaching networks
+ * and finishing callbacks and batches. Zero map_bytes selects 1 GiB. */
+DF_API df_database *df_database_open(const char *directory, df_durability durability,
+                                     size_t map_bytes, df_buffer *error);
+DF_API df_store *df_namespace_open(df_database *database, const char *name, df_buffer *error);
+/* Resolve a pre-existing namespace without creating it. Borrowed as above. */
+DF_API df_store *df_namespace_find(df_database *database, const char *name, df_buffer *error);
+DF_API df_status df_database_close(df_database *database, df_buffer *error);
 /* Opt in once per database. Plain opens preserve the full 32-bit ID space
  * until conversion. Scoped stores retain this setting on subsequent opens.
  * 00 shared, 01 local (durable), 10 transient (memory only), 11 reserved. */
@@ -132,12 +143,13 @@ DF_API df_store *df_store_open(const df_options *options, df_buffer *error);
 #define DF_SCOPE_MASK UINT32_C(0xc0000000)
 DF_API df_store *df_store_open_scoped(const df_options *options, df_buffer *error);
 DF_API bool df_store_is_scoped(const df_store *store);
-/* Consumes unless still attached to a network or called from a callback. */
+/* Standalone stores only. Consumes unless still attached to a network or called from a callback. */
 DF_API df_status df_store_close(df_store *store, df_buffer *error);
 DF_API df_status df_store_flush(df_store *store);
 /* Group local storage writes on a scoped store. Queries and callbacks still
  * see each edit immediately. Shared edits, ID allocation and flushes commit
- * pending writes first. Always end the batch, even on an early return.
+ * pending writes first. One batch per database. Editing another namespace
+ * commits pending writes first. Always end the batch, even on an early return.
  * A storage failure restores the last committed local facts and resets views. */
 DF_API df_status df_local_batch_begin(df_store *store);
 DF_API df_status df_local_batch_end(df_store *store);

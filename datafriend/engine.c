@@ -11,12 +11,15 @@ static MDB_val val(df_bytes b) {
   MDB_val v = {b.size, (void *)b.data};
   return v;
 }
+static df_store *owner(df_store *s) { return s->database ? s->database->owner : s; }
 static void written(df_store *s) {
+  s = owner(s);
   if (s->flushing)
     df_flush_written(&s->flusher);
 }
 static bool writable(df_store *s) {
-  return df_healthy(s) && (!s->flushing || df_check(s, df_flush_check(&s->flusher)));
+  df_store *db = owner(s);
+  return df_healthy(s) && (!db->flushing || df_check(s, df_flush_check(&db->flusher)));
 }
 static int sync_fd(void *ctx) {
   df_store *s = ctx;
@@ -37,10 +40,32 @@ static int sync_fd(void *ctx) {
   } while (rc < 0 && errno == EINTR);
   return rc < 0 ? errno : 0;
 }
+static MDB_val counter_key(df_store *s, uint8_t key[5]) {
+  if (!s->namespace_id)
+    return val(df_text("next_entity"));
+  key[0] = 'C';
+  df_store32(key + 1, s->namespace_id);
+  return val(df_span(key, 5));
+}
+static bool read_counter(df_store *s, MDB_txn *tx) {
+  uint8_t key[5];
+  MDB_val k = counter_key(s, key), v;
+  int rc = mdb_get(tx, s->meta, &k, &v);
+  if (rc == MDB_NOTFOUND)
+    return true;
+  if (!df_check(s, rc))
+    return false;
+  if (v.mv_size != 8)
+    return df_fail(s, "invalid entity counter");
+  s->next_entity = df_integer(df_span(v.mv_data, 8));
+  return (s->next_entity >= 1 && s->next_entity <= UINT64_C(1) + UINT32_MAX) ||
+         df_fail(s, "invalid entity counter");
+}
 static bool write_counter(df_store *s, MDB_txn *tx, uint64_t counter) {
   uint8_t bytes[8];
   df_store64(bytes, counter);
-  MDB_val k = val(df_text("next_entity")), v = val(df_span(bytes, 8));
+  uint8_t key[5];
+  MDB_val k = counter_key(s, key), v = val(df_span(bytes, 8));
   return df_check(s, mdb_put(tx, s->meta, &k, &v, 0));
 }
 static uint64_t fact_hash(uint64_t key, df_bytes bytes) {
@@ -73,7 +98,7 @@ bool df_fact_decode(df_store *s, uint64_t key, df_bytes record, df_bytes *out) {
 }
 bool df_fingerprint(df_store *s, MDB_txn *tx, uint64_t *out) {
   MDB_agg aggregate = {0};
-  if (!df_check(s, mdb_agg_totals(tx, s->db, &aggregate)))
+  if (!df_check(s, df_disk_range(tx, s->db, s->namespace_id, 0, 0, &aggregate)))
     return false;
   *out = df_integer(df_span(aggregate.mv_agg_hashes, 8));
   return true;
@@ -83,14 +108,13 @@ static bool load_table(df_store *s, MDB_txn *tx, MDB_dbi table, uint32_t scope) 
   bool ok = false;
   if (!df_check(s, mdb_cursor_open(tx, table, &c)))
     return false;
-  MDB_val k, v;
+  MDB_val v;
   int rc;
-  while (!(rc = mdb_cursor_get(c, &k, &v, MDB_NEXT))) {
-    if (k.mv_size != 8) {
-      df_fail(s, "invalid fact key");
-      goto done;
-    }
-    uint64_t key = df_integer(df_span(k.mv_data, k.mv_size));
+  uint64_t key = 0;
+  for (MDB_cursor_op op = s->namespace_id ? MDB_SET_RANGE : MDB_FIRST;; op = MDB_NEXT) {
+    rc = df_disk_next(c, s->namespace_id, op, &key, &v);
+    if (rc)
+      break;
     if (df_storage(s, key) != scope) {
       df_fail(s, "stored attribute conflicts with its storage class");
       goto done;
@@ -106,7 +130,7 @@ static bool load_table(df_store *s, MDB_txn *tx, MDB_dbi table, uint32_t scope) 
     df_bytes bytes;
     if (!df_fact_decode(s, key, df_span(v.mv_data, v.mv_size), &bytes))
       goto done;
-    df_box *box = df_box_new(bytes);
+    df_box *box = df_fact_box(s, bytes);
     if (!df_memory(s, box != NULL))
       goto done;
     bool indexed = df_index_fact(s, key, box);
@@ -125,7 +149,8 @@ bool df_rebuild(df_store *s) {
   if (!df_check(s, mdb_txn_begin(s->env, NULL, MDB_RDONLY, &tx)))
     return false;
   bool ok =
-      load_table(s, tx, s->db, DF_SHARED) && (!s->scoped || load_table(s, tx, s->local, DF_LOCAL));
+      (!s->namespace_id || read_counter(s, tx)) && load_table(s, tx, s->db, DF_SHARED) &&
+      (!s->scoped || load_table(s, tx, s->local, DF_LOCAL));
   mdb_txn_abort(tx);
   for (size_t i = 0; ok && i < s->transient.size; i++) {
     ct_pair p = s->transient.items[i];
@@ -146,7 +171,7 @@ static bool directories(df_store *s, char *path) {
     return df_fail(s, strerror(errno));
   return true;
 }
-static bool open_store(df_store *s, char *path, size_t map_bytes) {
+static bool open_store(df_store *s, char *path, size_t map_bytes, bool multi) {
   MDB_txn *tx = NULL;
   bool ok = false;
   if (!directories(s, path))
@@ -175,7 +200,8 @@ static bool open_store(df_store *s, char *path, size_t map_bytes) {
   if (!df_check(s, mdb_txn_begin(s->env, NULL, 0, &tx)) ||
       !df_check(s, mdb_dbi_open(tx, "meta", MDB_CREATE, &s->meta)))
     goto done;
-  const char *codec = "datafriend/4;xor64;ea32;fact-v1";
+  const char *codec = multi ? "datafriend/5;xor64;ns32;ea32;fact-v1"
+                            : "datafriend/4;xor64;ea32;fact-v1";
   const char *previous_codec =
       "datafriend/3;xor64;ea32;fact-v1;c38a3ce80a9e1f45bceb40cdb20f70059a0d871b6b95c41c7ebe84fbfcf1ac19";
   const char *old_codec =
@@ -191,7 +217,8 @@ static bool open_store(df_store *s, char *path, size_t map_bytes) {
     if (!df_check(s, rc))
       goto done;
     df_bytes stored = df_span(existing.mv_data, existing.mv_size);
-    if (df_equal(stored, df_text(old_codec)) || df_equal(stored, df_text(previous_codec))) {
+    if (!multi && (df_equal(stored, df_text(old_codec)) ||
+                   df_equal(stored, df_text(previous_codec)))) {
       if (!df_check(s, mdb_put(tx, s->meta, &k, &v, 0)))
         goto done;
     } else if (!df_equal(stored, df_text(codec))) {
@@ -214,36 +241,26 @@ static bool open_store(df_store *s, char *path, size_t map_bytes) {
       goto done;
     }
   }
-  /* The presence of the local DB is the persistent opt-in marker. */
-  rc=mdb_dbi_open(tx,"local",0,&s->local);
-  if(rc!=MDB_NOTFOUND&&!df_check(s,rc))goto done;
-  s->scoped=rc==0;
-  k = val(df_text("namespace"));
-  rc = mdb_get(tx, s->meta, &k, &existing);
-  v = val(df_span(s->scope->name, s->scope->name_size));
-  if (rc == MDB_NOTFOUND) {
-    if (!df_check(s, mdb_put(tx, s->meta, &k, &v, 0)))
-      goto done;
-  } else if (!df_check(s, rc))
+  /* In legacy stores the presence of local is the persistent opt-in marker. */
+  rc = mdb_dbi_open(tx, "local", multi ? MDB_CREATE : 0, &s->local);
+  if ((multi || rc != MDB_NOTFOUND) && !df_check(s, rc))
     goto done;
-  else if (!df_equal(df_span(existing.mv_data, existing.mv_size), df_span(v.mv_data, v.mv_size))) {
-    df_fail(s, "store belongs to another namespace");
-    goto done;
-  }
-  k = val(df_text("next_entity"));
-  rc = mdb_get(tx, s->meta, &k, &existing);
-  if (rc != MDB_NOTFOUND) {
-    if (!df_check(s, rc))
+  s->scoped = rc == 0;
+  if (!multi) {
+    k = val(df_text("namespace"));
+    rc = mdb_get(tx, s->meta, &k, &existing);
+    v = val(df_span(s->scope->name, s->scope->name_size));
+    if (rc == MDB_NOTFOUND) {
+      if (!df_check(s, mdb_put(tx, s->meta, &k, &v, 0)))
+        goto done;
+    } else if (!df_check(s, rc))
       goto done;
-    if (existing.mv_size != 8) {
-      df_fail(s, "invalid entity counter");
+    else if (!df_equal(df_span(existing.mv_data, existing.mv_size), df_span(v.mv_data, v.mv_size))) {
+      df_fail(s, "store belongs to another namespace");
       goto done;
     }
-    s->next_entity = df_integer(df_span(existing.mv_data, 8));
-  }
-  if (s->next_entity < 1 || s->next_entity > UINT64_C(1) + UINT32_MAX) {
-    df_fail(s, "invalid entity counter");
-    goto done;
+    if (!read_counter(s, tx))
+      goto done;
   }
   {
     MDB_txn *commit = tx;
@@ -252,7 +269,7 @@ static bool open_store(df_store *s, char *path, size_t map_bytes) {
       goto done;
   }
   written(s);
-  ok = df_rebuild(s);
+  ok = multi || df_rebuild(s);
 done:
   if (tx)
     mdb_txn_abort(tx);
@@ -261,20 +278,11 @@ done:
 void *df_alloc(size_t size) { return malloc(size); }
 void df_free(void *p) { free(p); }
 uint32_t df_api_version(void) { return 2; }
-void *df_open_sized(const uint8_t *path, size_t n, const uint8_t *name, size_t namesize, int mode,
-                    size_t mapsize, df_buffer *out) {
-  *out = (df_buffer){0};
-  if (!path || !n || n > 32768 || memchr(path, 0, n) || !name || !namesize || namesize > 1024 ||
-      mode < 0 || mode > 2) {
-    df_error(out, "invalid directory, namespace or durability");
-    return NULL;
-  }
+df_store *df_new_store(const uint8_t *name, size_t namesize, int mode, df_buffer *out) {
   df_store *s = calloc(1, sizeof(*s));
-  char *directory = malloc(n + 1);
   df_scope *scope = calloc(1, sizeof(*scope) + namesize + 1);
-  if (!s || !directory || !scope) {
+  if (!s || !scope) {
     free(s);
-    free(directory);
     free(scope);
     df_error(out, "out of memory");
     return NULL;
@@ -290,15 +298,34 @@ void *df_open_sized(const uint8_t *path, size_t n, const uint8_t *name, size_t n
   int rc = pthread_mutex_init(&s->test_mutex, NULL);
   if (rc) {
     free(s);
-    free(directory);
     free(scope);
     df_error(out, strerror(rc));
     return NULL;
   }
 #endif
+  return s;
+}
+static df_store *open_directory(const uint8_t *path, size_t n, const uint8_t *name,
+                                size_t namesize, int mode, size_t mapsize, bool multi,
+                                df_buffer *out) {
+  *out = (df_buffer){0};
+  if (!path || !n || n > 32768 || memchr(path, 0, n) || !name || !namesize || namesize > 1024 ||
+      mode < 0 || mode > 2) {
+    df_error(out, "invalid directory, namespace or durability");
+    return NULL;
+  }
+  df_store *s = df_new_store(name, namesize, mode, out);
+  if (!s)
+    return NULL;
+  char *directory = malloc(n + 1);
+  if (!directory) {
+    df_error(out, "out of memory");
+    df_close(s);
+    return NULL;
+  }
   memcpy(directory, path, n);
   directory[n] = 0;
-  bool ok = open_store(s, directory, mapsize);
+  bool ok = open_store(s, directory, mapsize, multi);
   free(directory);
   if (!ok) {
     df_error(out, s->error);
@@ -306,6 +333,25 @@ void *df_open_sized(const uint8_t *path, size_t n, const uint8_t *name, size_t n
     return NULL;
   }
   return s;
+}
+void *df_open_sized(const uint8_t *path, size_t n, const uint8_t *name, size_t namesize, int mode,
+                    size_t mapsize, df_buffer *out) {
+  return open_directory(path, n, name, namesize, mode, mapsize, false, out);
+}
+df_database *df_database_open(const char *path, df_durability mode, size_t mapsize, df_buffer *out) {
+  df_database *db = calloc(1, sizeof(*db));
+  if (!db) {
+    df_error(out, "out of memory");
+    return NULL;
+  }
+  db->owner = open_directory((const uint8_t *)path, path ? strlen(path) : 0,
+                             (const uint8_t *)"database", 8, mode,
+                             mapsize ? mapsize : (size_t)1 << 30, true, out);
+  if (!db->owner) {
+    free(db);
+    return NULL;
+  }
+  return db;
 }
 df_store *df_store_open_scoped(const df_options *options, df_buffer *out) {
   df_store *s = df_store_open(options, out);
@@ -345,6 +391,9 @@ static void recover_views(df_store *s) {
   bool recovered = df_rebuild(s);
   for (size_t i = 0; recovered && i < s->groups.size; ++i)
     for (df_query *q = (df_query *)s->groups.items[i].value; q; q = q->next) {
+#ifdef DATAFRIEND_IPC
+      df_host_reset(q);
+#endif
       df_boxes_clear(&q->result->facts);
       df_changes_clear(q->result);
       q->result->reset = true;
@@ -385,13 +434,21 @@ static bool commit_local(df_store *s) {
   s->error = failure;
   return false;
 }
+/* AELMDB has one writer per environment. A nested edit in another store
+ * may arrive from a watch before the outer local batch has ended. */
+static bool commit_pending(df_store *s) {
+  df_store *batch = s->database ? s->database->batch : s;
+  return !batch || commit_local(batch) || df_fail(s, batch->error);
+}
 df_status df_local_batch_begin(df_store *s) {
   if (!s || !writable(s))
     return DF_ERROR;
-  if (!s->scoped || s->batching_local || s->notifying) {
+  if (s->client || !s->scoped || s->batching_local || s->notifying || (s->database && s->database->batch)) {
     df_fail(s, "local batch requires an idle scoped store");
     return DF_ERROR;
   }
+  if (s->database)
+    s->database->batch = s;
   s->batching_local = true;
   return DF_OK;
 }
@@ -403,12 +460,11 @@ df_status df_local_batch_end(df_store *s) {
     return DF_ERROR;
   }
   s->batching_local = false;
+  if (s->database)
+    s->database->batch = NULL;
   return commit_local(s) ? DF_OK : DF_ERROR;
 }
-void df_close(void *handle) {
-  df_store *s = handle;
-  if (!s || s->notifying)
-    return;
+static void destroy_store(df_store *s) {
   s->batching_local = false;
   if (!commit_local(s))
     fprintf(stderr, "Datafriend final local commit failed: %s\n", s->error);
@@ -425,34 +481,173 @@ void df_close(void *handle) {
   df_indexes_free(s);
   df_boxes_free(&s->transient);
   ct_map_free(&s->journal);
-  if (s->env)
+  if (s->env && !s->database)
     mdb_env_close(s->env);
   if (s->lock >= 0) {
     flock(s->lock, LOCK_UN);
     close(s->lock);
   }
+#ifdef DATAFRIEND_IPC
+  if (s->client)
+    df_client_close(s);
+#endif
   df_scope_release(s->scope);
 #ifdef DATAFRIEND_TESTING
   pthread_mutex_destroy(&s->test_mutex);
 #endif
   free(s);
 }
+void df_close(void *handle) {
+  df_store *s = handle;
+  if (s && !s->notifying && !s->database)
+    destroy_store(s);
+}
 static bool flush(df_store *s) {
-  return commit_local(s) &&
-         df_check(s, s->flushing ? df_flush_barrier(&s->flusher) : mdb_env_sync(s->env, 1));
+  df_store *db = owner(s);
+  return commit_pending(s) &&
+         df_check(s, db->flushing ? df_flush_barrier(&db->flusher) : mdb_env_sync(db->env, 1));
 }
 int df_close_checked(void *handle, df_buffer *out) {
   df_store *s = handle;
   *out = (df_buffer){0};
+  if (s && s->database) {
+    df_error(out, "namespace belongs to its database");
+    return 1;
+  }
   if (s && s->notifying) {
     df_error(out, "cannot close store during notification");
     return 1;
   }
-  bool ok = !s || flush(s);
+  bool ok = !s || s->client || flush(s);
   if (!ok)
     df_error(out, s->error);
   df_close(s);
   return ok ? 0 : 1;
+}
+df_status df_database_close(df_database *db, df_buffer *out) {
+  *out = (df_buffer){0};
+  if (!db)
+    return DF_OK;
+  if (db->batch) {
+    df_error(out, "finish local batch before closing database");
+    return DF_ERROR;
+  }
+  for (size_t i = 0; i < db->stores.size; ++i) {
+    df_store *s = (df_store *)db->stores.items[i].value;
+    if (s->notifying || s->network_owner) {
+      df_error(out, "detach stores and finish callbacks before closing database");
+      return DF_ERROR;
+    }
+  }
+#ifdef DATAFRIEND_IPC
+  df_host_close(db);
+#endif
+  for (size_t i = 0; i < db->stores.size; ++i)
+    destroy_store((df_store *)db->stores.items[i].value);
+  ct_map_free(&db->stores);
+  df_status status = df_store_close(db->owner, out);
+  free(db);
+  return status;
+}
+
+/* N + name -> local ID, C + local ID -> next entity. Zero denotes legacy
+ * keys. Allocate the name and advance the high water mark atomically. */
+static bool namespace_id(df_database *db, MDB_val name, uint32_t *id, bool create) {
+  df_store *s = db->owner;
+  MDB_txn *tx = NULL;
+  if (!df_check(s, mdb_txn_begin(s->env, NULL, MDB_RDONLY, &tx)))
+    return false;
+  MDB_val v;
+  int rc = mdb_get(tx, s->meta, &name, &v);
+  if (!rc) {
+    df_reader r = {df_span(v.mv_data, v.mv_size), false};
+    *id = df_read32(&r);
+    bool valid = *id && df_end(&r);
+    mdb_txn_abort(tx);
+    return valid || df_fail(s, "invalid namespace ID");
+  }
+  mdb_txn_abort(tx);
+  if (rc != MDB_NOTFOUND)
+    return df_check(s, rc);
+  if (!create)
+    return df_fail(s, "unknown namespace");
+  if (!writable(s))
+    return false;
+  df_store *batch = db->batch;
+  if (batch && !commit_local(batch))
+    return df_fail(s, batch->error);
+  if (!df_check(s, mdb_txn_begin(s->env, NULL, 0, &tx)))
+    return false;
+  MDB_val last = val(df_text("last_namespace"));
+  rc = mdb_get(tx, s->meta, &last, &v);
+  *id = 0;
+  if (!rc) {
+    df_reader r = {df_span(v.mv_data, v.mv_size), false};
+    *id = df_read32(&r);
+    if (!*id || !df_end(&r) || *id == UINT32_MAX) {
+      mdb_txn_abort(tx);
+      return df_fail(s, "invalid or exhausted namespace counter");
+    }
+  } else if (rc != MDB_NOTFOUND) {
+    mdb_txn_abort(tx);
+    return df_check(s, rc);
+  }
+  uint8_t bytes[4];
+  ++*id;
+  df_store32(bytes, *id);
+  v = val(df_span(bytes, 4));
+  if (!df_check(s, mdb_put(tx, s->meta, &last, &v, 0)) ||
+      !df_check(s, mdb_put(tx, s->meta, &name, &v, MDB_NOOVERWRITE))) {
+    mdb_txn_abort(tx);
+    return false;
+  }
+  if (!df_check(s, mdb_txn_commit(tx)))
+    return false;
+  written(s);
+  return true;
+}
+static df_store *open_namespace(df_database *db, const char *name, df_buffer *out, bool create) {
+  *out = (df_buffer){0};
+  size_t n = name ? strlen(name) : 0;
+  uint8_t key[1025];
+  key[0] = 'N';
+  if (!db || !n || n >= sizeof(key) || n >= (size_t)mdb_env_get_maxkeysize(db->owner->env)) {
+    df_error(out, "invalid database or namespace name");
+    return NULL;
+  }
+  memcpy(key + 1, name, n);
+  uint32_t id;
+  df_store *root = db->owner;
+  if (!namespace_id(db, val(df_span(key, n + 1)), &id, create)) {
+    df_error(out, root->error);
+    return NULL;
+  }
+  ct_pair *cached = ct_map_get(&db->stores, id);
+  if (cached)
+    return (df_store *)cached->value;
+  df_store *s = df_new_store((const uint8_t *)name, n, root->mode, out);
+  if (!s)
+    return NULL;
+  s->database = db;
+  s->host = db->host;
+  s->namespace_id = id;
+  s->env = root->env;
+  s->db = root->db;
+  s->meta = root->meta;
+  s->local = root->local;
+  s->scoped = true;
+  if (!df_rebuild(s) || !df_memory(s, ct_map_put(&db->stores, id, (uintptr_t)s))) {
+    df_error(out, s->error);
+    destroy_store(s);
+    return NULL;
+  }
+  return s;
+}
+df_store *df_namespace_open(df_database *db, const char *name, df_buffer *out) {
+  return open_namespace(db, name, out, true);
+}
+df_store *df_namespace_find(df_database *db, const char *name, df_buffer *out) {
+  return open_namespace(db, name, out, false);
 }
 uint64_t df_revision(void *p) { return ((df_store *)p)->revision; }
 uint64_t df_recomputed(void *p) { return ((df_store *)p)->recomputed; }
@@ -464,17 +659,18 @@ void df_namespace(void *p, const uint8_t **bytes, size_t *size) {
 #ifdef DATAFRIEND_TESTING
 uint64_t df_test_transaction_id(void *p) {
   MDB_envinfo info;
-  return mdb_env_info(((df_store *)p)->env, &info) ? UINT64_MAX : info.me_last_txnid;
+  df_store *s = p;
+  return !s->env || mdb_env_info(s->env, &info) ? UINT64_MAX : info.me_last_txnid;
 }
 void df_test_commit_failure(void *p) { ((df_store *)p)->fail_commit = true; }
 void df_test_flush_failure(void *p, int fail) {
-  df_store *s = p;
+  df_store *s = owner(p);
   pthread_mutex_lock(&s->test_mutex);
   s->fail_flush = fail != 0;
   pthread_mutex_unlock(&s->test_mutex);
 }
 uint64_t df_test_flush_attempts(void *p) {
-  df_store *s = p;
+  df_store *s = owner(p);
   return s->flushing ? df_flush_attempts(&s->flusher) : 0;
 }
 #endif
@@ -498,7 +694,7 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
     uint32_t storage = df_storage(s, key);
     defer = storage == DF_TRANSIENT || (storage == DF_LOCAL && (key >> 32) < s->next_entity);
   }
-  if (!defer && !commit_local(s))
+  if (!defer && !commit_pending(s))
     return false;
   s->recomputed = 0;
   MDB_txn *tx = s->local_tx;
@@ -537,9 +733,8 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
       goto done;
     shared |= storage == DF_SHARED;
     MDB_dbi table = storage == DF_LOCAL ? s->local : s->db;
-    uint8_t kb[8];
-    df_store64(kb, p.key);
-    MDB_val k = val(df_span(kb, 8));
+    uint8_t kb[12];
+    MDB_val k = df_disk_key(s->namespace_id, p.key, kb);
     if (next) {
       encoded.size = 0;
       if (!df_fact_encode(s, p.key, df_box_bytes(next), &encoded))
@@ -604,6 +799,10 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
     df_query *q = (df_query *)(uintptr_t)s->affected.items[i].key;
     if (!q->updated)
       continue;
+#ifdef DATAFRIEND_IPC
+    if (q->subscribers && q->result->membership)
+      df_host_membership(q);
+#endif
     if (q->view_id)
       df_u64(out, q->view_id);
     for (size_t j = 0; j < q->extra_views.size; ++j)
@@ -693,7 +892,7 @@ bool df_commit(df_store *s, ct_map *changes, const uint64_t *expected, df_writer
   return commit(s, changes, expected, out, mismatch, 0, NULL, 0);
 }
 static bool change(df_store *s, ct_map *changes, uint64_t key, df_bytes bytes, bool present) {
-  df_box *box = present ? df_box_new(bytes) : NULL;
+  df_box *box = present ? df_fact_box(s, bytes) : NULL;
   if (present && !df_memory(s, box != NULL))
     return false;
   ct_pair *old = ct_map_get(changes, key);
@@ -836,15 +1035,14 @@ static bool exports(df_store *s, bool entities, df_writer *out) {
       !df_check(s, mdb_cursor_open(tx, s->db, &cursor)))
     goto done;
   df_u32(out, 0);
-  MDB_val k, v;
+  MDB_val v;
   int rc;
   uint64_t previous = UINT64_MAX;
-  while (!(rc = mdb_cursor_get(cursor, &k, &v, MDB_NEXT))) {
-    if (k.mv_size != 8) {
-      df_fail(s, "invalid fact key");
-      goto done;
-    }
-    uint64_t key = df_integer(df_span(k.mv_data, 8));
+  uint64_t key = 0;
+  for (MDB_cursor_op op = s->namespace_id ? MDB_SET_RANGE : MDB_FIRST;; op = MDB_NEXT) {
+    rc = df_disk_next(cursor, s->namespace_id, op, &key, &v);
+    if (rc)
+      break;
     if (entities) {
       key >>= 32;
       if (key == previous)
@@ -880,7 +1078,7 @@ static bool view_exists(df_store *s, uint64_t id) {
 int df_call(void *handle, const uint8_t *input, size_t size, df_buffer *out) {
   df_store *s = handle;
   *out = (df_buffer){0};
-  if (!s || !input || size > 64 * 1024 * 1024) {
+  if (!s || s->client || !input || size > 64 * 1024 * 1024) {
     df_error(out, "invalid request");
     return 1;
   }
@@ -934,7 +1132,7 @@ int df_call(void *handle, const uint8_t *input, size_t size, df_buffer *out) {
     break;
   }
   case 5: {
-    if (!df_end(&r) || !writable(s) || !commit_local(s) || !df_memory(s, df_reserve(&w, 8)))
+    if (!df_end(&r) || !writable(s) || !commit_pending(s) || !df_memory(s, df_reserve(&w, 8)))
       goto done;
     if (s->next_entity > UINT32_MAX) {
       df_fail(s, "entity IDs exhausted in namespace");
@@ -1036,12 +1234,6 @@ done:
 }
 
 /* Native edits carry numeric keys and one owned copy of encoded values. */
-typedef struct edit_item {
-  uint32_t entity, attribute;
-  size_t offset, size;
-  unsigned op;
-} edit_item;
-enum { EDIT_SET, EDIT_UNSET, EDIT_RETRACT, EDIT_DELETE };
 static bool edit_append(df_edit *e, uint32_t entity, uint32_t attribute, df_value value,
                         unsigned op) {
   if (e->failed)
@@ -1082,6 +1274,10 @@ uint32_t df_edit_create(df_edit *e, df_store *s) {
   if (!s || e->failed || (e->store && e->store != s) || !writable(s))
     goto fail;
   if (!e->store) {
+#ifdef DATAFRIEND_IPC
+    if (s->client && !df_client_counter(s))
+      goto fail;
+#endif
     e->store = s;
     e->first_entity = e->next_entity = s->next_entity;
   }
@@ -1121,6 +1317,10 @@ df_status df_edit_apply_except(df_store *s, df_edit *e, const uint64_t *handled,
     df_fail(s, "invalid edit or allocation failure");
     goto done;
   }
+#ifdef DATAFRIEND_IPC
+  if (s->client)
+    return df_client_edit(s, e, handled, count);
+#endif
   if (e->store && (e->store != s || e->first_entity != s->next_entity)) {
     df_fail(s, "entity allocation changed while building batch");
     goto done;
@@ -1166,4 +1366,10 @@ done:
   df_writer_free(&out);
   return ok ? DF_OK : DF_ERROR;
 }
-df_status df_store_flush(df_store *s) { return s && flush(s) ? DF_OK : DF_ERROR; }
+df_status df_store_flush(df_store *s) {
+#ifdef DATAFRIEND_IPC
+  if (s && s->client)
+    return df_client_flush(s) ? DF_OK : DF_ERROR;
+#endif
+  return s && flush(s) ? DF_OK : DF_ERROR;
+}

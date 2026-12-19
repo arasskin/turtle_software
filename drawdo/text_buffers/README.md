@@ -6,7 +6,7 @@ Extracted from the demo app; independent of Sokol, Datafriend and Yrs.
 - `text.h`: synchronous owned buffer operations, UTF-8/UTF-16 conversion.
 - `editor.h`: app-owned editor session, native commands and polling.
 - `native.h`: adapter contract and native snapshot adoption.
-- `apple/` and `android/`: UIKit and Java/JNI editors.
+- `apple/` and `android/`: AppKit, UIKit and Java/JNI editors.
 
 ```c
 #include "text_buffers/text.h"
@@ -41,6 +41,23 @@ Done delivers the saved text once and freezes the native view in place. The sess
 becomes inactive with `retained = true`; after presenting the replacement canvas
 frame, call `editor_release()`. Cancel/free also remove a retained view, and late
 events cannot submit it twice. Live and embedded editors ignore this option.
+
+## macOS
+
+The `DrawDoMac.cmake` helper makes `text_buffers_native` available. Link that
+target, include `text_buffers/apple/macos.h`, and pass the Sokol window to
+`editor_apple_init((void *)sapp_macos_get_window())` on the main thread.
+The adapter uses a plain AppKit text view for selection, composition, undo
+and clipboard operations. Use an axis-aligned rectangle in backing pixels,
+measured from the top left of the content view. Rotated editors are unsupported.
+
+After `editor_open`, call `editor_macos_focus()` to focus an embedded editor
+and optionally `editor_macos_limit(bytes)` to cap user edits in UTF-8 bytes.
+Poll before reading the buffer and after setting text. Commands with stale
+revisions return `EDITOR_REJECTED` in the next snapshot. Free the session
+before closing the window.
+
+## Android
 
 On Android `NativeActivity`, even a persistent editor needs its own window:
 NativeActivity gives the main surface to its renderer, so child views there cannot

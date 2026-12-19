@@ -119,6 +119,53 @@ static notifications pull(exchange *x, df_store *db) {
   release_to(mark);
   return result;
 }
+static void namespace_sync(lb_test_cache *server) {
+  exchange x = {.server = server};
+  memset(x.name, 'z', sizeof(x.name));
+  df_buffer err = {0};
+  df_database *db = df_database_open(directory(), DF_BUFFERED, 1 << 26, &err);
+  require(db, "database");
+  df_store *left = df_namespace_open(db, "left", &err);
+  df_store *middle = df_namespace_open(db, "middle", &err);
+  df_store *right = df_namespace_open(db, "right", &err);
+  df_store *peer = open_options(directory(), DF_BUFFERED, 1 << 26, "middle", true);
+  require(left && middle && right, "namespace handles");
+  edit_store(left, (fact[]){{0, DF_ATTR_TITLE, LIT("left")}}, 1, NULL, 0);
+  edit_store(right, (fact[]){{0, DF_ATTR_TITLE, LIT("right")}}, 1, NULL, 0);
+  require(!export_records(middle).n, "empty namespace leaked adjacent records");
+  df_edit edit = {0};
+  for (uint32_t i = 0; i < 1500; ++i)
+    require(df_edit_set(&edit, i, DF_ATTR_TITLE, raw(LIT("shared"))), "middle fixture");
+  require(df_edit_set(&edit, UINT32_MAX, DF_LOCAL - 1, raw(LIT("last"))) &&
+              df_edit_set(&edit, 1, DF_LOCAL | 1, raw(LIT("private"))) &&
+              df_edit_apply(middle, &edit) == DF_OK, "middle edit");
+  df_edit_free(&edit);
+  push(&x, middle);
+  pull(&x, peer);
+  require(converged(middle, peer) && export_records(peer).n == 1501, "prefixed push");
+  require(same_records(export_op(middle, 6), export_op(peer, 6)), "entity export");
+  edit_store(peer, (fact[]){{12, DF_ATTR_TITLE, LIT("new")}}, 1,
+             (fact[]){{15, DF_ATTR_TITLE, LIT("shared")}}, 1);
+  push(&x, peer);
+  pull(&x, middle);
+  require(converged(middle, peer), "prefixed pull");
+  df_track(middle);
+  df_track(peer);
+  uint64_t baseline = df_revision(middle);
+  edit_store(middle, (fact[]){{1, DF_ATTR_DONE, LIT("true")}}, 1, NULL, 0);
+  bytes delta = delta_packet(middle, baseline);
+  require(delta.data && !apply_delta(peer, delta).count && converged(middle, peer), "delta out");
+  begin_op(middle, 4);
+  baseline = df_revision(peer);
+  edit_store(peer, (fact[]){{2, DF_ATTR_DONE, LIT("true")}}, 1, NULL, 0);
+  delta = delta_packet(peer, baseline);
+  require(delta.data && !apply_delta(middle, delta).count && converged(middle, peer), "delta in");
+  begin_op(peer, 4);
+  require(export_records(left).n == 1 && export_records(right).n == 1 &&
+              df_revision(left) == 1 && df_revision(right) == 1, "neighbor changed");
+  close_store(peer);
+  require(df_database_close(db, &err) == DF_OK, "close namespaces");
+}
 int main(void) {
   char *cache = directory(), file[128];
   snprintf(file, sizeof(file), "%s/cache", cache);
@@ -404,6 +451,7 @@ int main(void) {
   lb_buffer_free(&bad);
   lb_buffer_free(&asyncBatch);
   lb_buffer_free(&fetchOne);
+  namespace_sync(&server);
   lb_test_cache_destroy(&server);
   close_store(owner);
   close_store(replica);
