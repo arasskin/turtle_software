@@ -1,0 +1,16 @@
+#!/bin/sh
+# Bootstrap the host interpreter from the workspace's pinned Janet sources.
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+src="$here/../../third_party/janet"
+runtime="$here/../build/tools/janet"
+if [ ! -x "$runtime" ] || [ "$src/janet.c" -nt "$runtime" ] ||
+   [ "$src/janet.h" -nt "$runtime" ] || [ "$src/shell.c" -nt "$runtime" ]; then
+  mkdir -p "$(dirname "$runtime")"
+  cc -std=gnu99 -I"$src" "$src/janet.c" "$src/shell.c" -o "$runtime.$$"
+  mv "$runtime.$$" "$runtime"
+fi
+case "${0##*/}" in
+  janet) exec "$runtime" "$@" ;;
+  *) exec "$runtime" "$here/${0##*/}.janet" "$@" ;;
+esac

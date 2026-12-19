@@ -1,0 +1,102 @@
+#import <UIKit/UIKit.h>
+#import <UserNotifications/UserNotifications.h>
+#include "notifications.h"
+#include "apple.h"
+#ifdef DRAWDO_NOTIFICATIONS_FCM
+#import <FirebaseCore/FirebaseCore.h>
+#import <FirebaseMessaging/FirebaseMessaging.h>
+#endif
+
+static notification_tap tap;
+void notifications_apple_response(UNNotificationResponse *response) {
+  if (tap && [response.actionIdentifier isEqual:UNNotificationDefaultActionIdentifier])
+    tap(response.notification.request.content.userInfo);
+}
+
+#ifdef DRAWDO_NOTIFICATIONS_FCM
+@interface DrawDoNotifications : NSObject <UNUserNotificationCenterDelegate, FIRMessagingDelegate>
+#else
+@interface DrawDoNotifications : NSObject <UNUserNotificationCenterDelegate>
+#endif
+@end
+@implementation DrawDoNotifications
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+ didReceiveNotificationResponse:(UNNotificationResponse *)response
+         withCompletionHandler:(void (^)(void))done {
+  notifications_apple_response(response);
+  done();
+}
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))done {
+  done(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList |
+       UNNotificationPresentationOptionSound);
+}
+#ifdef DRAWDO_NOTIFICATIONS_FCM
+- (void)messaging:(FIRMessaging *)messaging didReceiveRegistration:(NSString *)fid {
+  if (fid.length)
+    notifications_registered(fid.UTF8String);
+  else
+    notifications_failed();
+}
+- (void)messaging:(FIRMessaging *)messaging didUnregister:(NSString *)fid {
+  notifications_registered("");
+}
+#endif
+@end
+
+void notifications_apple_open(notification_tap on_tap) {
+  tap = on_tap;
+  static DrawDoNotifications *delegate;
+  if (delegate)
+    return;
+  delegate = [DrawDoNotifications new];
+  UNUserNotificationCenter.currentNotificationCenter.delegate = delegate;
+#ifdef DRAWDO_NOTIFICATIONS_FCM
+  if (![FIRApp defaultApp])
+    [FIRApp configure];
+  FIRMessaging.messaging.delegate = delegate;
+#endif
+}
+void notifications_apple_device(NSData *token) {
+#ifdef DRAWDO_NOTIFICATIONS_FCM
+  if (!token.length) {
+    NSLog(@"DrawDo notifications APNs registration unavailable");
+    notifications_failed();
+    return;
+  }
+  FIRMessaging.messaging.APNSToken = token;
+  [FIRMessaging.messaging registerWithCompletion:^(NSError *error) {
+    if (error) {
+      NSLog(@"DrawDo notifications FCM registration failed %ld", (long)error.code);
+      notifications_failed();
+    }
+  }];
+#endif
+}
+void notifications_start(bool ask) {
+#ifdef DRAWDO_NOTIFICATIONS_FCM
+  UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+  [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+    if (ask && settings.authorizationStatus == UNAuthorizationStatusNotDetermined) {
+      [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound |
+                                             UNAuthorizationOptionBadge
+                           completionHandler:^(BOOL allowed, NSError *error) {
+        if (error)
+          notifications_failed();
+        else
+          notifications_start(false);
+      }];
+    } else if (settings.authorizationStatus == UNAuthorizationStatusAuthorized ||
+               settings.authorizationStatus == UNAuthorizationStatusProvisional ||
+               settings.authorizationStatus == UNAuthorizationStatusEphemeral) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [UIApplication.sharedApplication registerForRemoteNotifications];
+      });
+    } else {
+      NSLog(@"DrawDo notifications permission inactive");
+      notifications_registered("");
+    }
+  }];
+#endif
+}

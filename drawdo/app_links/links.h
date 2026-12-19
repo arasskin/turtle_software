@@ -1,0 +1,26 @@
+#ifndef DRAWDO_LINKS_H
+#define DRAWDO_LINKS_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Kinds are assigned by the app. Zero means no link. */
+typedef struct {
+  uint32_t kind;
+  char key[1024];
+} app_link;
+typedef struct {
+  const char *prefix;
+  uint32_t kind;
+  bool (*accept)(const char *key);
+} link_rule;
+
+/* Literal prefixes in declaration order. The first match owns validation
+ * of the entire suffix, without URL decoding or normalization. */
+bool links_receive(const char *url, const link_rule *rules, size_t count);
+/* Keep the latest accepted navigation, including before startup. Nonempty
+ * event IDs deduplicate the last 16 events. Inputs are copied. */
+bool links_post(uint32_t kind, const char *key, const char *event_id);
+bool links_take(app_link *target);
+void links_wake(void (*wake)(void));
+#endif

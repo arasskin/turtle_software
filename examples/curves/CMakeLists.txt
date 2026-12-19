@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22)
+project(Curves LANGUAGES C)
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_EXTENSIONS OFF)
+include(../../drawdo/cmake/DrawDoMac.cmake)
+drawdo_mac_app(Curves dev.drawdo.curves main.c)
+target_compile_options(Curves PRIVATE -Wall -Wextra -Werror)

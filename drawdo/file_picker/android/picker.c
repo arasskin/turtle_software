@@ -1,0 +1,69 @@
+#include "file_picker/private.h"
+#include "native/android.h"
+#include <pthread.h>
+#include <stdlib.h>
+
+static native_peer peer;
+static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+
+JNIEXPORT void JNICALL Java_dev_drawdo_filepicker_FilePicker_install(JNIEnv *e, jobject self) {
+  pthread_mutex_lock(&mutex);
+  native_install(e, &peer, self);
+  pthread_mutex_unlock(&mutex);
+}
+JNIEXPORT void JNICALL Java_dev_drawdo_filepicker_FilePicker_uninstall(JNIEnv *e, jobject self) {
+  pthread_mutex_lock(&mutex);
+  if (peer.object && (*e)->IsSameObject(e, peer.object, self)) {
+    (*e)->DeleteGlobalRef(e, peer.object);
+    peer.object = NULL;
+  }
+  pthread_mutex_unlock(&mutex);
+}
+bool picker_platform_open(uint64_t id, file_picker_kind kind) {
+  native_env j;
+  pthread_mutex_lock(&mutex);
+  bool ready = native_acquire(&peer, &j);
+  jobject object = ready ? (*j.e)->NewLocalRef(j.e, peer.object) : NULL;
+  pthread_mutex_unlock(&mutex);
+  if (!ready)
+    return false;
+  jclass cls = object ? (*j.e)->GetObjectClass(j.e, object) : NULL;
+  jmethodID method = cls ? (*j.e)->GetMethodID(j.e, cls, "open", "(JI)Z") : NULL;
+  bool ok = native_checked(j.e) && method;
+  if (ok) {
+    ok = (*j.e)->CallBooleanMethod(j.e, object, method, (jlong)id, (jint)kind);
+    ok = native_checked(j.e) && ok;
+  }
+  native_release(&j);
+  return ok;
+}
+static char *bytes(JNIEnv *e, jbyteArray a) {
+  if (!a)
+    return NULL;
+  jsize n = (*e)->GetArrayLength(e, a);
+  char *s = malloc((size_t)n + 1);
+  if (s) {
+    (*e)->GetByteArrayRegion(e, a, 0, n, (jbyte *)s);
+    s[n] = 0;
+  }
+  return s;
+}
+JNIEXPORT jboolean JNICALL Java_dev_drawdo_filepicker_FilePicker_complete(
+    JNIEnv *e, jobject self, jlong id, jint status, jbyteArray path, jbyteArray name,
+    jbyteArray mime, jlong size, jbyteArray error) {
+  (void)self;
+  char *p = bytes(e, path), *n = bytes(e, name), *m = bytes(e, mime), *message = bytes(e, error);
+  bool ok = native_checked(e) && (!path || p) && (!name || n) && (!mime || m) && (!error || message);
+  if (ok)
+    picker_finish((uint64_t)id, (file_picker_status)status, p, n, m,
+                  size > 0 ? (uint64_t)size : 0, message);
+  else
+    picker_finish((uint64_t)id, FILE_PICKER_ERROR, NULL, NULL, NULL, 0,
+                  "Cannot allocate file metadata");
+  free(p);
+  free(n);
+  free(m);
+  free(message);
+  /* False leaves temporary-file cleanup to Java. */
+  return ok;
+}

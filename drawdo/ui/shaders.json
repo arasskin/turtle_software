@@ -1,0 +1,6 @@
+{
+  "source_sha256": "3eac1510651e0d151c2d58ad7fccbcb9cd9975802fe178229f8029bb78e5199a",
+  "header_sha256": "d838440ffb718e917d379c3c70384801cc18fc8277394287ea3e65d76e50ccea",
+  "compiler_sha256": "cd5651c1aeeeb128d4f9d0914ccd98e2d7aee41e9e3153613bb2df56941671ba",
+  "command": "sokol-shdc -i shaders.glsl -o shaders.h -l metal_macos:metal_sim:metal_ios:glsl300es"
+}

@@ -1,0 +1,88 @@
+#include "visibility.h"
+#include <math.h>
+#include <assert.h>
+
+bool ui_window(df_watch **w, df_index *index, double start, double end, double extent,
+               df_closure changed) {
+  df_value low = df_real(start - extent), high = df_real(end);
+  if (*w)
+    return df_range_set(*w, low, high) == DF_OK;
+  *w = df_watch_range(index, low, high, changed);
+  return *w != NULL;
+}
+
+bool ui_range_begin(ui_range_cursor *it, df_view *view, ui_direction direction) {
+  *it = (ui_range_cursor){.direction = direction};
+  return df_range_ids(view, &it->ids, &it->remaining) == DF_OK;
+}
+bool ui_range_next(ui_range_cursor *it, uint32_t *id) {
+  if (!it->remaining)
+    return false;
+  --it->remaining;
+  *id = it->direction == UI_REVERSE ? it->ids[it->remaining] : *it->ids++;
+  return true;
+}
+
+bool ui_range_sorted(ui_range_cursor *it, df_view *v, ui_direction order, uint32_t z,
+                     df_entities *sorted) {
+  if (!ui_range_begin(it, v, order))
+    return false;
+  if (it->remaining < 2)
+    return true;
+  if (df_view_entities(v, z, 0, sorted) != DF_OK)
+    return false;
+  it->ids = sorted->data;
+  it->remaining = sorted->count;
+  return true;
+}
+bool ui_intersects(ui_canvas c, ui_rect box) {
+  if (!(box.w > 0 && box.h > 0))
+    return false;
+  ui_rect r = ui_clip(c, box).clip;
+  return r.w > 0 && r.h > 0;
+}
+bool ui_project_range(df_watch **watch, df_index *index, ui_canvas c, ui_axis axis, float extent) {
+  if (!(c.a || c.b))
+    return false;
+  /* Project the screen scissor onto the indexed local axis. */
+  ui_rect clip = c.clip;
+  ui_point center = ui_local(c, (ui_point){clip.x + clip.w / 2, clip.y + clip.h / 2});
+  bool x = axis == UI_BY_X;
+  double middle = x ? center.x : center.y;
+  double radius = (fabs(c.a) * (x ? clip.w : clip.h) + fabs(c.b) * (x ? clip.h : clip.w)) /
+                  (2.0 * (c.a * c.a + c.b * c.b));
+  return ui_window(watch, index, middle - radius, middle + radius, extent, (df_closure){0});
+}
+bool ui_offer_hit(ui_hit_query *q, uint32_t id, uint32_t group, int height) {
+  if (!group)
+    return false;
+  if (q->winner.group && height <= q->winner.height) {
+    if (height == q->winner.height && group != q->winner.group)
+      q->tied = true;
+    return false;
+  }
+  q->winner = (ui_capture){id, group, height};
+  q->tied = false;
+  return true;
+}
+bool ui_dispatch_pointer(ui_pointer *pointer, ui_pointer_event event, float slop,
+                         const ui_hit_query *query) {
+  switch (event.phase) {
+  case UI_POINTER_DOWN:
+    if (pointer->active || !query || !query->winner.group)
+      return false;
+    assert(!query->tied && "Ambiguous capture at the winning height");
+    return ui_down(pointer, event.id, event.point, event.time);
+  case UI_POINTER_MOVE:
+    return ui_move(pointer, event.id, event.point, event.time, slop);
+  case UI_POINTER_UP:
+    return ui_up(pointer, event.id, event.time);
+  case UI_POINTER_CANCEL:
+    if (pointer->active && pointer->id != event.id)
+      return false;
+    pointer->active = false;
+    return true;
+  default:
+    return false;
+  }
+}

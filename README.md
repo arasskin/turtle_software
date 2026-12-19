@@ -1,11 +1,15 @@
 # Turtle Software
 
-Building blocks for small applications that run on your computer with a browser interface.
-Janet handles local work and serves the UI; Datafriend provides local state and queries;
-Littlebear provides shared synchronization when an application needs it.
+Building blocks for native and browser applications. DrawDo uses Sokol for
+native graphics and input. Janet provides development tools and local web
+services. Datafriend provides local state and queries, and Littlebear supports
+synchronization between clients.
 
 | Directory | Contents |
 | --- | --- |
+| [drawdo/](drawdo/README.md) | C99 canvas, native services and build and reload tools |
+| [examples/curves/](examples/curves/README.md) | Mac desktop example with state-preserving reload |
+| [third_party/sokol/](third_party/sokol/) | Sokol application, graphics, glue and logging headers |
 | `datafriend/` | Native C99 database, queries, identities, and sync client |
 | `littlebear/` | Linux io_uring synchronization server |
 | `datafriend-web/` | Separate Emscripten/browser fork, including its JavaScript API |
@@ -21,7 +25,12 @@ separate. Browser storage and identities are currently ephemeral; native Datafri
 provides persistent local storage. A general Janet-to-Datafriend binding is not yet
 part of these utility modules.
 
-## Try the drawing example
+## Try the native example
+
+On macOS run `drawdo/tools/reload --mac` from the repository root. See the
+[DrawDo guide](drawdo/README.md) for host tests and platform support.
+
+## Try the browser drawing example
 
 ```sh
 ./examples/canvas/run
@@ -36,8 +45,8 @@ build, release, and rollback procedure.
 
 ## Build and check
 
-Native Datafriend requires CMake and a C99 compiler. Its tests also require a
-C++20 compiler and libsodium headers for the Littlebear network fixture:
+Native Datafriend requires CMake and a C99 compiler. Its tests also require
+libsodium headers for the Littlebear network fixture.
 
 ```sh
 make -C datafriend test
@@ -45,7 +54,7 @@ make -C containers test
 ```
 
 Littlebear requires Linux, liburing, and libsodium for the server. Its portable tests
-also run on macOS with libsodium installed and `CXX=clang++`:
+also run on macOS with libsodium installed.
 
 ```sh
 make -C littlebear test
