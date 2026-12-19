@@ -87,7 +87,7 @@ static Janet open_store(int32_t argc, Janet *argv) {
     s->refs = 1;
     df_match clause = {df_var(0), CANVAS_DOCUMENT_STATE, df_var(1), true};
     df_query_spec spec = {&clause, 1, false};
-    s->watch = df_watch_query(s->db, spec, changed, s);
+    s->watch = df_watch_query(s->db, spec, (df_closure){changed, s});
     if (!s->watch) { release_store(s); janet_panic("cannot watch canvas records"); }
     wrapper->data = s;
     return janet_wrap_abstract(wrapper);

@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+#include <time.h>
 #include "store.h"
 #include <math.h>
 
@@ -60,6 +62,7 @@ df_status df_store_close(df_store *s, df_buffer *error) {
   }
   return df_close_checked(s, error) ? DF_ERROR : DF_OK;
 }
+bool df_store_is_scoped(const df_store *s) { return s && s->scoped; }
 size_t df_store_watch_count(const df_store *s) { return s ? s->watches.size : 0; }
 const char *df_store_error(const df_store *s) { return s && s->error ? s->error : ""; }
 df_status df_store_get(df_store *s, uint32_t entity, uint32_t attribute, df_slice *out) {
@@ -104,6 +107,18 @@ df_status df_value_text(df_slice b, df_slice *out) {
   *out = (df_slice){b.data + 5, b.size - 5};
   return DF_OK;
 }
+const char *df_view_text_z(df_view *v, uint32_t entity, uint32_t attribute) {
+  df_slice b, text;
+  if (df_view_get(v, entity, attribute, &b) != DF_OK || df_value_text(b, &text) != DF_OK)
+    return NULL;
+  return (const char *)text.data;
+}
+const char *df_store_text_z(df_store *s, uint32_t entity, uint32_t attribute) {
+  df_slice b, text;
+  if (df_store_get(s, entity, attribute, &b) != DF_OK || df_value_text(b, &text) != DF_OK)
+    return NULL;
+  return (const char *)text.data;
+}
 df_status df_value_real(df_slice b, double *out) {
   if (!b.data || b.size != 9 || b.data[0] != 4)
     return DF_ERROR;
@@ -133,30 +148,104 @@ df_status df_value_bytes(df_slice b, df_slice *out) {
   *out = (df_slice){b.data + 5, b.size - 5};
   return DF_OK;
 }
-static void notify_one(df_store *s, uint64_t id) {
+void df_store_set_budget(df_store *s, df_budget *budget) {
+  if (s && !s->notifying)
+    s->budget = budget;
+}
+static uint64_t now_us(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000;
+}
+static bool time_left(df_store *s) {
+  uint64_t limit = s->budget ? s->budget->remaining_us : 3000;
+  if (!limit)
+    return false;
+  uint64_t now = now_us();
+  if (!s->propagation_start)
+    s->propagation_start = now;
+  return now - s->propagation_start < limit;
+}
+static df_watch *lookup(df_store *s, uint64_t id) {
   ct_pair *p = ct_map_get(&s->watches, id);
-  if (!p)
+  return p ? (df_watch *)p->value : NULL;
+}
+static void invoke(df_store *s, df_watch *w) {
+  if (!w || !w->callback.call)
     return;
-  df_watch *w = (df_watch *)p->value;
-  df_watch_fn cb = w->callback;
-  void *ctx = w->context;
   df_view *v = w->result;
   df_view_retain(v);
-  if (cb)
-    cb(ctx, v);
+  ++s->notifying;
+  w->callback.call(w->callback.context, v);
+  --s->notifying;
   df_view_release(v);
 }
+/* The original publication buffer belongs to the edit or network reply.
+ * Only a yield needs to keep any of its IDs. Never retain a watch pointer. */
+bool df_propagate(df_store *s) {
+  if (!s || s->notifying)
+    return s && s->resume.size;
+  while (s->resume.size && time_left(s)) {
+    uint64_t id = df_integer(df_span(s->resume.data + s->resume_at, 8));
+    s->resume_at += 8;
+    if (s->resume_at == s->resume.size)
+      s->resume_at = s->resume.size = 0;
+    df_watch *w = lookup(s, id);
+    if (w) {
+      /* A later edit may have replaced the original change summary. */
+      w->result->reset = true;
+      invoke(s, w);
+    }
+  }
+  if (s->propagation_start && s->budget) {
+    uint64_t used = now_us() - s->propagation_start;
+    uint64_t left = s->budget->remaining_us;
+    s->budget->remaining_us = used >= left ? 0 : left - used;
+  }
+  s->propagation_start = 0;
+  return s->resume.size != 0;
+}
+static void finish(df_store *s) {
+  if (s->notifying)
+    return;
+  if (s->resume.failed) {
+    /* A committed edit cannot roll back. Recover by refreshing live views. */
+    s->resume_at = 0;
+    ct_buffer_clear(&s->resume);
+    df_notify_reset(s);
+  } else if (s->propagation_start) {
+    df_propagate(s);
+  }
+}
 void df_notify(df_store *s, df_bytes bytes) {
-  if (!s->watches.size || s->notifying)
+  if (!s->watches.size)
     return;
   df_reader r = {bytes, false};
   uint32_t count = df_count(&r, 8);
-  if (r.failed || r.data.size != (size_t)count * 8)
+  if (r.failed || r.data.size != (size_t)count * 8 || !count)
     return;
-  s->notifying = true;
-  for (uint32_t i = 0; i < count; ++i)
-    notify_one(s, df_read64(&r));
-  s->notifying = false;
+  uint64_t publication = ++s->publication;
+  while (r.data.size) {
+    df_bytes rest = r.data;
+    df_watch *w = lookup(s, df_read64(&r));
+    if (!w || !w->callback.call)
+      continue;
+    /* Direct inputs remain synchronous. Follow-up edits share the deadline.
+     * Unwind deep chains before continuing on a fresh C stack. */
+    if (s->notifying && (s->notifying >= 32 || !time_left(s))) {
+      if (s->resume_at && rest.size > s->resume.capacity - s->resume.size) {
+        s->resume.size -= s->resume_at;
+        memmove(s->resume.data, s->resume.data + s->resume_at, s->resume.size);
+        s->resume_at = 0;
+      }
+      df_append(&s->resume, rest.data, rest.size);
+      break;
+    }
+    if (publication != s->publication)
+      w->result->reset = true;
+    invoke(s, w);
+  }
+  finish(s);
 }
 void df_notify_reset(df_store *s) {
   if (s->notifying)
@@ -164,7 +253,7 @@ void df_notify_reset(df_store *s) {
   /* Callback removal can move map entries; IDs form a stable traversal. New
    * watches get their own initial notification, never this recovery event. */
   uint64_t last = 0, end = s->next_view;
-  s->notifying = true;
+  ++s->notifying;
   for (;;) {
     uint64_t next = end;
     for (size_t i = 0; i < s->watches.size; ++i) {
@@ -176,12 +265,13 @@ void df_notify_reset(df_store *s) {
       break;
     df_watch *w = (df_watch *)ct_map_get(&s->watches, next)->value;
     w->result->reset = true;
-    notify_one(s, next);
+    invoke(s, w);
     last = next;
   }
-  s->notifying = false;
+  --s->notifying;
+  finish(s);
 }
-df_watch *df_watch_query(df_store *s, df_query_spec spec, df_watch_fn cb, void *ctx) {
+df_watch *df_watch_query(df_store *s, df_query_spec spec, df_closure cb) {
   if (!s)
     return NULL;
   df_watch *w = calloc(1, sizeof(*w));
@@ -193,22 +283,28 @@ df_watch *df_watch_query(df_store *s, df_query_spec spec, df_watch_fn cb, void *
   }
   w->result = ((df_query *)ct_map_get(&s->views, w->id)->value)->result;
   df_view_retain(w->result);
+  return df_watch_register(s, w, cb);
+}
+df_watch *df_watch_register(df_store *s, df_watch *w, df_closure cb) {
   w->callback = cb;
-  w->context = ctx;
   if (!df_memory(s, ct_map_put(&s->watches, w->id, (uintptr_t)w))) {
-    df_unsubscribe(s, w->id);
+    if (w->result->ordered)
+      df_range_remove(w);
+    else
+      df_unsubscribe(s, w->id);
     df_view_release(w->result);
     free(w);
     return NULL;
   }
-  bool previous = s->notifying;
-  s->notifying = true;
-  notify_one(s, w->id);
-  s->notifying = previous;
-  return w;
+  uint64_t id = w->id;
+  if (cb.call) {
+    invoke(s, w);
+    finish(s);
+  }
+  return lookup(s, id);
 }
 df_watch *df_watch_entity(df_store *s, uint32_t entity, const uint32_t *fields, size_t count,
-                          df_watch_fn cb, void *ctx) {
+                          df_closure cb) {
   if (!count || count > 32 || !fields) {
     df_fail(s, "invalid entity fields");
     return NULL;
@@ -216,7 +312,7 @@ df_watch *df_watch_entity(df_store *s, uint32_t entity, const uint32_t *fields, 
   df_match clauses[32];
   for (size_t i = 0; i < count; ++i)
     clauses[i] = (df_match){df_id(entity), fields[i], df_var((int)i), true};
-  return df_watch_query(s, (df_query_spec){clauses, count, false}, cb, ctx);
+  return df_watch_query(s, (df_query_spec){clauses, count, false}, cb);
 }
 void df_watch_remove(df_store *s, df_watch **ptr) {
   df_watch *w = *ptr;
@@ -227,7 +323,10 @@ void df_watch_remove(df_store *s, df_watch **ptr) {
     return;
   *ptr = NULL;
   ct_map_erase(&s->watches, w->id);
-  df_unsubscribe(s, w->id);
+  if (w->result->ordered)
+    df_range_remove(w);
+  else
+    df_unsubscribe(s, w->id);
   df_view_release(w->result);
   free(w);
 }

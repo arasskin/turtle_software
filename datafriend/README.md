@@ -38,6 +38,7 @@ CMake keeps public includes spelled `datafriend/db.h` and `datafriend/network.h`
 | `network.h`, `identity.h` | C network and secure owner identity APIs |
 | `engine.c` | Store lifetime, transactions, edit publication and C wire dispatch |
 | `query.c` | AEV/AVE indexes, query compilation/evaluation and dependency routing |
+| `range.c` | Shared numeric indexes and absolute and relative range watches |
 | `result.c` | Retained result lifetime, direct reads and ordered enumeration |
 | `sync.c` | AELMDB snapshots, reconciliation, staged transfers and delta validation |
 | `network.c` | Nonblocking sockets, protocol state, scheduling and reconnect |
@@ -53,7 +54,7 @@ CMake keeps public includes spelled `datafriend/db.h` and `datafriend/network.h`
 The core does not depend on an app, renderer, C++ runtime or benchmark worktree.
 AELMDB and Monocypher compile as explicit C dependency targets. Reconciliation
 uses `littlebear/reconcile.h`; no copied fact tree is built for a sync.
-C++ applications and tests call the same C APIs directly. There is no separate
+Applications and tests call the same C APIs directly. There is no separate
 ownership, exception, networking or container facade.
 
 The engine coordinates storage, query evaluation, results and sync. Values have
@@ -61,10 +62,22 @@ one allocation containing their reference count, cached hash and bytes. Indexes
 and results share them. Maps have dense 16-byte entries and 32-bit bucket
 positions, with backward-shift deletion. Attribute columns use a dense map keyed by opaque uint32 IDs, so gaps in
 attribute IDs do not allocate empty columns.
-General, fixed-entity and literal-predicate dependency routing is retained;
-entity-local edits only evaluate the affected entities. Failed precommit edits
+Queries use general attribute, fixed-entity and literal-predicate routes.
+A join following an entity reference from a fixed subject watches the
+resolved entity and attribute, even if that fact is missing. Changing
+the reference moves the watch to the new target. Unrooted variables keep
+general routes. Each query tracks its direct subscribers, so publication
+visits only affected queries and their subscribers. Failed precommit edits
 rebuild the existing live handles from committed storage, or poison reads if
 recovery itself fails.
+
+On scoped stores, `df_local_batch_begin` and `df_local_batch_end` group
+local writes to existing entities into one AELMDB transaction. Each edit
+still updates queries and delivers callbacks immediately. Shared writes,
+ID allocation and explicit flushes commit any pending local changes first.
+A storage failure restores the last committed local values and resets
+live views. Transient facts remain in memory. Keep batches on the calling
+thread and end them before yielding control.
 
 `df_view_get` borrows encoded value bytes until mutation or release of the view.
 Retained box handles keep their bytes independently. Copy borrowed bytes when
@@ -92,7 +105,7 @@ attribute dictionary or schema generator.
 
 ```sh
 make -C datafriend native
-# Library only: no C++ compiler required
+# Library only
 cmake -S datafriend -B datafriend/build/c-only -DDATAFRIEND_TESTS=OFF
 cmake --build datafriend/build/c-only
 make -C datafriend test
@@ -100,9 +113,8 @@ make -C datafriend test
 make -C datafriend sanitize
 ```
 
-The C++ test harnesses retain standard containers for independent reference models
-and threading fixtures; they call the C APIs directly. `tests/test_support.h`
-contains test data and wire-packet builders, not a production interface.
+The C99 tests use independent reference models and pthreads for concurrency
+fixtures. `tests/test_support.h` contains test data and wire-packet builders.
 
 `BUILD=build/native` and `JOBS=2` are configurable. Direct CMake:
 
@@ -156,12 +168,34 @@ ID allocation, snapshots, watch mutation, joins and allocation failures.
 
 ## Application-owned attributes
 
-Attributes are opaque nonzero `uint32_t` IDs, including `UINT32_MAX`. Zero is
+By default, attributes are opaque nonzero `uint32_t` IDs, including `UINT32_MAX`. Zero is
 reserved for optional fields such as no sort key. Names, enums, value meanings,
 and application migrations belong to clients. Preserve IDs across app versions.
 Columns and predicate routing use the shared `ct_map` dense map, keyed by numeric
 attribute; queries can subscribe before an attribute has appeared. Unknown IDs
 survive edits, enumeration, export/import, persistence, and synchronization.
+
+### Scoped stores
+
+Call `df_store_open_scoped` once to opt a database into attribute storage
+classes. The directory remembers this on ordinary opens. Conversion refuses
+existing facts with either high bit set. Keep all clients of a namespace on
+the same attribute convention. The server receives ordinary shared facts.
+
+| Attribute | Reopens with store | Exported and synchronized |
+| --- | --- | --- |
+| `DF_SHARED \| id` or plain 30-bit ID | Yes | Yes |
+| `DF_LOCAL \| id` | Yes | No |
+| `DF_TRANSIENT \| id` | No | No |
+
+The remaining scope (both bits set) is reserved. The full ID is the query
+key. All classes can participate in a single watch and a single atomic edit.
+The local table shares a transaction with the shared facts, but has no role
+in reconciliation, fingerprints or the network journal. `df_revision` tracks
+shared commits in a scoped store. Use a watch for local changes. Transient
+writes on existing entities skip the write transaction. Reserving entity IDs
+still persists the counter. Entity deletion through the edit API clears all
+classes. Incoming sync and imports can only replace shared facts.
 
 The disk codec is `datafriend/4;xor64;ea32;fact-v1`. Known v3 numeric fact stores
 upgrade their metadata on open without rewriting fact keys or values. Older

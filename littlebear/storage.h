@@ -199,7 +199,8 @@ static inline lb_store_result lb_store_clear_namespace(lb_store *s, lb_store_nam
     return (lb_store_result){lb_error_busy, 0};
   while (!lb_index_empty(index) && record_budget-- != 0) {
     ct_record first;
-    lb_index_select(index, 0, &first);
+    if (!lb_index_select(index, 0, &first))
+      return (lb_store_result){lb_error_invalid_state, 0};
     const uint64_t key = first.key;
     const lb_store_result erased = lb_store_erase_record(s, ns, key);
     if (erased.code != lb_error_ok)

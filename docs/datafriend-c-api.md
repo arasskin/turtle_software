@@ -25,6 +25,13 @@ zero map size selects 1 GiB of virtual address space, not an immediate RAM
 allocation. One store represents one namespace. Network namespaces are public
 key hex strings; local stores may have ordinary names.
 
+Use `df_store_open_scoped` to opt a database into attribute storage classes.
+In a scoped store, shared attributes synchronize, `DF_LOCAL | id` persists
+only on this device and `DF_TRANSIENT | id` lives in memory until close.
+The remaining high-bit combination is reserved. `df_store_is_scoped(db)`
+checks the active mode. Check it before writing private attributes to an
+existing handle. An unconverted store treats the full ID space as shared.
+
 An entity ID and an attribute ID are both uint32. Together they identify one
 value. Applications define their own stable nonzero uint32 attribute IDs; Datafriend
 stores and queries the numbers without a semantic dictionary. Zero is reserved.
@@ -92,7 +99,7 @@ df_match clauses[] = {
     {df_var(0), DF_ATTR_DONE, df_var(2), true},
 };
 df_query_spec query = {clauses, 3, false};
-df_watch *watch = df_watch_query(db, query, changed, context);
+df_watch *watch = df_watch_query(db, query, (df_closure){changed, context});
 /* ... */
 df_watch_remove(db, &watch);
 ```
@@ -105,15 +112,34 @@ normalized key for sharing, then compile directly without decoding a request.
 Identical native queries share live results. Legacy packet queries retain their
 own query-key representation and do not share results with native queries.
 
-A watch calls its callback immediately with the initial result, then after a
-commit actually changes its result. Local edits and remote network imports use
-the same dispatch. Results are ready before callbacks run. Callback context must
-outlive the watch. Callbacks may read results, add/remove watches, and edit other
-stores. They must not edit or close the publishing store, destroy the network,
-or recursively pump it. New watches receive their initial callback; they are
-not also notified for the publication already in progress. Removing another
-watch skips its pending callback. Failed edits conservatively notify reset so
-application caches can recover; a poisoned store requires reopening.
+Watches receive an initial result and subsequent changes from local edits
+and network imports. A callback can edit the publishing store. A successful
+edit commits immediately and calls affected watches directly, including the
+same watch if its result changes again. Copy borrowed data before editing.
+Callbacks may add or remove watches. Keep the context alive until removal.
+Close the store and detach or destroy its network outside callbacks.
+
+Direct input is synchronous. Follow-up callbacks share a cooperative time
+limit, by default 3 ms per pass. Datafriend checks time before calling the
+next watch. An already running callback or transaction can run past the
+limit. Long chains unwind periodically to keep stack use bounded. At the
+deadline Datafriend retains the remaining watch IDs and the next position.
+Removed watches are skipped. Resumed callbacks read the current result with
+a reset change summary. Failed edits may also refresh query results, so
+avoid repeating external actions on reset.
+
+For a shared frame budget, keep the allowance alive until detached. Refill
+it once per frame and resume any remaining work on the owner thread.
+
+```c
+df_budget budget = {3000};
+df_store_set_budget(db, &budget);
+/* At the start of each frame */
+budget.remaining_us = 3000;
+bool more = df_propagate(db);
+/* At shutdown */
+df_store_set_budget(db, NULL);
+```
 
 `df_watch_entity` is shorthand for a fixed entity with required projected fields:
 all requested fields must exist for it to match. `df_query_once` returns an owned,
@@ -128,6 +154,47 @@ optionally ordered by two int64 attributes and then ID. Missing sort fields sort
 last. Keep the scratch object to reuse its capacity. Datafriend reuses its output and sort-key storage when capacity is sufficient;
 sorting itself uses the platform `qsort`. Call `df_entities_free` at teardown.
 The general change-summary compatibility API remains `df_result_changes`.
+
+## Ordered range watches
+
+Use `df_order` on a live query result that projects the ordering attribute.
+The query shares one index per attribute across its watches. Only entities with
+numeric keys participate. Equal values sort by entity ID.
+
+```c
+df_index *order = df_order(tasks->result, ORDER);
+df_watch *prev = df_watch_relative(order, task_id, -1, -1,
+                                   (df_closure){predecessor_changed, task});
+df_index *positions = df_order(tasks->result, Y);
+df_watch *visible = df_watch_range(positions, df_real(0), df_real(600),
+                                   (df_closure){visible_changed, list});
+```
+
+Both endpoints are inclusive. Relative offsets count positions from the
+anchor entity. An absent anchor or a missing predecessor gives an empty result.
+A concrete range compares the key values directly. Read the projected facts
+as usual. Use `df_range_ids(view, &ids, &count)` to borrow the IDs in index
+order until the next mutation or release. Use `df_view_entities(view, 0, 0,
+&scratch)` for a copy.
+
+`df_range_set(visible, df_real(40), df_real(640))` moves both bounds of an
+absolute range in place. The watch, result and callback stay the same. A move
+updates facts only for entering and leaving entities. A move with unchanged
+membership is silent, and the new bounds still apply to future edits. Source
+edits to projected facts continue to notify normally. The callback can run
+before the call returns and can remove the watch. Reversed, nonnumeric or
+nonfinite bounds and attempts to move relative watches return `DF_ERROR`
+and leave the range intact.
+
+While at least one range watch is active, `df_index_at(index, position, &id)`
+reads a single entity ID in constant time from the whole index. Zero selects
+the first entry and -1 selects the last. An out-of-bounds position returns
+`DF_ABSENT`. An index without a watch returns `DF_ERROR`.
+
+The index is borrowed from the live query. Each range watch keeps the query
+alive independently, even after the original watch is removed. Release each
+watch with `df_watch_remove`. The last range on an index releases its sorted
+array. A detached result or another range cannot serve as the source.
 
 ## Networking and lifetime
 

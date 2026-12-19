@@ -203,7 +203,7 @@ int main(int argc, char **argv) {
   require(df_network_push(writer, owner, identity, &error) == 1, "push owner");
   df_free(error.data);
   df_match title = {df_id(1), DF_ATTR_TITLE, df_var(0), true};
-  df_watch *watch = df_watch_query(s.stores[0], (df_query_spec){&title, 1, false}, watched, &s);
+  df_watch *watch = df_watch_query(s.stores[0], (df_query_spec){&title, 1, false}, (df_closure){watched, &s});
   require(watch != NULL, "native publication watch");
   for (unsigned i = 0; i < INITIAL; ++i) {
     require(df_network_follow(s.network, s.stores[i], &error) == i + 1, "initial channel IDs");

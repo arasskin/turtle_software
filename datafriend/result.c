@@ -176,10 +176,38 @@ static int compare_ids(const void *a, const void *b) {
   const sort_key *x = a, *y = b;
   return (x->id > y->id) - (x->id < y->id);
 }
+bool df_view_single_change(df_view *v, uint32_t attribute, uint32_t *entity) {
+  if (!v || !entity || v->scope->poisoned || v->reset || v->membership ||
+      v->entities.size != 1 || v->attributes.size != 1 || v->attributes.items[0].key != attribute)
+    return false;
+  *entity = (uint32_t)v->entities.items[0].key;
+  return true;
+}
+bool df_view_order_changed(df_view *v, uint32_t order, uint32_t secondary) {
+  return !v || v->scope->poisoned || v->reset || v->membership ||
+         (order && ct_map_get(&v->attributes, order)) ||
+         (secondary && ct_map_get(&v->attributes, secondary));
+}
+df_status df_range_ids(df_view *v, const uint32_t **ids, size_t *count) {
+  if (!df_view_valid(v) || !v->ordered || !ids || !count)
+    return DF_ERROR;
+  *ids = v->ordered->data;
+  *count = v->ordered->count;
+  return DF_OK;
+}
 df_status df_view_entities(df_view *v, uint32_t order, uint32_t secondary, df_entities *out) {
   out->count = 0;
   if (!v || v->scope->poisoned)
     return DF_ERROR;
+  if (v->ordered && !order && !secondary) {
+    size_t n = v->ordered->count;
+    if (!ct_array_reserve(&out->data, &out->capacity, n, sizeof(*out->data)))
+      return DF_ERROR;
+    if (n)
+      memcpy(out->data, v->ordered->data, n * sizeof(*out->data));
+    out->count = n;
+    return DF_OK;
+  }
   if (!ct_array_reserve(&out->scratch, &out->scratch_capacity, v->facts.size, sizeof(sort_key)))
     return DF_ERROR;
   sort_key *keys = out->scratch;

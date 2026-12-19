@@ -10,6 +10,7 @@ extern "C" {
 typedef struct df_store df_store;
 typedef struct df_view df_view;
 typedef struct df_watch df_watch;
+typedef struct df_index df_index;
 typedef enum df_status { DF_OK = 0, DF_ABSENT = 1, DF_ERROR = -1 } df_status;
 typedef enum df_durability { DF_BUFFERED = 0, DF_SYNC = 1, DF_ASYNC = 2 } df_durability;
 typedef struct df_options {
@@ -99,19 +100,47 @@ typedef struct df_edit {
   bool failed;
 } df_edit;
 typedef void (*df_watch_fn)(void *context, df_view *result);
-/* Callback after initial evaluation and each changed commit. Callbacks may
- * add/remove watches and edit OTHER stores; no same-store edits/close or
- * recursive network pump. Watch owns its result; retain to outlive the watch. */
+typedef struct df_closure {
+  df_watch_fn call;
+  void *context;
+} df_closure;
+/* Callbacks may edit this store and add/remove watches. Live results and
+ * borrowed values can change at the next edit, even within the callback.
+ * Do not close the publishing store or recursively pump the network. */
 struct df_watch {
   uint64_t id;
   df_view *result;
-  df_watch_fn callback;
-  void *context;
+  df_closure callback;
 };
+/* Optional shared allowance for callbacks triggered by other callbacks.
+ * The default is 3000 us per propagation pass. A running callback may overrun.
+ * Refill once per frame, then call df_propagate to resume at the next ID.
+ * The budget must outlive its attachment. Pass NULL to detach it. */
+typedef struct df_budget {
+  uint64_t remaining_us;
+} df_budget;
+DF_API void df_store_set_budget(df_store *store, df_budget *budget);
+/* Returns true if any watches still need a turn. */
+DF_API bool df_propagate(df_store *store);
 DF_API df_store *df_store_open(const df_options *options, df_buffer *error);
+/* Opt in once per database. Plain opens preserve the full 32-bit ID space
+ * until conversion. Scoped stores retain this setting on subsequent opens.
+ * 00 shared, 01 local (durable), 10 transient (memory only), 11 reserved. */
+#define DF_SHARED UINT32_C(0)
+#define DF_LOCAL UINT32_C(0x40000000)
+#define DF_TRANSIENT UINT32_C(0x80000000)
+#define DF_SCOPE_MASK UINT32_C(0xc0000000)
+DF_API df_store *df_store_open_scoped(const df_options *options, df_buffer *error);
+DF_API bool df_store_is_scoped(const df_store *store);
 /* Consumes unless still attached to a network or called from a callback. */
 DF_API df_status df_store_close(df_store *store, df_buffer *error);
 DF_API df_status df_store_flush(df_store *store);
+/* Group local storage writes on a scoped store. Queries and callbacks still
+ * see each edit immediately. Shared edits, ID allocation and flushes commit
+ * pending writes first. Always end the batch, even on an early return.
+ * A storage failure restores the last committed local facts and resets views. */
+DF_API df_status df_local_batch_begin(df_store *store);
+DF_API df_status df_local_batch_end(df_store *store);
 DF_API size_t df_store_watch_count(const df_store *store);
 DF_API const char *df_store_error(const df_store *store);
 DF_API df_status df_store_get(df_store *store, uint32_t entity, uint32_t attribute, df_slice *out);
@@ -121,19 +150,51 @@ DF_API bool df_edit_retract(df_edit *edit, uint32_t entity, uint32_t attribute, 
 DF_API bool df_edit_delete(df_edit *edit, uint32_t entity);
 DF_API uint32_t df_edit_create(df_edit *edit, df_store *store);
 DF_API df_status df_edit_apply(df_store *store, df_edit *edit);
+/* Refresh every result, but omit the specified watch IDs from this edit's
+ * notification only. For small batches whose consumer already ran. */
+DF_API df_status df_edit_apply_except(df_store *store, df_edit *edit,
+                                      const uint64_t *handled, size_t count);
 DF_API void df_edit_clear(df_edit *edit);
 DF_API void df_edit_free(df_edit *edit);
-DF_API df_watch *df_watch_query(df_store *store, df_query_spec query, df_watch_fn callback,
-                                void *context);
+DF_API df_watch *df_watch_query(df_store *store, df_query_spec query, df_closure callback);
 /* Required-field projection: matches when all requested fields exist. */
 DF_API df_watch *df_watch_entity(df_store *store, uint32_t entity, const uint32_t *attributes,
-                                 size_t count, df_watch_fn callback, void *context);
+                                 size_t count, df_closure callback);
+/* Borrowed from a live query view. The ordered attribute must be projected.
+ * Numeric keys sort by value, then entity ID. Non-numeric and absent keys are
+ * excluded. Watches keep the query alive independently of its original watch.
+ * Both ends are inclusive. Enumerate a range in index order with (0, 0). */
+DF_API df_index *df_order(df_view *source, uint32_t attribute);
+/* Keep the index current for direct reads until the source query is released,
+ * even when no range watches exist. Count and rank use zero-based positions. */
+DF_API df_status df_index_enable(df_index *index);
+DF_API size_t df_index_count(const df_index *index);
+DF_API df_status df_index_rank(const df_index *index, uint32_t entity, size_t *position);
+/* Read an entity from an enabled or watched index in key order. Zero is first, -1 is
+ * last. Out-of-bounds positions return DF_ABSENT. */
+DF_API df_status df_index_at(const df_index *index, int64_t position, uint32_t *entity);
+DF_API df_watch *df_watch_range(df_index *index, df_value low, df_value high, df_closure callback);
+/* Move a live absolute range without replacing its view. Both bounds are
+ * inclusive. Only a membership change publishes a notification. */
+DF_API df_status df_range_set(df_watch *watch, df_value low, df_value high);
+/* Borrow the ordered IDs from a range or relative view. Valid until the
+ * next mutation or release. Empty ranges may return NULL with count zero. */
+DF_API df_status df_range_ids(df_view *view, const uint32_t **ids, size_t *count);
+/* Signed offsets from the current position of anchor. An absent anchor yields
+ * an empty result until it joins the index. (-1, -1) watches the predecessor. */
+DF_API df_watch *df_watch_relative(df_index *index, uint32_t anchor, int32_t low, int32_t high,
+                                   df_closure callback);
 DF_API void df_watch_remove(df_store *store, df_watch **watch);
 /* Evaluates once, with no live subscription. Caller releases the result. */
 DF_API df_view *df_query_once(df_store *store, df_query_spec query);
 DF_API void df_view_retain(df_view *view);
 DF_API void df_view_release(df_view *view);
 DF_API df_status df_view_get(df_view *view, uint32_t entity, uint32_t attribute, df_slice *out);
+/* Borrowed, NUL-terminated text, valid until mutation/release. NULL for missing
+ * or invalid text. Use df_value_text for length-aware reads (embedded NULs).
+ * Only store/view values have a sentinel, never assume one on arbitrary slices. */
+DF_API const char *df_view_text_z(df_view *view, uint32_t entity, uint32_t attribute);
+DF_API const char *df_store_text_z(df_store *store, uint32_t entity, uint32_t attribute);
 DF_API df_status df_value_int(df_slice encoded, int64_t *out);
 DF_API df_status df_value_bool(df_slice encoded, bool *out);
 DF_API df_status df_value_real(df_slice encoded, double *out);
@@ -148,6 +209,12 @@ typedef struct df_entities {
   void *scratch;
   size_t scratch_capacity;
 } df_entities;
+/* True when the current notification is one replacement of this projected
+ * attribute with unchanged result membership. Consume during the callback. */
+DF_API bool df_view_single_change(df_view *view, uint32_t attribute, uint32_t *entity);
+/* In a watch callback, would the latest change affect the ordered entity IDs?
+ * Always enumerate once on registration, including when sharing an existing view. */
+DF_API bool df_view_order_changed(df_view *view, uint32_t order, uint32_t secondary);
 DF_API df_status df_view_entities(df_view *view, uint32_t order, uint32_t secondary,
                                   df_entities *out);
 DF_API void df_entities_free(df_entities *entities);

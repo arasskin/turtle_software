@@ -196,8 +196,8 @@ does not weaken the atomic local publication rule.
 ## Linux TCP server and owner authentication
 
 `littlebear/server.c` uses one io_uring completion loop for accepts,
-socket receives/sends, and file reads/writes. It requires Linux, C++23 and
-liburing and libsodium, without OpenSSL. It is the default Littlebear build;
+socket receives/sends, and file reads/writes. It requires Linux, a C99 compiler,
+liburing and libsodium. It is the default Littlebear build;
 the old echo prototype has been removed.
 
 ```sh

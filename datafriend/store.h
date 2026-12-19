@@ -12,9 +12,11 @@ typedef struct df_box {
 } df_box;
 static inline df_bytes df_box_bytes(const df_box *v) { return df_span(v->data, v->size); }
 static inline df_box *df_box_new(df_bytes bytes) {
-  if (bytes.size > SIZE_MAX - sizeof(df_box))
+  /* The sentinel is private to the in-memory box. Keep the encoded size and hash intact. */
+  bool text = bytes.size && bytes.data[0] == 2;
+  if (bytes.size > SIZE_MAX - sizeof(df_box) - text)
     return NULL;
-  df_box *v = malloc(sizeof(*v) + bytes.size);
+  df_box *v = malloc(sizeof(*v) + bytes.size + text);
   if (!v)
     return NULL;
   v->refs = 1;
@@ -22,6 +24,8 @@ static inline df_box *df_box_new(df_bytes bytes) {
   v->size = bytes.size;
   if (bytes.size)
     memcpy(v->data, bytes.data, bytes.size);
+  if (text)
+    v->data[bytes.size] = 0;
   return v;
 }
 static inline df_box *df_retain(df_box *v) {
@@ -54,6 +58,8 @@ typedef struct df_scope {
 struct df_view {
   size_t refs;
   df_scope *scope;
+  struct df_query *source; /* Weak, cleared when the last subscription goes away. */
+  df_entities *ordered; /* Only range results own an ordered list of IDs. */
   ct_map facts, entities, attributes;
   bool membership, reset;
 };
@@ -81,6 +87,8 @@ typedef struct df_entity_group {
 typedef struct df_route df_route;
 typedef struct df_query {
   struct df_query *next;
+  df_store *store;
+  df_index *indexes;
   df_writer key;
   df_clause *clauses;
   df_entity_group *entities;
@@ -89,8 +97,11 @@ typedef struct df_query {
   bool all, local;
   df_view *result;
   size_t owners;
-  df_route *routes[32];
-  uint32_t route_count;
+  uint64_t view_id;
+  ct_map extra_views; /* shared subscriptions only; range owners have their own IDs */
+  df_route *routes[32]; /* one slot per clause; aliases share the same route */
+  uint64_t resolved;    /* entity variables reachable from constant subjects */
+  uint8_t steps[32], step_count; /* reference clauses in dependency order */
   ct_map affected;
   bool scheduled, updated;
 } df_query;
@@ -104,7 +115,10 @@ struct df_route {
 typedef struct df_snapshot df_snapshot;
 struct df_store {
   MDB_env *env;
-  MDB_dbi db, meta;
+  MDB_dbi db, meta, local;
+  bool scoped, batching_local;
+  MDB_txn *local_tx; /* Held only during an explicit local batch. */
+  ct_map transient; /* Committed boxes to recover if a transaction rolls back. */
   int lock, mode, fd;
   df_scope *scope;
   ct_map columns; /* uint32 attribute -> df_column*, allocated on first fact. */
@@ -112,7 +126,12 @@ struct df_store {
   ct_map predicate_attributes; /* uint32 attribute -> ct_map* of route counts. */
   ct_map wildcard, journal, affected;
   uint64_t next_view, next_entity, revision, recomputed, journal_floor;
-  bool tracking, flushing, notifying;
+  bool tracking, flushing;
+  unsigned notifying;
+  df_budget *budget;
+  uint64_t propagation_start, publication;
+  df_writer resume; /* Unvisited suffixes of published watch IDs. */
+  size_t resume_at;
   ct_map watches;
   void *network_owner;
   df_flush flusher;
@@ -124,6 +143,9 @@ struct df_store {
   bool fail_flush;
 #endif
 };
+static inline uint32_t df_storage(const df_store *s, uint64_t key) {
+  return s->scoped ? (uint32_t)key & DF_SCOPE_MASK : DF_SHARED;
+}
 static inline bool df_fail(df_store *s, const char *message) {
   s->error = message;
   return false;
@@ -162,6 +184,12 @@ bool df_subscribe(df_store *, df_bytes, uint64_t *);
 bool df_subscribe_direct(df_store *, df_query_spec, uint64_t *);
 bool df_encode_value(df_writer *, df_value);
 void df_notify(df_store *, df_bytes);
+df_watch *df_watch_register(df_store *, df_watch *, df_closure);
+void df_query_release(df_store *, df_query *);
+void df_ranges_free(df_query *);
+void df_range_remove(df_watch *);
+bool df_ranges_record(df_query *, uint64_t, df_box *);
+bool df_ranges_update(df_query *, df_writer *);
 void df_notify_reset(df_store *);
 void df_watches_free(df_store *);
 void df_unsubscribe(df_store *, uint64_t);
@@ -170,7 +198,7 @@ bool df_evaluate(df_store *, df_query *, bool, uint32_t, bool);
 bool df_route_changes(df_store *, const ct_map *, bool);
 void df_routes_reset(df_store *);
 df_values *df_values_find(df_column *, df_bytes, uint64_t);
-bool df_index(df_store *, uint64_t, df_box *);
+bool df_index_fact(df_store *, uint64_t, df_box *);
 void df_indexes_free(df_store *);
 bool df_rebuild(df_store *);
 bool df_commit(df_store *, ct_map *, const uint64_t *, df_writer *, bool *);

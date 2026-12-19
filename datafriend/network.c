@@ -596,6 +596,13 @@ static bool io(network *n, uint64_t deadline) {
   }
   return true;
 }
+/* Called after ruling out an in-flight request. */
+static bool channel_ready(const network *n, const channel *c) {
+  if (!c->signer)
+    return c->opening_head || (c->state == IDLE && !c->subscribed);
+  return c->state == IDLE && c->store->revision != c->pushed &&
+         n->queued <= QUEUE_LIMIT - 512 * 1024;
+}
 static bool pump(network *n, uint64_t budget) {
   if (!n->enabled || !n->count)
     return true;
@@ -636,18 +643,22 @@ static bool pump(network *n, uint64_t budget) {
       visited = 0;
       progressed = false;
     }
-    if (now_us() >= deadline)
-      break;
     size_t i = n->next_channel;
-    n->next_channel = (i + 1) % count;
+    n->next_channel = i + 1 == count ? 0 : i + 1;
     channel *c = n->channels + i;
-    uint32_t id = c->id;
     if (c->request) {
       if ((now >= c->sent && now - c->sent > 10000000) ||
           (now >= c->started && now - c->started > 30000000))
         return error(n, "sync timeout");
       continue;
     }
+    if (!channel_ready(n, c))
+      continue;
+    if (now_us() >= deadline) {
+      n->next_channel = i; /* Resume with the first unserved channel. */
+      break;
+    }
+    uint32_t id = c->id;
     if (!c->signer && c->opening_head) {
       response r;
       /* Detach before publishing: a callback may grow and relocate channels. */
@@ -660,11 +671,7 @@ static bool pump(network *n, uint64_t budget) {
       progressed = true;
       continue;
     }
-    if (c->state != IDLE)
-      continue;
-    if (c->signer && c->store->revision != c->pushed) {
-      if (n->queued > QUEUE_LIMIT - 512 * 1024)
-        continue;
+    if (c->signer) {
       if (c->challenged) {
         df_writer delta = {0};
         bool available = false, ok = df_sync_delta(c->store, c->pushed, &delta, &available);
@@ -696,7 +703,7 @@ static bool pump(network *n, uint64_t budget) {
       df_writer_free(&offer);
       if (!ok)
         return false;
-    } else if (!c->signer && !c->subscribed) {
+    } else {
       c->epoch = c->revision = 0;
       c->started = now;
       c->state = SUBSCRIBE;
@@ -932,14 +939,8 @@ df_network_watch df_network_prepare(df_network *n) {
     if (c->request) {
       watch_deadline(&w, now, c->sent, 10000001);
       watch_deadline(&w, now, c->started, 30000001);
-    } else if (!c->signer && c->opening_head) {
+    } else if (channel_ready(n, c)) {
       w.timeout_us = 0;
-    } else if (c->state == IDLE) {
-      bool pending = c->signer
-                         ? c->store->revision != c->pushed && n->queued <= QUEUE_LIMIT - 512 * 1024
-                         : !c->subscribed;
-      if (pending)
-        w.timeout_us = 0;
     }
   }
   if (n->heartbeat)

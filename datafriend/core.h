@@ -30,6 +30,7 @@ DF_API void df_box_value(void *, const uint8_t **, size_t *, uint64_t *);
 DF_API void
 df_test_allocation_failure(int64_t after); /* Fail once after N allocations; -1 disables. */
 DF_API void df_test_commit_failure(void *);
+DF_API uint64_t df_test_transaction_id(void *);
 DF_API void df_test_flush_failure(void *, int);
 DF_API uint64_t df_test_flush_attempts(void *);
 DF_API void df_test_poison_view(void *);

@@ -1,56 +1,57 @@
 #include "check.h"
 #include "heap.h"
-#include <algorithm>
-#include <map>
-#include <random>
-#include <vector>
 
-namespace heap_tests {
-
-void sizes() {
+void sizes(void) {
   // Independent, explicit sequence of allowed physical sizes.
-  std::vector<uint32_t> slots{32};
+  uint32_t slots[LB_SIZE_CLASSES] = {32};
+  size_t n = 1;
   for (uint32_t base = 32; base < 65536; base *= 2)
     for (uint32_t size = base + base / 8; size <= base * 2; size += base / 8)
-      slots.push_back(size);
+      slots[n++] = size;
   for (uint32_t bytes = 1; bytes <= UINT16_MAX; ++bytes) {
-    auto expected = *std::lower_bound(slots.begin(), slots.end(), bytes);
-    auto actual = lb_slot_size(lb_size_class(bytes));
+    size_t i = 0;
+    while (i < n && slots[i] < bytes)
+      ++i;
+    CHECK(i < n);
+    uint32_t expected = slots[i];
+    uint32_t actual = lb_slot_size(lb_size_class(bytes));
     if (actual != expected)
-      std::fprintf(stderr, "request=%u expected=%u actual=%u\n", bytes, expected, unsigned(actual));
+      fprintf(stderr, "request=%u expected=%u actual=%u\n", bytes, expected, actual);
     CHECK(actual == expected);
-    const auto index = lb_size_class(bytes);
-    CHECK(index == std::lower_bound(slots.begin(), slots.end(), bytes) - slots.begin());
+    const uint8_t index = lb_size_class(bytes);
+    CHECK(index == i);
     CHECK(lb_slot_size(index) == expected);
   }
-  CHECK(slots.size() == LB_SIZE_CLASSES);
-  for (size_t invalid : {size_t(0), size_t(65536), SIZE_MAX}) {
+  CHECK(n == LB_SIZE_CLASSES);
+  size_t bad[] = {0, 65536, SIZE_MAX};
+  for (size_t i = 0; i < COUNT(bad); i++) {
+    size_t invalid = bad[i];
     CHECK(lb_size_class(invalid) == LB_INVALID_CLASS);
     CHECK(lb_slot_size(lb_size_class(invalid)) == 0);
   }
   CHECK(lb_slot_size(LB_INVALID_CLASS) == 0);
   CHECK(lb_slot_size(LB_SIZE_CLASSES) == 0);
-  std::puts("PASS: all 65,535 supported request sizes");
+  puts("PASS: all 65,535 supported request sizes");
 }
 
-lb_heap create(uint64_t limit, int metadata_bytes = 32) {
-  lb_heap a{};
+lb_heap create(uint64_t limit) {
+  lb_heap a = {0};
   a.limit = limit;
-  for (auto &head : a.size_class_heads)
-    head.next_slab_index = -1;
-  a.slab_allocator = ct_arena_create(sizeof(lb_heap_slot), metadata_bytes);
+  for (size_t i = 0; i < LB_SIZE_CLASSES; i++)
+    a.size_class_heads[i].next_slab_index = -1;
+  a.slab_allocator = ct_arena_create(sizeof(lb_heap_slot), 32);
   CHECK(!ct_arena_bad(&a.slab_allocator));
   return a;
 }
 
-void every_size_reuses_class() {
+void every_size_reuses_class(void) {
   size_t first_size = 1;
   for (uint8_t c = 0; c < LB_SIZE_CLASSES; ++c) {
     const uint32_t physical = lb_slot_size(c);
-    auto a = create(physical);
-    for (size_t size = first_size; size <= std::min(size_t(physical), size_t(LB_MAX_VALUE));
+    lb_heap a = create(physical);
+    for (size_t size = first_size; size <= (physical < LB_MAX_VALUE ? physical : LB_MAX_VALUE);
          ++size) {
-      auto allocation = lb_heap_reserve(&a, size);
+      lb_offset allocation = lb_heap_reserve(&a, size);
       CHECK(!allocation.has_error && allocation.offset == 0);
       CHECK(a.high_watermark == physical);
       CHECK(lb_heap_reserve(&a, size).has_error);
@@ -61,18 +62,18 @@ void every_size_reuses_class() {
   }
 }
 
-void capacity_and_reuse() {
-  auto a = create(32);
+void capacity_and_reuse(void) {
+  lb_heap a = create(32);
   CHECK(lb_heap_reserve(&a, 0).has_error);
   CHECK(lb_heap_reserve(&a, 65536).has_error);
   CHECK(lb_heap_reserve(&a, SIZE_MAX).has_error);
   CHECK(a.high_watermark == 0);
-  auto first = lb_heap_reserve(&a, 32);
+  lb_offset first = lb_heap_reserve(&a, 32);
   CHECK(!first.has_error && first.offset == 0);
   CHECK(lb_heap_reserve(&a, 1).has_error);
   CHECK(lb_heap_release(&a, first.offset, 32));
   CHECK(lb_heap_reserve(&a, 33).has_error); // another class cannot consume this slot
-  auto reused = lb_heap_reserve(&a, 1);
+  lb_offset reused = lb_heap_reserve(&a, 1);
   CHECK(!reused.has_error && reused.offset == 0);
   CHECK(!lb_heap_release(&a, 0, 0));
   CHECK(!lb_heap_release(&a, 0, 65536));
@@ -92,57 +93,53 @@ void capacity_and_reuse() {
   ct_arena_destroy(&a.slab_allocator);
 }
 
-void randomized_reuse() {
-  auto a = create(16 * 1024 * 1024);
-  std::mt19937_64 random(0xD0D0);
-  std::vector<std::pair<uint64_t, size_t>> live;
-  std::map<uint64_t, uint32_t> intervals;
+void randomized_reuse(void) {
+  lb_heap a = create(16 * 1024 * 1024);
+  generator gen = seeded(0xD0D0);
+  struct interval {
+    uint64_t offset;
+    size_t size, physical;
+  } live[512];
+  size_t n = 0;
   for (size_t step = 0; step < 30000; ++step) {
-    if (!live.empty() && (live.size() >= 512 || random() % 2 == 0)) {
-      const size_t i = random() % live.size();
-      CHECK(lb_heap_release(&a, live[i].first, live[i].second));
-      CHECK(intervals.erase(live[i].first) == 1);
-      live[i] = live.back();
-      live.pop_back();
+    if (n && (n == COUNT(live) || draw(&gen) % 2 == 0)) {
+      size_t i = draw(&gen) % n;
+      CHECK(lb_heap_release(&a, live[i].offset, live[i].size));
+      live[i] = live[--n];
     } else {
-      const size_t size = 1 + random() % 65535;
-      const auto allocation = lb_heap_reserve(&a, size);
+      size_t size = 1 + draw(&gen) % 65535;
+      lb_offset allocation = lb_heap_reserve(&a, size);
       if (allocation.has_error)
         continue;
-      const uint32_t physical = lb_slot_size(lb_size_class(size));
-      auto next = intervals.lower_bound(allocation.offset);
-      if (next != intervals.end())
-        CHECK(allocation.offset + physical <= next->first);
-      if (next != intervals.begin()) {
-        auto previous = std::prev(next);
-        CHECK(previous->first + previous->second <= allocation.offset);
-      }
-      CHECK(intervals.emplace(allocation.offset, physical).second);
-      live.emplace_back(allocation.offset, size);
+      uint32_t physical = lb_slot_size(lb_size_class(size));
+      for (size_t i = 0; i < n; i++)
+        CHECK(allocation.offset + physical <= live[i].offset ||
+              live[i].offset + live[i].physical <= allocation.offset);
+      live[n++] = (struct interval){allocation.offset, size, physical};
     }
   }
-  for (auto [offset, size] : live)
-    CHECK(lb_heap_release(&a, offset, size));
+  for (size_t i = 0; i < n; i++)
+    CHECK(lb_heap_release(&a, live[i].offset, live[i].size));
   // Force metadata growth and verify all saved offsets survive relocation.
-  std::vector<uint64_t> offsets;
+  uint64_t offsets[4096];
   for (size_t i = 0; i < 4096; ++i) {
-    auto allocation = lb_heap_reserve(&a, 32);
+    lb_offset allocation = lb_heap_reserve(&a, 32);
     CHECK(!allocation.has_error);
-    offsets.push_back(allocation.offset);
+    offsets[i] = allocation.offset;
   }
-  for (auto offset : offsets)
-    CHECK(lb_heap_release(&a, offset, 32));
-  const auto watermark = a.high_watermark;
-  for (auto i = offsets.rbegin(); i != offsets.rend(); ++i) {
-    auto allocation = lb_heap_reserve(&a, 32);
-    CHECK(!allocation.has_error && allocation.offset == *i);
+  for (size_t i = 0; i < COUNT(offsets); i++)
+    CHECK(lb_heap_release(&a, offsets[i], 32));
+  const uint64_t watermark = a.high_watermark;
+  for (size_t i = COUNT(offsets); i--;) {
+    lb_offset allocation = lb_heap_reserve(&a, 32);
+    CHECK(!allocation.has_error && allocation.offset == offsets[i]);
   }
   CHECK(a.high_watermark == watermark);
   ct_arena_destroy(&a.slab_allocator);
 }
 
-void metadata_growth_and_failure() {
-  auto a = ct_arena_create(16, 32);
+void metadata_growth_and_failure(void) {
+  ct_arena a = ct_arena_create(16, 32);
   CHECK(ct_arena_reserve(&a) == 0);
   CHECK(ct_arena_reserve(&a) == 1);
   ct_arena_release(&a, 0);
@@ -161,7 +158,7 @@ void metadata_growth_and_failure() {
   a = ct_arena_create(0, 32);
   CHECK(ct_arena_bad(&a));
 
-  auto h = create(32);
+  lb_heap h = create(32);
   CHECK(!lb_heap_reserve(&h, 32).has_error);
   const int capacity = h.slab_allocator.size;
   h.slab_allocator.size = INT_MAX;
@@ -176,28 +173,27 @@ void metadata_growth_and_failure() {
   ct_arena_destroy(&h.slab_allocator);
 }
 
-void file_lifetime() {
+void file_lifetime(void) {
   char name[] = "/tmp/littlebear-heap-test-XXXXXX";
   int fd = mkstemp(name);
   CHECK(fd >= 0);
   close(fd);
-  auto file = lb_file_create(name, 1024);
+  lb_file file = lb_file_create(name, 1024);
   unlink(name);
   CHECK(!file.has_error);
   CHECK(fcntl(file.file_descriptor, F_GETFD) & FD_CLOEXEC);
   CHECK(!lb_heap_reserve(&file.file_allocator, 1).has_error);
   lb_file_destroy(&file);
   CHECK(file.file_descriptor == -1);
-  CHECK(file.file_allocator.slab_allocator.start == nullptr);
+  CHECK(file.file_allocator.slab_allocator.start == NULL);
 }
-} // namespace heap_tests
 
-int main() {
-  heap_tests::sizes();
-  heap_tests::every_size_reuses_class();
-  heap_tests::capacity_and_reuse();
-  heap_tests::randomized_reuse();
-  heap_tests::metadata_growth_and_failure();
-  heap_tests::file_lifetime();
-  std::puts("PASS: heap capacity, reuse, metadata growth/failure, and file lifetime");
+int main(void) {
+  sizes();
+  every_size_reuses_class();
+  capacity_and_reuse();
+  randomized_reuse();
+  metadata_growth_and_failure();
+  file_lifetime();
+  puts("PASS: heap capacity, reuse, metadata growth/failure, and file lifetime");
 }

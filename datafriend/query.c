@@ -16,6 +16,10 @@ void df_view_retain(df_view *v) {
 void df_view_release(df_view *v) {
   if (!v || --v->refs)
     return;
+  if (v->ordered) {
+    df_entities_free(v->ordered);
+    free(v->ordered);
+  }
   df_boxes_free(&v->facts);
   ct_map_free(&v->entities);
   ct_map_free(&v->attributes);
@@ -58,7 +62,7 @@ void df_indexes_free(df_store *s) {
   }
   ct_map_free(&s->columns);
 }
-bool df_index(df_store *s, uint64_t key, df_box *next) {
+bool df_index_fact(df_store *s, uint64_t key, df_box *next) {
   uint32_t a = (uint32_t)key, id = (uint32_t)(key >> 32);
   ct_pair *entry = ct_map_get(&s->columns, a);
   df_column *c = entry ? (df_column *)entry->value : NULL;
@@ -188,6 +192,29 @@ static bool plan(df_store *s, df_query *q) {
       g->checks[k] = at;
     }
   }
+  /* An entity/attribute has at most one value. Following references from
+   * a fixed entity therefore binds at most one subject per step, even when
+   * the other side of a join has no facts yet. Unrooted joins keep their
+   * ordinary attribute routes. Choose just one path to each variable. */
+  uint64_t subjects = 0;
+  for (uint32_t i = 0; i < n; ++i)
+    if (q->clauses[i].entity.variable >= 0)
+      subjects |= UINT64_C(1) << q->clauses[i].entity.variable;
+  uint64_t before;
+  do {
+    before = q->resolved;
+    for (uint32_t i = 0; i < n; ++i) {
+      df_clause *c = q->clauses + i;
+      int from = c->entity.variable, to = c->value.variable;
+      if (to < 0 || (from >= 0 && !(q->resolved & (UINT64_C(1) << from))))
+        continue;
+      uint64_t bit = UINT64_C(1) << to;
+      if ((subjects & bit) && !(q->resolved & bit)) {
+        q->steps[q->step_count++] = (uint8_t)i;
+        q->resolved |= bit;
+      }
+    }
+  } while (before != q->resolved);
   q->local = q->entity_count == 1;
   if (q->local && q->entities[0].entity.variable >= 0)
     for (uint32_t i = 0; i < n; ++i)
@@ -235,20 +262,24 @@ static bool compile(df_store *s, df_query *q) {
 static uint64_t predicate_key(uint32_t a, uint32_t p, uint64_t h) {
   return ct_mix(df_pair_key(a, p)) ^ h;
 }
-static bool register_route(df_store *s, df_query *q, df_clause *c) {
+static bool resolved_subject(const df_query *q, const df_clause *c) {
+  int var = c->entity.variable;
+  return var >= 0 && (q->resolved & (UINT64_C(1) << var));
+}
+static bool register_route(df_store *s, df_query *q, uint32_t i, uint32_t id) {
+  df_clause *c = q->clauses + i;
   ct_map *map;
   uint64_t key;
   uint32_t predicate = 0;
   df_bytes value = {0};
-  uint32_t id;
   if (q->predicate >= 0) {
     df_clause *p = q->clauses + q->predicate;
     predicate = p->attribute;
     value = p->value.constant;
     map = &s->predicate_routes;
     key = predicate_key(c->attribute, predicate, df_hash(value));
-  } else if (c->entity.variable < 0) {
-    if (!reference(c->entity.constant, &id))
+  } else if (c->entity.variable < 0 || resolved_subject(q, c)) {
+    if (c->entity.variable < 0 && !reference(c->entity.constant, &id))
       return df_fail(s, "invalid compiled entity reference");
     map = &s->fixed_routes;
     key = df_pair_key(id, c->attribute);
@@ -304,60 +335,69 @@ static bool register_route(df_store *s, df_query *q, df_clause *c) {
       }
     }
   }
-  for (uint32_t i = 0; i < q->route_count; ++i)
-    if (q->routes[i] == route)
-      return true;
+  q->routes[i] = route;
   if (!df_memory(s, ct_map_put(&route->groups, (uintptr_t)q, 0)))
     return false;
-  q->routes[q->route_count++] = route;
   return true;
 }
 static void query_free(df_query *q) {
   df_writer_free(&q->key);
   free(q->clauses);
   free(q->entities);
+  if (q->result)
+    q->result->source = NULL;
+  df_ranges_free(q);
   df_view_release(q->result);
+  ct_map_free(&q->extra_views);
   ct_map_free(&q->affected);
   free(q);
+}
+static void unregister_route(df_store *s, df_query *q, uint32_t index) {
+  df_route *r = q->routes[index];
+  if (!r)
+    return;
+  q->routes[index] = NULL;
+  for (uint32_t i = 0; i < q->count; ++i)
+    if (q->routes[i] == r)
+      return;
+  ct_map_erase(&r->groups, (uintptr_t)q);
+  if (r->groups.size)
+    return;
+  ct_map *map = r->predicate ? &s->predicate_routes : NULL;
+  if (!map) { /* General keys fit attr; fixed entity zero deliberately uses a separate map. */
+    map = &s->general_routes;
+    ct_pair *p = ct_map_get(map, r->key);
+    if (!p || (df_route *)p->value != r)
+      map = &s->fixed_routes;
+  }
+  ct_pair *head = ct_map_get(map, r->key);
+  df_route *prev = NULL, *at = (df_route *)head->value;
+  while (at != r) {
+    prev = at;
+    at = at->next;
+  }
+  if (prev)
+    prev->next = r->next;
+  else
+    head->value = (uintptr_t)r->next;
+  if (!head->value)
+    ct_map_erase(map, r->key);
+  if (r->predicate) {
+    ct_pair *entry = ct_map_get(&s->predicate_attributes, r->attribute);
+    ct_map *predicates = entry ? (ct_map *)entry->value : NULL;
+    ct_pair *p = predicates ? ct_map_get(predicates, r->predicate) : NULL;
+    if (p && !--p->value)
+      ct_map_erase(predicates, r->predicate);
+  }
+  df_release(r->value);
+  ct_map_free(&r->groups);
+  free(r);
 }
 static void unregister_query(df_store *s, df_query *q) {
   ct_map_erase(&s->wildcard, (uintptr_t)q);
   ct_map_erase(&s->affected, (uintptr_t)q);
-  for (uint32_t i = 0; i < q->route_count; ++i) {
-    df_route *r = q->routes[i];
-    ct_map_erase(&r->groups, (uintptr_t)q);
-    if (r->groups.size)
-      continue;
-    ct_map *map = r->predicate ? &s->predicate_routes : NULL;
-    if (!map) { /* General keys fit attr; fixed entity zero deliberately uses a separate map. */
-      map = &s->general_routes;
-      ct_pair *p = ct_map_get(map, r->key);
-      if (!p || (df_route *)p->value != r)
-        map = &s->fixed_routes;
-    }
-    ct_pair *head = ct_map_get(map, r->key);
-    df_route *prev = NULL, *at = (df_route *)head->value;
-    while (at != r) {
-      prev = at;
-      at = at->next;
-    }
-    if (prev)
-      prev->next = r->next;
-    else
-      head->value = (uintptr_t)r->next;
-    if (!head->value)
-      ct_map_erase(map, r->key);
-    if (r->predicate) {
-      ct_pair *entry = ct_map_get(&s->predicate_attributes, r->attribute);
-      ct_map *predicates = entry ? (ct_map *)entry->value : NULL;
-      ct_pair *p = predicates ? ct_map_get(predicates, r->predicate) : NULL;
-      if (p && !--p->value)
-        ct_map_erase(predicates, r->predicate);
-    }
-    df_release(r->value);
-    ct_map_free(&r->groups);
-    free(r);
-  }
+  for (uint32_t i = 0; i < q->count; ++i)
+    unregister_route(s, q, i);
 }
 static bool subscribe(df_store *s, df_bytes packet, const df_clause *clauses, uint32_t count,
                       bool all, uint64_t *id) {
@@ -370,8 +410,13 @@ static bool subscribe(df_store *s, df_bytes packet, const df_clause *clauses, ui
   df_query *q = head ? (df_query *)head->value : NULL;
   for (; q; q = q->next)
     if (df_equal(df_written(&q->key), packet)) {
-      if (!df_memory(s, ct_map_put(&s->views, s->next_view, (uintptr_t)q)))
+      if (!df_memory(s, ct_map_reserve(&s->views, s->views.size + 1)))
         return false;
+      if (!q->view_id)
+        q->view_id = s->next_view;
+      else if (!df_memory(s, ct_map_put(&q->extra_views, s->next_view, 0)))
+        return false;
+      ct_map_put(&s->views, s->next_view, (uintptr_t)q);
       ++q->owners;
       *id = s->next_view++;
       return true;
@@ -401,13 +446,16 @@ static bool subscribe(df_store *s, df_bytes packet, const df_clause *clauses, ui
       goto fail;
   } else if (!compile(s, q))
     goto fail;
+  q->store = s;
   q->result = df_view_new(s->scope);
+  if (q->result)
+    q->result->source = q;
   if (!df_memory(s, q->result != NULL) || !df_evaluate(s, q, false, 0, false))
     goto fail;
   if (q->all && !df_memory(s, ct_map_put(&s->wildcard, (uintptr_t)q, 0)))
     goto fail;
   for (uint32_t i = 0; i < q->count; ++i)
-    if (!register_route(s, q, q->clauses + i))
+    if (!resolved_subject(q, &q->clauses[i]) && !register_route(s, q, i, 0))
       goto fail;
   if (!df_memory(s, ct_map_reserve(&s->views, s->views.size + 1)))
     goto fail;
@@ -417,6 +465,7 @@ static bool subscribe(df_store *s, df_bytes packet, const df_clause *clauses, ui
     goto fail;
   ct_map_put(&s->views, s->next_view, (uintptr_t)q);
   q->owners = 1;
+  q->view_id = s->next_view;
   *id = s->next_view++;
   return true;
 fail:
@@ -497,6 +546,13 @@ void df_unsubscribe(df_store *s, uint64_t id) {
     return;
   df_query *q = (df_query *)p->value;
   ct_map_erase(&s->views, id);
+  if (id == q->view_id)
+    q->view_id = 0;
+  else
+    ct_map_erase(&q->extra_views, id);
+  df_query_release(s, q);
+}
+void df_query_release(df_store *s, df_query *q) {
   if (--q->owners)
     return;
   unregister_query(s, q);
@@ -620,6 +676,39 @@ static bool resolve(evaluator *e, df_term t, df_bytes *out) {
   *out = e->bound[t.variable];
   return true;
 }
+/* Resolve before the cost-based walk can short-circuit. Register reads
+ * of missing attributes too. Recovery repeats this against restored facts. */
+static bool resolve_references(evaluator *e, bool *eligible) {
+  df_query *q = e->query;
+  for (unsigned i = 0; i < q->step_count; ++i) {
+    df_clause *c = q->clauses + q->steps[i];
+    df_bytes subject;
+    uint32_t id;
+    df_box *box = NULL;
+    if (resolve(e, c->entity, &subject) && reference(subject, &id))
+      box = df_current(e->store, df_pair_key(id, c->attribute));
+    if (box && reference(df_box_bytes(box), &id)) {
+      e->bound_set[c->value.variable] = true;
+      e->bound[c->value.variable] = df_box_bytes(box);
+    } else
+      *eligible = false;
+  }
+  for (uint32_t i = 0; i < q->count; ++i) {
+    df_clause *c = q->clauses + i;
+    if (!resolved_subject(q, c))
+      continue;
+    df_bytes value;
+    uint32_t id;
+    bool known = resolve(e, c->entity, &value) && reference(value, &id);
+    df_route *old = q->routes[i];
+    if (old && known && old->key == df_pair_key(id, c->attribute))
+      continue;
+    unregister_route(e->store, q, i);
+    if (known && !register_route(e->store, q, i, id))
+      return false;
+  }
+  return true;
+}
 static bool mark(evaluator *e, uint64_t key) {
   return !e->track || (df_memory(e->store, ct_map_put(&e->out->entities, key >> 32, 0)) &&
                        df_memory(e->store, ct_map_put(&e->out->attributes, (uint32_t)key, 0)));
@@ -630,7 +719,8 @@ static bool apply(evaluator *e, uint64_t key, df_box *value) {
   ct_pair *old = ct_map_get(&e->out->facts, key);
   if (old && df_box_equal((df_box *)old->value, value))
     return true;
-  if (!mark(e, key))
+  if (!mark(e, key) || (e->track && e->query->indexes &&
+                        !df_ranges_record(e->query, key, old ? (df_box *)old->value : NULL)))
     return false;
   if (old) {
     df_release((df_box *)old->value);
@@ -770,7 +860,8 @@ static bool prune(evaluator *e, uint64_t key) {
   ct_pair *p = ct_map_get(&e->out->facts, key);
   if (!p)
     return true;
-  if (!mark(e, key))
+  if (!mark(e, key) ||
+      (e->track && e->query->indexes && !df_ranges_record(e->query, key, (df_box *)p->value)))
     return false;
   df_release((df_box *)p->value);
   ct_map_erase(&e->out->facts, key);
@@ -802,6 +893,8 @@ bool df_evaluate(df_store *s, df_query *q, bool local, uint32_t id, bool track) 
     }
   } else {
     bool eligible = true;
+    if (q->step_count && !resolve_references(&e, &eligible))
+      goto done;
     if (local && q->entities[0].entity.variable < 0) {
       uint32_t fixed;
       eligible = reference(q->entities[0].entity.constant, &fixed) && fixed == id;
@@ -840,7 +933,9 @@ bool df_evaluate(df_store *s, df_query *q, bool local, uint32_t id, bool track) 
       ct_map_free(&after);
     }
   }
-  q->updated |= e.changed;
+  /* Initial population and recovery already deliver a snapshot. Only changes
+   * in a tracked transaction should contribute to its notification. */
+  q->updated = track && (q->updated || e.changed);
   ok = true;
 done:
   ct_map_free(&e.seen);

@@ -1,181 +1,248 @@
+#ifndef DF_TEST_SUPPORT_H
+#define DF_TEST_SUPPORT_H
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#define _POSIX_C_SOURCE 200809L
 #include "attributes.h"
-#pragma once
-// Test fixtures and protocol payloads. Production operations use the C API.
 #include "../../littlebear/codec.h"
 #include "datafriend/db.h"
-#include <algorithm>
-#include <array>
-#include <filesystem>
-#include <iostream>
-#include <map>
-#include <optional>
-#include <set>
-#include <stdexcept>
-#include <string>
+#include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
-#include <vector>
-inline void require(bool ok, const char *message) {
-  if (!ok)
-    throw std::runtime_error(message);
+#include <dirent.h>
+#include <sys/stat.h>
+#include <errno.h>
+#define COUNT(x) (sizeof(x) / sizeof((x)[0]))
+#define require(ok, msg)                                                                           \
+  do {                                                                                             \
+    if (!(ok)) {                                                                                   \
+      fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, msg);                                     \
+      abort();                                                                                     \
+    }                                                                                              \
+  } while (0)
+
+/* Binary fixture data lives through a scenario. A mark can scope temporary
+ * replies to a single iteration of a randomized test or transport poll. */
+typedef struct allocation {
+  struct allocation *previous;
+  void *ptr;
+} allocation;
+static allocation *allocations;
+static inline void *keep(void *p) {
+  allocation *a = malloc(sizeof(*a));
+  require(a, "allocation");
+  *a = (allocation){allocations, p};
+  allocations = a;
+  return p;
 }
-struct directory {
-  std::string path;
-  directory() {
-    char p[] = "/tmp/datafriend-test-XXXXXX";
-    auto d = mkdtemp(p);
-    require(d, "mkdtemp");
-    path = d;
+static inline void *fixture_data(size_t n) {
+  void *p = calloc(n ? n : 1, 1);
+  require(p, "fixture data");
+  return keep(p);
+}
+static inline void release_to(allocation *mark) {
+  while (allocations != mark) {
+    allocation *a = allocations;
+    allocations = a->previous;
+    free(a->ptr);
+    free(a);
   }
-  ~directory() { std::filesystem::remove_all(path); }
-};
-inline std::string text(lb_bytes b) {
-  return {b.data ? reinterpret_cast<const char *>(b.data) : "", b.size};
 }
-inline lb_bytes span(std::string_view b) { return lb_bytes_make(b.data(), b.size()); }
-inline df_value raw(std::string_view b) { return df_encoded(b.data(), b.size()); }
-inline uint64_t pair_key(uint32_t e, uint32_t a) { return uint64_t(e) << 32 | a; }
-inline df_store *open_store(const std::string &path, df_durability mode = DF_BUFFERED,
-                            size_t bytes = 1 << 26, const char *name = "default") {
-  df_options options{path.c_str(), name, mode, bytes};
-  df_buffer error{};
-  auto db = df_store_open(&options, &error);
-  std::string message = text(lb_bytes_make(error.data, error.size));
+static char dirs[16][64];
+static size_t dir_count;
+static inline char *directory(void) {
+  require(dir_count < COUNT(dirs), "directory count");
+  char *path = dirs[dir_count++];
+  strcpy(path, "/tmp/datafriend-test-XXXXXX");
+  require(mkdtemp(path), "mkdtemp");
+  return path;
+}
+static inline void cleanup(void) {
+  release_to(NULL);
+  while (dir_count) {
+    char *path = dirs[--dir_count];
+    DIR *d = opendir(path);
+    require(d, "opendir");
+    struct dirent *item;
+    while ((item = readdir(d))) {
+      if (!strcmp(item->d_name, ".") || !strcmp(item->d_name, ".."))
+        continue;
+      char file[512];
+      snprintf(file, sizeof(file), "%s/%s", path, item->d_name);
+      require(!unlink(file), "unlink fixture");
+    }
+    closedir(d);
+    require(!rmdir(path), "rmdir fixture");
+  }
+}
+typedef lb_bytes bytes;
+#define LIT(s) lb_bytes_make((s), sizeof(s) - 1)
+static inline bytes str(const char *s) { return lb_bytes_make(s, strlen(s)); }
+static inline bool equal(bytes a, bytes b) {
+  return a.size == b.size && (!a.size || !memcmp(a.data, b.data, a.size));
+}
+static inline bytes packet(lb_buffer b) {
+  require(!b.failed, "packet allocation");
+  keep(b.data);
+  return lb_buffer_bytes(&b);
+}
+static inline bytes reply_data(df_buffer b) {
+  keep(b.data);
+  return lb_bytes_make(b.data, b.size);
+}
+static inline df_value raw(bytes b) { return df_encoded(b.data, b.size); }
+static inline uint64_t pair_key(uint32_t e, uint32_t a) { return (uint64_t)e << 32 | a; }
+static inline df_store *open_options(const char *path, df_durability mode, size_t size,
+                                     const char *name, bool scoped) {
+  df_options opts = {path, name, mode, size};
+  df_buffer error = {0};
+  df_store *s = scoped ? df_store_open_scoped(&opts, &error) : df_store_open(&opts, &error);
+  if (!s)
+    fprintf(stderr, "%.*s\n", (int)error.size, error.data);
   df_free(error.data);
-  if (!db)
-    throw std::runtime_error(message);
-  return db;
+  require(s, "open");
+  return s;
 }
-inline void close_store(df_store *db) {
-  df_buffer error{};
-  auto rc = df_store_close(db, &error);
+static inline df_store *open_store(const char *path) {
+  return open_options(path, DF_BUFFERED, 1 << 26, "default", false);
+}
+static inline void close_store(df_store *s) {
+  df_buffer error = {0};
+  df_status rc = df_store_close(s, &error);
   df_free(error.data);
-  require(rc == DF_OK, "close store");
+  require(rc == DF_OK, "close");
 }
-inline std::string call(df_store *db, lb_buffer *w) {
+static inline bytes invoke(df_store *db, lb_buffer *w, bool reject) {
   require(!w->failed, "request allocation");
-  df_buffer reply{};
+  df_buffer reply = {0};
   int rc = df_call(db, w->data, w->size, &reply);
   lb_buffer_free(w);
-  auto result = text(lb_bytes_make(reply.data, reply.size));
-  df_free(reply.data);
-  if (rc)
-    throw std::runtime_error(result);
-  return result;
+  if (rc && !reject)
+    fprintf(stderr, "%.*s\n", (int)reply.size, reply.data);
+  require((rc != 0) == reject, "request status");
+  if (rc) {
+    df_free(reply.data);
+    return (bytes){0};
+  }
+  return reply_data(reply);
 }
-inline lb_buffer request(unsigned op) {
-  lb_buffer w{};
+static inline bytes call(df_store *db, lb_buffer *w) { return invoke(db, w, false); }
+static inline lb_buffer request(unsigned op) {
+  lb_buffer w = {0};
   lb_u8(&w, 2);
   lb_u8(&w, op);
   return w;
 }
-inline std::vector<uint64_t> changes(std::string_view packet) {
-  lb_reader r{span(packet), false};
-  std::vector<uint64_t> out;
-  auto n = lb_read_u32(&r);
-  while (n--)
-    out.push_back(lb_read_u64(&r));
+typedef struct {
+  size_t count;
+  uint64_t first;
+} notifications;
+static inline notifications changes(bytes b) {
+  lb_reader r = {b, false};
+  notifications result = {lb_read_u32(&r), 0};
+  for (size_t i = 0; i < result.count; i++) {
+    uint64_t id = lb_read_u64(&r);
+    if (!i)
+      result.first = id;
+  }
   require(lb_reader_end(&r), "changes packet");
-  return out;
+  return result;
 }
-inline std::string sync(df_store *db, unsigned op, std::string_view packet = {}) {
-  auto w = request(14);
-  lb_u8(&w, op);
-  lb_blob(&w, span(packet));
-  return call(db, &w);
+static inline bool only(notifications n, uint64_t id) { return n.count == 1 && n.first == id; }
+typedef struct {
+  uint64_t key;
+  bytes value;
+  bool deleted;
+} record;
+typedef struct {
+  record *items;
+  size_t n;
+} records;
+static inline int by_key(const void *a, const void *b) {
+  uint64_t x = ((const record *)a)->key, y = ((const record *)b)->key;
+  return (x > y) - (x < y);
 }
-inline std::vector<uint64_t> sync_apply(df_store *db, std::string_view packet) {
-  auto w = request(15);
-  lb_blob(&w, span(packet));
-  return changes(call(db, &w));
-}
-using records = std::map<uint64_t, std::string>;
-inline records export_records(df_store *db, unsigned op = 12) {
-  auto w = request(op);
-  auto packet = call(db, &w);
-  lb_reader r{span(packet), false};
-  records out;
-  auto n = lb_read_u32(&r);
-  while (n--) {
-    auto key = lb_read_u64(&r);
-    out.emplace(key, text(lb_read_blob(&r)));
+static inline records export_op(df_store *db, unsigned op) {
+  lb_buffer w = request(op);
+  lb_reader r = {call(db, &w), false};
+  size_t n = lb_read_u32(&r);
+  records out = {fixture_data(n * sizeof(record)), n};
+  for (size_t i = 0; i < n; i++) {
+    out.items[i].key = lb_read_u64(&r);
+    out.items[i].value = lb_read_blob(&r);
   }
   require(lb_reader_end(&r), "export packet");
+  qsort(out.items, n, sizeof(record), by_key);
   return out;
 }
-inline std::vector<uint64_t>
-import_records(df_store *db, const std::map<uint64_t, std::optional<std::string>> &records,
-               unsigned op = 13) {
-  auto w = request(op);
-  lb_u32(&w, records.size());
-  for (auto &[key, value] : records) {
-    lb_u64(&w, key);
-    lb_u8(&w, value.has_value());
-    if (value)
-      lb_blob(&w, span(*value));
+static inline records export_records(df_store *db) { return export_op(db, 12); }
+static inline bool same_records(records a, records b) {
+  if (a.n != b.n)
+    return false;
+  for (size_t i = 0; i < a.n; i++)
+    if (a.items[i].key != b.items[i].key || !equal(a.items[i].value, b.items[i].value))
+      return false;
+  return true;
+}
+static inline bool converged(df_store *a, df_store *b) {
+  allocation *mark = allocations;
+  records left = export_records(a), right = export_records(b);
+  bool ok = same_records(left, right);
+  release_to(mark);
+  return ok;
+}
+static inline notifications import_records(df_store *db, records rec, unsigned op, bool reject) {
+  lb_buffer w = request(op);
+  lb_u32(&w, rec.n);
+  for (size_t i = 0; i < rec.n; i++) {
+    record x = rec.items[i];
+    lb_u64(&w, x.key);
+    lb_u8(&w, !x.deleted);
+    if (!x.deleted)
+      lb_blob(&w, x.value);
   }
-  return changes(call(db, &w));
+  bytes result = invoke(db, &w, reject);
+  return reject ? (notifications){0} : changes(result);
 }
-inline std::string fact_record(uint64_t key, std::string_view value) {
-  lb_buffer w{};
-  lb_u64(&w, df_hash_record(key, value.data(), value.size()));
-  lb_append(&w, value.data(), value.size());
-  require(!w.failed, "fact fixture");
-  auto out = text(lb_buffer_bytes(&w));
-  lb_buffer_free(&w);
-  return out;
+static inline bytes fact_record(uint64_t key, bytes value) {
+  lb_buffer w = {0};
+  lb_u64(&w, df_hash_record(key, value.data, value.size));
+  lb_append(&w, value.data, value.size);
+  return packet(w);
 }
-inline std::string entity_record(uint32_t id, const std::map<std::string, std::string> &fields) {
-  lb_buffer w{};
-  std::map<uint32_t, std::string> numeric;
-  for (auto &[name, value] : fields)
-    numeric.emplace(df_attribute_id(name.data(), name.size()), value);
+static inline bytes entity_record(uint32_t id, records fields) {
+  lb_buffer w = {0};
+  qsort(fields.items, fields.n, sizeof(record), by_key);
   lb_u8(&w, 2);
-  lb_u32(&w, numeric.size());
-  for (auto &[id, value] : numeric) {
-    lb_u32(&w, id);
-    lb_blob(&w, span(value));
+  lb_u32(&w, fields.n);
+  for (size_t i = 0; i < fields.n; i++) {
+    lb_u32(&w, fields.items[i].key);
+    lb_blob(&w, fields.items[i].value);
   }
-  auto out = fact_record(id, text(lb_buffer_bytes(&w)));
-  lb_buffer_free(&w);
-  return out;
+  return fact_record(id, packet(w));
 }
-struct fact {
-  uint32_t entity;
-  uint32_t attribute;
-  std::string value;
-};
-// Batch fixture for transport scenarios: exercise the native edit builder.
-inline void edit_store(df_store *db, const std::vector<fact> &add,
-                       const std::vector<fact> &remove = {}) {
-  df_edit e{};
-  for (auto &f : remove)
-    require(df_edit_retract(&e, f.entity, f.attribute, raw(f.value)), "retract");
-  for (auto &f : add)
-    require(df_edit_set(&e, f.entity, f.attribute, raw(f.value)), "set");
-  auto rc = df_edit_apply(db, &e);
+typedef struct {
+  uint32_t entity, attribute;
+  bytes value;
+} fact;
+static inline void edit_store(df_store *db, const fact *add, size_t n, const fact *remove,
+                              size_t m) {
+  df_edit e = {0};
+  for (size_t i = 0; i < m; i++)
+    require(df_edit_retract(&e, remove[i].entity, remove[i].attribute, raw(remove[i].value)),
+            "retract");
+  for (size_t i = 0; i < n; i++)
+    require(df_edit_set(&e, add[i].entity, add[i].attribute, raw(add[i].value)), "set");
+  require(df_edit_apply(db, &e) == DF_OK, "apply edit");
   df_edit_free(&e);
-  require(rc == DF_OK, "apply edit");
 }
-inline bool has_value(df_view *v, uint32_t e, uint32_t a, std::string_view expected) {
-  df_slice b{};
-  return df_view_get(v, e, a, &b) == DF_OK && text(lb_bytes_make(b.data, b.size)) == expected;
+static inline bool has_value(df_view *v, uint32_t e, uint32_t a, bytes expected) {
+  df_slice b;
+  return df_view_get(v, e, a, &b) == DF_OK && equal(lb_bytes_make(b.data, b.size), expected);
 }
-inline bool absent(df_view *v, uint32_t e, uint32_t a) {
-  df_slice b{};
+static inline bool absent(df_view *v, uint32_t e, uint32_t a) {
+  df_slice b;
   return df_view_get(v, e, a, &b) == DF_ABSENT;
 }
-using facts = std::map<std::pair<uint32_t, uint32_t>, std::string>;
-inline facts contents(df_view *v) {
-  facts out;
-  for (size_t i = 0; i < df_view_size(v); ++i) {
-    uint64_t key, hash;
-    const uint8_t *bytes;
-    size_t size;
-    auto box = df_view_at(v, i, &key);
-    require(box, "view entry");
-    df_box_value(box, &bytes, &size, &hash);
-    out[{uint32_t(key >> 32), uint32_t(key)}] = text(lb_bytes_make(bytes, size));
-  }
-  require(out.size() == df_view_size(v), "view count");
-  return out;
-}
+#endif

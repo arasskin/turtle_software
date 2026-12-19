@@ -175,7 +175,7 @@ submitted I/O before releasing buffers or writer ownership. No coroutines,
 exceptions, STL containers or C++ runtime are used by the server.
 
 The shared tree and reconciliation implementations are C99 headers. All callers,
-including C++ model tests, use their explicit-lifetime C APIs directly.
+including the independent C model tests, use their explicit-lifetime C APIs directly.
 Tree records remain 24 bytes, node headers 24 bytes, and slots 8 bytes. Mutations
 retain allocation-failure rollback and cached count/XOR summaries.
 
@@ -193,8 +193,7 @@ heartbeat and empty-versus-absent namespace behavior are preserved.
 ## Build and verify
 
 On Linux, install a C99 compiler, liburing and libsodium development packages.
-The existing model tests also require a C++23 compiler; dependency checks and
-transport regressions use Python 3:
+Dependency checks and transport regressions use Python 3.
 
 ```sh
 make -C littlebear
@@ -210,10 +209,9 @@ python3 scripts/test_littlebear_websocket.py littlebear/build/server
 The default build produces the real `build/server`; `debug` produces
 `build/server-debug` with ASan/UBSan. `BUILD=build/linux` selects a separate output
 directory. Compiler-generated dependency files track the headers each target uses.
-The server and the direct C API test compile with `-std=c99 -pedantic-errors`.
-The other tests use C++ containers as independent models and call the C APIs directly.
-Portable component tests also run on macOS with `CXX=clang++`; real io_uring tests
-run on Linux. The [deployment unit](../deploy/littlebear.service) uses the same
+The server and all tests compile with `-std=c99 -pedantic-errors`. The model
+tests compare the C APIs against independent reference implementations.
+Portable component tests also run on macOS. Real io_uring tests run on Linux. The [deployment unit](../deploy/littlebear.service) uses the same
 server, with an explicit port of 7777. Configure its executable and data paths for your host.
 
 Performance experiments, historical trees/arenas, and reference tests live in the

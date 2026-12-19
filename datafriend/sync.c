@@ -128,9 +128,10 @@ static bool receive(df_store *store, df_snapshot *s, df_bytes packet, df_writer 
     for (size_t i = 0; i < diff.have_count; ++i)
       if (!df_memory(store, ct_map_put(&s->have, have[i], 0)))
         return false;
-    for (size_t i = 0; i < diff.need_count; ++i)
-      if (!df_memory(store, ct_map_put(&s->need, need[i], 0)))
-        return false;
+    for (size_t i = 0; i < diff.need_count; ++i) {
+      if(df_storage(store,need[i])!=DF_SHARED)return df_fail(store,"private attribute in reconciliation");
+      if (!df_memory(store, ct_map_put(&s->need, need[i], 0)))return false;
+    }
     if (!df_memory(store, !reply->failed))
       return false;
     if (reply->size > 8 * 1024 * 1024 - 2048 || s->have.size > 1000000 || s->need.size > 1000000)
@@ -364,7 +365,7 @@ bool df_sync_apply_delta(df_store *store, df_bytes packet, df_writer *out, bool 
       if (!df_fact_decode(store, id, b, &value))
         goto done;
     }
-    if (r.failed || present > 1 || ct_map_get(&changes, id)) {
+    if (r.failed || df_storage(store,id)!=DF_SHARED || present > 1 || ct_map_get(&changes, id)) {
       df_fail(store, "invalid or duplicate delta key");
       goto done;
     }

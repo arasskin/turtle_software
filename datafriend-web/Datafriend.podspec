@@ -2,10 +2,10 @@ Pod::Spec.new do |s|
   s.name = 'Datafriend'
   s.version = '0.1.0'
   s.summary = 'Independent native persistence and synchronous query views'
-  s.homepage = 'https://github.com/arasskin/DrawDo'
+  s.homepage = 'https://github.com/arasskin/turtle_software'
   s.author = 'DrawDo contributors'
   s.license = { :type => 'EPL-1.0', :file => 'NOTICE.md' }
-  s.source = { :git => 'https://github.com/arasskin/DrawDo.git' }
+  s.source = { :git => 'https://github.com/arasskin/turtle_software.git' }
   s.platform = :ios, '13.0'
   s.source_files = 'src/*.{c,h}', 'protocol/**/*.h', 'include/datafriend/**/*.h', 'platform/apple/**/*.c'
   s.private_header_files = 'src/*.h'

@@ -146,6 +146,38 @@ static void ordered_budget(void) {
   CHECK(df_network_settled(f.n) && df_network_prepare(f.n).timeout_us > 0);
   destroy(&f);
 }
+static void idle_channels_skip_clock(void) {
+  fixture f;
+  create(&f);
+  network *n = f.n;
+  unsigned long long start = ticks;
+  df_network_pump(n, 1500);
+  unsigned long long idle_ticks = ticks - start;
+
+  /* Simulate 500 more subscribed replicas without opening 500 databases.
+   * Only the original channel receives updates. */
+  CHECK(ct_array_reserve_limit(&n->channels, &n->capacity, 501, sizeof(channel), UINT32_MAX));
+  for (size_t i = 1; i <= 500; ++i)
+    n->channels[i] = (channel){.id = (uint32_t)i + 1, .subscribed = true};
+  n->count = 501;
+  start = ticks;
+  df_network_pump(n, 1500);
+  CHECK(ticks - start == idle_ticks);
+
+  df_writer w = update(&f, 1, "after idle channels");
+  CHECK(receive(n, df_written(&w)));
+  df_writer_free(&w);
+  n->next_channel = 1;
+  df_network_pump(n, 0);
+  CHECK(pending(&f) == 1 && !f.publications && n->next_channel == 0);
+  n->next_channel = 1;
+  df_network_pump(n, 4);
+  CHECK(has(&f, 1) && f.publications == 1);
+  n->next_channel = 0;
+  n->count = 1;
+  destroy(&f);
+}
+
 static void catch_up_in_one_frame(void) {
   fixture f;
   create(&f);
@@ -289,6 +321,7 @@ static void in_flight(void) {
 }
 int main(void) {
   ordered_budget();
+  idle_channels_skip_clock();
   catch_up_in_one_frame();
   busy_channel_is_fair();
   missing_predecessor();
