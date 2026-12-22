@@ -1,0 +1,18 @@
+[Unit]
+Description=Littlebear TLS 1.3 endpoint for LBS7
+After=littlebear.service
+PartOf=littlebear.service
+
+[Service]
+User=littlebear
+Group=littlebear
+LoadCredential=fullchain.pem:/etc/littlebear/fullchain.pem
+LoadCredential=privkey.pem:/etc/littlebear/privkey.pem
+ExecStart=/usr/bin/node /opt/littlebear/current/deploy/tls.cjs %d/fullchain.pem %d/privkey.pem /run/littlebear/lbs7.sock 0.0.0.0 7778
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077

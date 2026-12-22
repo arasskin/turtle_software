@@ -153,6 +153,7 @@ static unsigned priority(df_clause *c) {
 static bool plan(df_store *s, df_query *q) {
   uint32_t n = q->count;
   unsigned uses[64] = {0};
+  uint32_t pulls = 0;
   q->predicate = -1;
   q->entities = calloc(n ? n : 1, sizeof(*q->entities));
   if (!q->entities)
@@ -163,7 +164,12 @@ static bool plan(df_store *s, df_query *q) {
       uint32_t id;
       if (!reference(c->entity.constant, &id))
         return df_fail(s, "entity constant must be a uint32 reference");
-    } else
+    }
+    if (c->projected == DF_PULL) {
+      pulls |= UINT32_C(1) << i;
+      continue;
+    }
+    if (c->entity.variable >= 0)
       ++uses[c->entity.variable];
     if (c->value.variable >= 0)
       ++uses[c->value.variable];
@@ -175,6 +181,31 @@ static bool plan(df_store *s, df_query *q) {
       ++q->entity_count;
     }
     q->entities[g].checks[q->entities[g].count++] = (uint8_t)i;
+  }
+  /* Pulls read from completed matches. They never seed a scan or
+   * constrain a binding. Order paths here so clause order is immaterial. */
+  if (pulls && !q->entity_count)
+    return df_fail(s, "pull needs a required match");
+  while (pulls) {
+    uint32_t pending = pulls;
+    for (uint32_t i = 0; i < n; ++i) {
+      uint32_t bit = UINT32_C(1) << i;
+      if (!(pulls & bit))
+        continue;
+      df_clause *c = q->clauses + i;
+      int from = c->entity.variable, to = c->value.variable;
+      if (to < 0 || uses[to])
+        return df_fail(s, "pull requires a fresh output variable");
+      if (from >= 0 && !uses[from])
+        continue;
+      if (from >= 0)
+        ++uses[from];
+      ++uses[to];
+      q->pulls[q->pull_count++] = (uint8_t)i;
+      pulls &= ~bit;
+    }
+    if (pending == pulls)
+      return df_fail(s, "unbound or cyclic pull path");
   }
   for (uint32_t i = 0; i < n; ++i) {
     df_clause *c = q->clauses + i;
@@ -194,11 +225,10 @@ static bool plan(df_store *s, df_query *q) {
   }
   /* An entity/attribute has at most one value. Following references from
    * a fixed entity therefore binds at most one subject per step, even when
-   * the other side of a join has no facts yet. Unrooted joins keep their
-   * ordinary attribute routes. Choose just one path to each variable. */
+   * the other side of a join has no facts yet. Choose just one path to each variable. */
   uint64_t subjects = 0;
   for (uint32_t i = 0; i < n; ++i)
-    if (q->clauses[i].entity.variable >= 0)
+    if (q->clauses[i].projected != DF_PULL && q->clauses[i].entity.variable >= 0)
       subjects |= UINT64_C(1) << q->clauses[i].entity.variable;
   uint64_t before;
   do {
@@ -216,12 +246,18 @@ static bool plan(df_store *s, df_query *q) {
     }
   } while (before != q->resolved);
   q->local = q->entity_count == 1;
-  if (q->local && q->entities[0].entity.variable >= 0)
-    for (uint32_t i = 0; i < n; ++i)
-      if (q->clauses[i].value.variable < 0) {
-        q->predicate = (int)i;
-        break;
-      }
+  for (unsigned i = 0; q->local && i < q->pull_count; ++i)
+    q->local = term_equal(q->entities[0].entity, q->clauses[q->pulls[i]].entity);
+  /* A constant also narrows changes on its own subject in a join.
+   * Keep fixed and reference-resolved subjects on their exact routes. */
+  for (uint32_t i = 0; i < n; ++i) {
+    df_clause *c = q->clauses + i;
+    int var = c->entity.variable;
+    if (c->value.variable < 0 && var >= 0 && !(q->resolved & (UINT64_C(1) << var))) {
+      q->predicate = (int)i;
+      break;
+    }
+  }
   return true;
 }
 static bool compile(df_store *s, df_query *q) {
@@ -266,13 +302,21 @@ static bool resolved_subject(const df_query *q, const df_clause *c) {
   int var = c->entity.variable;
   return var >= 0 && (q->resolved & (UINT64_C(1) << var));
 }
+static void prune_predicates(df_store *s, uint32_t attribute, ct_map *predicates) {
+  if (predicates && !predicates->size) {
+    ct_map_erase(&s->predicate_attributes, attribute);
+    ct_map_free(predicates);
+    free(predicates);
+  }
+}
+enum { ROUTE_VALUE, ROUTE_PRESENCE, ROUTE_PULL };
 static bool register_route(df_store *s, df_query *q, uint32_t i, uint32_t id) {
   df_clause *c = q->clauses + i;
   ct_map *map;
   uint64_t key;
   uint32_t predicate = 0;
   df_bytes value = {0};
-  if (q->predicate >= 0) {
+  if (q->predicate >= 0 && c->entity.variable == q->clauses[q->predicate].entity.variable) {
     df_clause *p = q->clauses + q->predicate;
     predicate = p->attribute;
     value = p->value.constant;
@@ -325,6 +369,7 @@ static bool register_route(df_store *s, df_query *q, uint32_t i, uint32_t id) {
       ct_pair *p = predicates ? ct_map_get(predicates, predicate) : NULL;
       uintptr_t count = p ? p->value : 0;
       if (!df_memory(s, predicates && ct_map_put(predicates, predicate, count + 1))) {
+        prune_predicates(s, c->attribute, predicates);
         if (route->next)
           ct_map_get(map, key)->value = (uintptr_t)route->next;
         else
@@ -336,9 +381,16 @@ static bool register_route(df_store *s, df_query *q, uint32_t i, uint32_t id) {
     }
   }
   q->routes[i] = route;
-  if (!df_memory(s, ct_map_put(&route->groups, (uintptr_t)q, 0)))
-    return false;
-  return true;
+  /* Shared routes can only skip work if every use agrees. */
+  uintptr_t mode = ROUTE_VALUE;
+  if (c->projected == DF_PULL)
+    mode = ROUTE_PULL;
+  else if (!c->projected && c->value.variable >= 0 && !c->bind_value)
+    mode = ROUTE_PRESENCE;
+  ct_pair *existing = ct_map_get(&route->groups, (uintptr_t)q);
+  if (existing && existing->value != mode)
+    mode = ROUTE_VALUE;
+  return df_memory(s, ct_map_put(&route->groups, (uintptr_t)q, mode));
 }
 static void query_free(df_query *q) {
 #ifdef DATAFRIEND_IPC
@@ -392,6 +444,7 @@ static void unregister_route(df_store *s, df_query *q, uint32_t index) {
     ct_pair *p = predicates ? ct_map_get(predicates, r->predicate) : NULL;
     if (p && !--p->value)
       ct_map_erase(predicates, r->predicate);
+    prune_predicates(s, r->attribute, predicates);
   }
   df_release(r->value);
   ct_map_free(&r->groups);
@@ -490,7 +543,7 @@ fail:
 bool df_subscribe(df_store *s, df_bytes packet, uint64_t *id) {
   return subscribe(s, packet, NULL, 0, false, id);
 }
-bool df_subscribe_direct(df_store *s, df_query_spec spec, uint64_t *id) {
+static bool direct(df_store *s, df_query_spec spec, uint64_t *id, df_writer *saved) {
   if (spec.count > 32 || (spec.count && !spec.clauses) ||
       (spec.all ? spec.count != 0 : spec.count == 0))
     return df_fail(s, "invalid query");
@@ -510,8 +563,14 @@ bool df_subscribe_direct(df_store *s, df_query_spec spec, uint64_t *id) {
       goto done;
     }
     clauses[i].attribute = m.attribute;
+    if (m.project > DF_PULL) {
+      df_fail(s, "invalid projection mode");
+      goto done;
+    }
+    if (m.project == DF_PULL && !key.failed)
+      key.data[0] = 3; /* Older hosts must never interpret pulls as required matches. */
     clauses[i].projected = m.project;
-    projected |= m.project;
+    projected |= m.project != 0;
     df_u32(&key, m.attribute);
     df_u8(&key, m.project);
     df_match_term input[] = {m.entity, m.value};
@@ -549,10 +608,27 @@ bool df_subscribe_direct(df_store *s, df_query_spec spec, uint64_t *id) {
     clauses[i].entity.constant.data = key.data + offsets[i][0];
     clauses[i].value.constant.data = key.data + offsets[i][1];
   }
-  ok = subscribe(s, df_written(&key), clauses, (uint32_t)spec.count, spec.all, id);
+  if (saved) {
+    /* A namespace filter can initially match no stores. Validate without
+     * installing a subscription or reading any facts from the anchor. */
+    df_query q = {.clauses = clauses, .count = (uint32_t)spec.count, .all = spec.all};
+    ok = plan(s, &q);
+    free(q.entities);
+    if (ok) {
+      *saved = key;
+      return true;
+    }
+  } else
+    ok = subscribe(s, df_written(&key), clauses, (uint32_t)spec.count, spec.all, id);
 done:
   df_writer_free(&key);
   return ok;
+}
+bool df_subscribe_direct(df_store *s, df_query_spec spec, uint64_t *id) {
+  return direct(s, spec, id, NULL);
+}
+bool df_query_template(df_store *s, df_query_spec spec, df_writer *saved) {
+  return direct(s, spec, NULL, saved);
 }
 void df_unsubscribe(df_store *s, uint64_t id) {
   ct_pair *p = ct_map_get(&s->views, id);
@@ -614,9 +690,28 @@ void df_queries_free(df_store *s) {
   ct_map_free(&s->wildcard);
   ct_map_free(&s->affected);
 }
-static bool visit(df_store *s, ct_map *groups, uint32_t entity) {
+static bool visit(df_store *s, ct_map *groups, uint64_t key, bool replaced) {
+  uint32_t entity = (uint32_t)(key >> 32);
   for (size_t i = 0; i < groups->size; ++i) {
     df_query *q = (df_query *)(uintptr_t)groups->items[i].key;
+    /* A replacement preserves presence. An existing fact reachable only
+     * through pulls must already be in the result. Insertions still wake
+     * missing paths, and a changed parent routes independently. */
+    if (replaced && (groups->items[i].value == ROUTE_PRESENCE ||
+                     (groups->items[i].value == ROUTE_PULL &&
+                      !ct_map_get(&q->result->facts, key))))
+      continue;
+    if (s->trace && key) {
+      df_trace_context *t = s->trace;
+      const ct_pair *p = ct_map_get(t->changes, key);
+      size_t index = (size_t)(p - t->changes->items);
+      if (index < t->out->count)
+        for (unsigned j = 0; j < t->out->view_count; ++j) {
+          df_trace_view *v = &t->out->views[j];
+          if (v->view == q->result)
+            v->routed[index / 64] |= (uint64_t)1 << (index % 64);
+        }
+    }
     if (!q->scheduled) {
       if (!df_memory(s, ct_map_put(&s->affected, (uintptr_t)q, 0)))
         return false;
@@ -636,7 +731,7 @@ void df_routes_reset(df_store *s) {
   ct_map_clear(&s->affected);
 }
 bool df_route_changes(df_store *s, const ct_map *changes, bool predicates_only) {
-  if (!predicates_only && !visit(s, &s->wildcard, 0))
+  if (!predicates_only && !visit(s, &s->wildcard, 0, false))
     return false;
   for (size_t i = 0; i < changes->size; ++i) {
     uint64_t key = changes->items[i].key;
@@ -644,10 +739,12 @@ bool df_route_changes(df_store *s, const ct_map *changes, bool predicates_only) 
     ct_pair *p;
     if (!predicates_only) {
       p = ct_map_get(&s->general_routes, a);
-      if (p && !visit(s, &((df_route *)p->value)->groups, e))
+      if (p && !visit(s, &((df_route *)p->value)->groups, key,
+                      changes->items[i].value && df_current(s, key)))
         return false;
       p = ct_map_get(&s->fixed_routes, key);
-      if (p && !visit(s, &((df_route *)p->value)->groups, e))
+      if (p && !visit(s, &((df_route *)p->value)->groups, key,
+                      changes->items[i].value && df_current(s, key)))
         return false;
     }
     ct_pair *entry = ct_map_get(&s->predicate_attributes, a);
@@ -662,7 +759,7 @@ bool df_route_changes(df_store *s, const ct_map *changes, bool predicates_only) 
       p = ct_map_get(&s->predicate_routes, predicate_key(a, pred, value->hash));
       for (df_route *r = p ? (df_route *)p->value : NULL; r; r = r->next)
         if (r->attribute == a && r->predicate == pred && df_box_equal(r->value, value) &&
-            !visit(s, &r->groups, e))
+            !visit(s, &r->groups, key, false))
           return false;
     }
   }
@@ -724,6 +821,19 @@ static bool resolve_references(evaluator *e, bool *eligible) {
   return true;
 }
 static bool mark(evaluator *e, uint64_t key) {
+  if (e->track && e->store->trace) {
+    df_edit_trace *t = e->store->trace->out;
+    for (unsigned j = 0; j < t->view_count; ++j) {
+      df_trace_view *v = &t->views[j];
+      if (v->view != e->out)
+        continue;
+      v->local = e->local;
+      if (v->count < DF_TRACE_RESULTS)
+        v->results[v->count++] = key;
+      else
+        v->truncated = true;
+    }
+  }
 #ifdef DATAFRIEND_IPC
   if (e->track && e->query->subscribers)
     df_host_changed(e->query, key);
@@ -837,12 +947,38 @@ static bool consider(evaluator *e, df_entity_group *g, uint32_t id, uint32_t rem
     e->bound_set[added[i]] = false;
   return ok;
 }
+/* A missing or non-reference parent leaves just its descendants absent.
+ * Clear each output on every match so siblings cannot inherit stale bindings. */
+static bool pull(evaluator *e) {
+  df_query *q = e->query;
+  for (unsigned i = 0; i < q->pull_count; ++i) {
+    df_clause *c = q->clauses + q->pulls[i];
+    int to = c->value.variable;
+    e->bound_set[to] = false;
+    df_bytes subject;
+    uint32_t id;
+    if (!resolve(e, c->entity, &subject) || !reference(subject, &id))
+      continue;
+    uint64_t key = df_pair_key(id, c->attribute);
+    df_box *box = df_current(e->store, key);
+    if (!box)
+      continue;
+    if (!apply(e, key, box))
+      return false;
+    if (c->bind_value) {
+      e->bound_set[to] = true;
+      e->bound[to] = df_box_bytes(box);
+    }
+  }
+  return true;
+}
 static bool walk(evaluator *e, uint32_t remaining) {
   if (!remaining) {
     for (uint32_t i = 0; i < e->query->count; ++i)
-      if (e->query->clauses[i].projected && !apply(e, e->matched_keys[i], e->matched_values[i]))
+      if (e->query->clauses[i].projected == 1 &&
+          !apply(e, e->matched_keys[i], e->matched_values[i]))
         return false;
-    return true;
+    return !e->query->pull_count || pull(e);
   }
   unsigned selected = 0;
   access_path best = {NULL, SIZE_MAX, false, 0};

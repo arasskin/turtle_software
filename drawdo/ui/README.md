@@ -69,6 +69,20 @@ while (ui_range_next(&cursor, &id)) {
 The [range tests](../tests/visibility_test.c) cover independent
 cameras, ordering, clipping, capture and cleanup.
 
+## Component facts
+
+[components.h](components.h) is an optional header for applications using
+Datafriend with `drawdo_visibility`. Supply your own `ui_component_fields`
+attribute IDs. `ui_place_component` stages the geometry, hit flag, stable
+subject and default draw and paint order in an existing edit. A null label
+leaves the caption to a separate callback. Include x in the visibility query
+so placing an empty rectangle hides the component.
+
+For a single pointer, pass the current hit ID and phase to
+`ui_component_press` and keep its capture value between samples. A matching
+release returns the activated ID. Cancellation clears the capture. Zero
+means no hit. Use `ui_dispatch_pointer` for pointer IDs and drag thresholds.
+
 ## Rendering
 
 Use the CMake target `drawdo_ui` with a Sokol implementation and the two
@@ -120,3 +134,32 @@ PATH. The generated
 header covers Metal for macOS and iOS (simulator and device), plus GLES 3 for Android.
 Ordinary builds use the checked-in header. Draw custom Sokol passes before
 or after the UI as needed. The host tests exercise the CPU side without a GPU.
+
+## Saved callback diagnostics
+
+Include [diagnostics.h](diagnostics.h) after Datafriend's
+`subscriptions.h`. Pass `ui_trace_record` to `subOpen` as its report
+function, or call it once per successful report in a custom recorder.
+Use one dispatcher per store. Set `UI_TRACE_ENABLED` on entity 0 to
+`df_bool(true)` to begin recording. Pausing preserves the recent calls.
+Use `ui_trace_clear(&edit)` to clear the log independently of the switch.
+
+The last eight calls use transient fields only. Entity 0 holds the latest
+sequence, and `ui_trace_row(sequence)` selects a slot from 58980 through
+58987 by default. Check the slot's sequence before reading. Producers and
+readers must agree on `UI_TRACE_FIRST` if they override it.
+
+| Transient field | Recorded value |
+| --- | --- |
+| 2900 | Recording flag on entity 0 |
+| 2901 | Sequence on entity 0 and each slot |
+| 2902, 2903 | Subscription and query references |
+| 2904 | Callback name |
+| 2905, 2906 | One-based settlement round and initial, state or event trigger |
+| 2907, 2908 | View size and number of staged operations |
+| 2909, 2910 | Optional app-supplied argument and result summaries |
+
+The recorder appends to the same edit as the callback. Keep these fields
+out of the queries that trigger recorded handlers. Only put information
+appropriate for other local readers in `Report.args` and `Report.result`.
+The library never logs raw input values automatically.

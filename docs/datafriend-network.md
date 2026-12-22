@@ -127,7 +127,7 @@ creation across threads/processes and atomically writes/verifies ciphertext.
 These are protected-at-rest Ed25519 identities, not hardware-only Ed25519 signing.
 Seeds are loaded into Datafriend memory for signing and owned secret buffers are
 wiped on close. Platform APIs may make internal copies. Monocypher 4.0.3 supplies
-portable RFC 8032 signing; `df_identity_sign` restricts signing to this key's LBS6 write
+portable RFC 8032 signing; `df_identity_sign` restricts signing to this key's LBS6 or initial LBS7 write
 envelope. `df_identity_sign_message` separately signs application messages inside
 a `DFM1` envelope with a length-prefixed context and body. Application signatures
 cannot be replayed as Littlebear writes; the application verifies its context,
@@ -233,7 +233,7 @@ initial-offer optimization) and all pulls skip the challenge. The `LBR3`
 reconciliation engine and its packets are unchanged; this metadata belongs only
 to the outer sync envelope.
 
-Each apply request includes that challenge, the next uint64 sequence, and an
+In LBS6 each apply request includes that challenge, the next uint64 sequence, and an
 Ed25519 signature over the complete preceding request body: protocol/version,
 request ID, channel ID, operation, public-key namespace, boot nonce, revision, changes, challenge
 and sequence. The server verifies against the full namespace public key. It
@@ -244,8 +244,8 @@ connection close and server restart discard all challenge state. Existing socket
 deadlines bound idle connections. No persistent credentials or replay table is
 required, and authentication adds 48 bytes per channel.
 
-Only a verified apply can create or mutate a namespace. An empty signed apply
-creates an existing empty namespace, distinct from absence. Unsigned, tampered,
+Only an authorized apply can create or mutate a namespace. An empty signed apply
+creates an existing empty namespace, distinct from absence. On LBS6, unsigned, tampered,
 out-of-order or replayed writes are rejected before storage. The former test-only
 unauthenticated build has been removed; integration tests use the production
 binary and real signatures.
@@ -256,6 +256,37 @@ fingerprints. Ed25519 verification uses [libsodium's signature API](https://doc.
 Datafriend signs natively using [Monocypher's RFC 8032 Ed25519 API](https://monocypher.org/manual/ed25519).
 These signatures authorize client writes. TCP remains unencrypted and server
 responses are not authenticated by this protocol.
+
+### TLS-bound owner channels (LBS7)
+
+The default TCP and WebSocket listeners continue to use LBS6. The Studio
+TLS adapter offers ALPN `lbs/7`. Only an explicit selection on verified
+TLS 1.3 enables LBS7. Without a selection Studio signs each LBS6 write.
+No application data is sent as early data.
+
+LBS7 uses magic `LBS` followed by byte 7. It retains LBS6 request fields,
+operations, replies and challenge issuance. The write trailer changes for
+operations 3 and 6. Each starts with the next big-endian uint64 sequence.
+Sequence zero additionally carries the 32-byte [RFC 9266 TLS exporter](https://www.rfc-editor.org/rfc/rfc9266#section-2),
+the 32-byte owner challenge and a detached Ed25519 signature over the entire
+request from the magic through the challenge. Later writes carry only
+the sequence. The relay checks the binding against the trusted transport
+and verifies the initial signature before allowing continuations on that
+connection's exact channel and namespace. A new challenge requires a new
+proof. Channel close, disconnect and server restart discard authorization.
+The TLS endpoint and Littlebear are trusted. Subscribers get no independent
+proof of authorship.
+
+On Linux, `--tls-socket /absolute/path` opens a private Unix stream socket.
+Pass an explicit `--port` to keep TCP alongside it in the same cache. Use a private service directory, with a TLS
+terminator running as the same dedicated user. Peer credentials are checked
+on accept. For each connection the terminator must negotiate TLS 1.3 and
+ALPN `lbs/7`, open a fresh upstream connection and prepend exactly one
+length-prefixed 32-byte exporter (big-endian length 32, label
+`EXPORTER-Channel-Binding`, empty context) before forwarding client bytes.
+Never pool or reuse backend connections. A generic TCP proxy cannot supply
+this prefix. Keep legacy clients on the LBS6 endpoint. An optional WebSocket
+listener stays on LBS6.
 
 The driver has eight fixed connection slots, up to 64 namespace channels per
 connection, and eight-MiB frames. It handles fragmented/coalesced frames and short

@@ -11,7 +11,7 @@ Pod::Spec.new do |s|
   s.exclude_files = 'keystore.c'
   s.header_mappings_dir = '.'
   s.private_header_files = '{common,store,flush}.h'
-  s.public_header_files = '{db,c_api,core,engine,network,identity}.h'
+  s.public_header_files = '{db,queries,c_api,core,engine,network,identity}.h'
   s.frameworks = 'Security', 'CoreFoundation'
   s.pod_target_xcconfig = {
     'GCC_C_LANGUAGE_STANDARD' => 'c99',

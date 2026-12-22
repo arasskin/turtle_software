@@ -50,6 +50,63 @@ static void callback(void *ctx, df_view *v) {
     df_edit_free(&e);
   }
 }
+static df_view *expect_origin(df_namespace_watch *w, size_t *i, const char *expected) {
+  df_view *v = df_namespaces_next(w, i);
+  const uint8_t *name;
+  size_t size;
+  CHECK(v);
+  df_view_namespace(v, &name, &size);
+  CHECK(size == strlen(expected) && !memcmp(name, expected, size));
+  return v;
+}
+static void changed(void *context, df_namespace_watch *w) {
+  CHECK(w);
+  ++*(unsigned *)context;
+}
+static bool window(void *context, const char *name) {
+  (void)context;
+  return !strncmp(name, "w-", 2);
+}
+static void local_namespaces(df_database *db, df_store *s) {
+  char text[] = "offer";
+  df_match clauses[] = {{df_id(2), 1, df_const(df_string_z(text)), true},
+                        {df_id(2), 2, df_var(0), DF_PULL}};
+  unsigned count = 0;
+  /* Invalid pulls must fail even when the name filter initially matches nothing. */
+  CHECK(!df_watch_namespaces(s, (df_query_spec){clauses + 1, 1, false},
+                             (df_namespace_options){window, changed, &count}));
+  df_namespace_watch *w = df_watch_namespaces(s, (df_query_spec){clauses, 2, false},
+                                               (df_namespace_options){window, changed, &count});
+  CHECK(w && count == 1 && !df_store_watch_count(s));
+  memset(text, 0, sizeof text);
+  memset(clauses, 0, sizeof clauses);
+  df_buffer err = {0};
+  CHECK(df_database_close(db, &err) == DF_ERROR);
+  df_free(err.data);
+  df_store *b = df_namespace_open(db, "w-b", &err);
+  df_edit e = {0};
+  CHECK(b && df_edit_set(&e, 2, 1, df_string_z("offer")) && df_edit_set(&e, 2, 2, df_int(33)));
+  CHECK(df_edit_apply(b, &e) == DF_OK && df_namespaces_poll(w) == DF_OK && count == 2);
+  size_t i = 0;
+  df_view *first = expect_origin(w, &i, "w-b");
+  CHECK(number(first, 2, 2) == 33 && !df_namespaces_next(w, &i));
+  CHECK(df_namespaces_poll(w) == DF_OK && count == 2);
+  df_store *a = df_namespace_open(db, "w-a", &err);
+  CHECK(a && df_edit_set(&e, 2, 1, df_string_z("offer")) && df_edit_apply(a, &e) == DF_OK);
+  CHECK(df_edit_set(&e, 2, 2, df_int(42)) && df_edit_apply(b, &e) == DF_OK);
+  CHECK(number(first, 2, 2) == 42);
+  CHECK(df_namespaces_poll(w) == DF_OK && count == 3);
+  i = 0;
+  CHECK(df_view_size(expect_origin(w, &i, "w-a")) == 1);
+  CHECK(expect_origin(w, &i, "w-b") == first && !df_namespaces_next(w, &i));
+  CHECK(df_edit_delete(&e, 2) && df_edit_apply(a, &e) == DF_OK);
+  CHECK(df_namespaces_poll(w) == DF_OK && count == 4);
+  i = 0;
+  CHECK(expect_origin(w, &i, "w-b") == first && !df_namespaces_next(w, &i));
+  df_namespaces_remove(&w);
+  CHECK(!w && !df_store_watch_count(a) && !df_store_watch_count(b));
+  df_edit_free(&e);
+}
 static void writer(int fd, int sync) {
   df_store *s = connect_store(fd, "calendar");
   df_buffer err = {0};
@@ -58,8 +115,21 @@ static void writer(int fd, int sync) {
   const char expected[] = "archive\0calendar\0desktop";
   CHECK(names.size == sizeof expected && !memcmp(names.data, expected, names.size));
   df_free(names.data);
+  df_match field = {df_id(1), 1, df_var(0), true};
+  df_query_spec q = {&field, 1, false};
+  df_namespace_watch *group = df_watch_namespaces(s, q, (df_namespace_options){0});
+  df_namespace_watch *again = df_watch_namespaces(s, q, (df_namespace_options){0});
+  CHECK(group && again);
+  size_t pos = 0;
+  CHECK(number(expect_origin(group, &pos, "archive"), 1, 1) == 1);
+  CHECK(!strcmp(df_view_text_z(expect_origin(group, &pos, "calendar"), 1, 1), "initial"));
+  CHECK(!strcmp(df_view_text_z(expect_origin(group, &pos, "desktop"), 1, 1), "desktop"));
+  CHECK(!df_namespaces_next(group, &pos));
+  df_namespaces_remove(&group);
   df_store *archive = df_store_sibling(s, "archive", &err);
-  CHECK(archive);
+  CHECK(archive && df_store_close(archive, &err) == DF_ERROR);
+  df_free(err.data);
+  df_namespaces_remove(&again);
   df_view *saved = df_query_once(archive, (df_query_spec){.all = true});
   CHECK(saved && df_view_size(saved) == 8192 && number(saved, 8192, 1) == 8192);
   df_view_release(saved);
@@ -82,6 +152,9 @@ static void writer(int fd, int sync) {
   df_watch *w = df_watch_entity(s, 1, &a, 1, (df_closure){callback, &c});
   c.other = df_watch_entity(s, 1, &b, 1, (df_closure){0});
   CHECK(w && c.other && c.calls == 1);
+  df_match fields[] = {{df_id(1), 1, df_var(0), true}, {df_id(1), 2, df_var(1), DF_PULL}};
+  df_watch *pull = df_watch_query(s, (df_query_spec){fields, 2, false}, (df_closure){0});
+  CHECK(pull && number(pull->result, 1, 2) == 10);
   df_match match = {df_var(0), 2, df_var(1), true};
   df_watch *rows = df_watch_query(s, (df_query_spec){&match, 1, false}, (df_closure){0});
   CHECK(rows);
@@ -95,6 +168,7 @@ static void writer(int fd, int sync) {
   CHECK(df_edit_set(&e, 1, 1, df_string_z("changed")));
   CHECK(df_edit_set(&e, 1, 2, df_int(45)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(c.calls == 2 && number(range->result, 1, 2) == 46);
+  CHECK(number(pull->result, 1, 2) == 46);
   df_slice bytes, payload;
   CHECK(df_store_get(s, 2, 1, &bytes) == DF_OK && df_value_bytes(bytes, &payload) == DF_OK);
   CHECK(payload.size == sizeof big && payload.data[sizeof big - 1] == 93);
@@ -104,6 +178,8 @@ static void writer(int fd, int sync) {
   CHECK(!df_view_order_changed(w->result, 3, 4));
   CHECK(df_edit_retract(&e, 1, 2, df_int(46)) && df_edit_delete(&e, 2));
   CHECK(df_edit_apply(s, &e) == DF_OK && !df_view_size(range->result));
+  CHECK(df_view_size(pull->result) == 1 && !strcmp(df_view_text_z(pull->result, 1, 1), "final"));
+  df_watch_remove(s, &pull);
   CHECK(df_store_flush(s) == DF_OK);
   signal_peer(sync);
   wait_peer(sync);
@@ -150,6 +226,8 @@ static void clean(const char *dir) {
 static df_access allow(void *context, const char *name, size_t n) {
   if (n == 8 && !memcmp(name, "calendar", n))
     return *(df_access *)context;
+  if (n == 5 && !memcmp(name, "newer", n))
+    return DF_ACCESS_READ;
   if (n == 7 && !memcmp(name, "desktop", n))
     return DF_ACCESS_READ;
   return DF_ACCESS_NONE;
@@ -174,8 +252,36 @@ static void restricted(int fd, int sync) {
   e = (df_edit){0};
   CHECK(df_edit_set(&e, 1, 2, df_int(72)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(number(watch->result, 1, 2) == 72);
+  unsigned count = 0;
+  df_namespace_watch *w = df_watch_namespaces(desktop, (df_query_spec){.all = true},
+                                              (df_namespace_options){NULL, changed, &count});
+  CHECK(w && count == 1);
+  size_t pos = 0;
+  CHECK(number(expect_origin(w, &pos, "calendar"), 1, 2) == 72);
+  expect_origin(w, &pos, "desktop");
+  CHECK(!df_namespaces_next(w, &pos));
   signal_peer(sync);
   wait_peer(sync);
+  CHECK(df_namespaces_poll(w) == DF_OK && count == 2);
+  pos = 0;
+  expect_origin(w, &pos, "desktop");
+  CHECK(number(expect_origin(w, &pos, "newer"), 1, 2) == 87);
+  CHECK(!df_namespaces_next(w, &pos));
+  signal_peer(sync);
+  wait_peer(sync);
+  CHECK(df_namespaces_poll(w) == DF_OK && count == 3);
+  pos = 0;
+  CHECK(number(expect_origin(w, &pos, "calendar"), 1, 2) == 73);
+  expect_origin(w, &pos, "desktop");
+  CHECK(!df_namespaces_next(w, &pos));
+  df_namespaces_remove(&w);
+  w = df_watch_namespaces(s, (df_query_spec){.all = true}, (df_namespace_options){0});
+  CHECK(w);
+  signal_peer(sync);
+  wait_peer(sync);
+  pos = 0;
+  CHECK(df_namespaces_poll(w) == DF_ERROR && !df_namespaces_next(w, &pos));
+  df_namespaces_remove(&w);
   df_slice value;
   CHECK(df_store_get(s, 1, 1, &value) != DF_OK && df_store_poll(s) == DF_ERROR);
   CHECK(df_edit_unset(&e, 1, 1) && df_edit_apply(s, &e) == DF_ERROR);
@@ -288,7 +394,17 @@ int main(void) {
   while (df_host_pump(db)) {
     char b;
     if (recv(ctl[0], &b, 1, MSG_DONTWAIT) == 1) {
-      access = DF_ACCESS_NONE;
+      if (access == DF_ACCESS_WRITE) {
+        df_store *newer = df_namespace_open(db, "newer", &err);
+        CHECK(newer && df_edit_set(&e, 1, 2, df_int(87)) && df_edit_apply(newer, &e) == DF_OK);
+        access = DF_ACCESS_NONE;
+      } else if (access == DF_ACCESS_NONE) {
+        df_store *newer = df_namespace_find(db, "newer", &err);
+        CHECK(newer && df_edit_delete(&e, 1) && df_edit_apply(newer, &e) == DF_OK);
+        CHECK(df_edit_set(&e, 1, 2, df_int(73)) && df_edit_apply(a, &e) == DF_OK);
+        access = DF_ACCESS_READ;
+      } else
+        access = DF_ACCESS_NONE;
       signal_peer(ctl[0]);
     }
     nanosleep(&(struct timespec){0, 100000}, NULL);
@@ -296,6 +412,8 @@ int main(void) {
   int status;
   CHECK(waitpid(client, &status, 0) == client && WIFEXITED(status) && !WEXITSTATUS(status));
   close(ctl[0]);
+  df_edit_free(&e);
+  local_namespaces(db, a);
   CHECK(!strcmp(df_store_text_z(a, 1, 1), "final"));
   CHECK(df_database_close(db, &err) == DF_OK);
   clean(path);

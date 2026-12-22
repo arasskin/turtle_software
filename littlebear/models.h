@@ -14,6 +14,7 @@ enum {
   LB_PUBLIC_KEY_BYTES = 32,
   LB_CHALLENGE_BYTES = 32,
   LB_SIGNATURE_BYTES = 64,
+  LB_BINDING_BYTES = 32,
   LB_REPLY_HEADER_BYTES = 17,
   LB_CHALLENGE_FLAG = 0x80
 };
@@ -36,7 +37,9 @@ static inline bool lb_bytes_equal(lb_bytes a, lb_bytes b) {
   return a.size == b.size && (!a.size || memcmp(a.data, b.data, a.size) == 0);
 }
 
-/* LBS6 wire IDs. Keep these values stable across transports. */
+static const uint8_t lb_session_magic[] = {'L', 'B', 'S', 7};
+
+/* LBS6 and LBS7 wire IDs. Keep these values stable across transports. */
 typedef enum lb_operation_id {
   lb_op_begin_owner_sync = 0,
   lb_op_continue_reconciliation = 1,
@@ -85,6 +88,7 @@ typedef struct lb_request {
   uint64_t epoch, revision;
   lb_bytes challenge, signature, signed_bytes;
   uint64_t sequence;
+  bool session; /* Set only by the transport-bound proof parser. */
 } lb_request;
 
 /* Response statuses. A challenge flag may accompany an opening response. */
@@ -110,7 +114,7 @@ typedef struct shared_update shared_update;
 typedef struct lb_auth {
   uint8_t challenge[LB_CHALLENGE_BYTES];
   uint64_t sequence;
-  bool issued, pushing;
+  bool issued, pushing, authenticated;
 } lb_auth;
 typedef struct channel {
   uint32_t id;

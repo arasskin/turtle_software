@@ -30,6 +30,20 @@ work without an outbound network permission or even a mounted volume.
 The host chooses the principal for both transports. It checks the grant
 on every request and invalidates mounted metadata when grants change.
 
+Studio limits `genesis-meta` to read access and keeps `GenesisPermissions`
+private. For a workspace namespace the host can ask the user before granting
+a session write access. The mount advertises writable mode bits for readable
+files that can request access. Each mutation still requires a host grant.
+The CLI and extension retry only after an explicit pending response issued
+before any mutation. A lost reply never triggers a replay. Rebuild the signed
+extension when updating from a version without approval support.
+
+In Studio, `genesis stage [NAMESPACE]` starts recording the session's
+direct writes through both transports. Edits remain visible. Use
+`genesis publish [NAMESPACE]` to keep them or `genesis rollback [NAMESPACE]`
+to undo them together. Rollback refuses to overwrite intervening changes
+from another writer. The host keeps the record in memory across turns.
+
 `grants.c` keeps the session ID, namespace and access booleans as local
 facts in the private GenesisPermissions namespace. A separate marker
 distinguishes an uninitialized session from a fully revoked session. Keep

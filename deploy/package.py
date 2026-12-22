@@ -14,6 +14,7 @@ root = Path(__file__).resolve().parents[1]
 files = {
     'littlebear/build/server': (args.binary.read_bytes(), 0o755),
     'deploy/healthcheck.py': ((root/'deploy/healthcheck.py').read_bytes(), 0o644),
+    'deploy/tls.cjs': ((root/'deploy/tls.cjs').read_bytes(), 0o644),
     'PROTOCOL': (b'LBS6\n', 0o644),
 }
 files['SHA256SUMS'] = (''.join(f'{hashlib.sha256(data).hexdigest()}  {name}\n'

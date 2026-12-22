@@ -3,6 +3,9 @@
 #include "text_cache.h"
 #include "sokol/sokol_gfx.h"
 #include "shaders.h"
+#ifdef DRAWDO_METALLIB
+#include "drawdo_metallib.h"
+#endif
 #include <math.h>
 #include <limits.h>
 
@@ -74,8 +77,18 @@ bool ui_gpu_open(void) {
                                                .mag_filter = SG_FILTER_LINEAR,
                                                .wrap_u = SG_WRAP_CLAMP_TO_EDGE,
                                                .wrap_v = SG_WRAP_CLAMP_TO_EDGE});
-  shape_shader = sg_make_shader(shape_shader_desc(sg_query_backend()));
-  sprite_shader = sg_make_shader(text_shader_desc(sg_query_backend()));
+  sg_shader_desc shapes = *shape_shader_desc(sg_query_backend());
+  sg_shader_desc text = *text_shader_desc(sg_query_backend());
+#ifdef DRAWDO_METALLIB
+  shapes.vertex_func.source = shapes.fragment_func.source = NULL;
+  text.vertex_func.source = text.fragment_func.source = NULL;
+  shapes.vertex_func.bytecode = SG_RANGE(shape_vs_metallib);
+  shapes.fragment_func.bytecode = SG_RANGE(shape_fs_metallib);
+  text.vertex_func.bytecode = SG_RANGE(text_vs_metallib);
+  text.fragment_func.bytecode = SG_RANGE(text_fs_metallib);
+#endif
+  shape_shader = sg_make_shader(&shapes);
+  sprite_shader = sg_make_shader(&text);
   sg_pipeline_desc p = {0};
   p.layout.buffers[0].stride = sizeof(ui_vertex);
   p.layout.attrs[0].format = p.layout.attrs[1].format = SG_VERTEXFORMAT_FLOAT2;

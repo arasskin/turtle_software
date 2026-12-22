@@ -1,6 +1,6 @@
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
-#include "ui/visibility.h"
+#include "ui/components.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -115,6 +115,27 @@ static void linked_test(df_store *store) {
   df_edit_free(&edit);
   df_watch_remove(store, &watch);
 }
+static void component_test(df_store *s) {
+  const uint32_t a = DF_TRANSIENT | 100;
+  ui_component_fields f = {a, a+1, a+2, a+3, a+4, a+5, a+6, a+7, a+8};
+  df_edit e = {0};
+  df_slice raw;
+  ui_place_component(&e, &f, 101, (ui_rect){12, 8, 44, 44}, true, "Run");
+  CHECK(df_edit_apply(s, &e) == DF_OK && df_store_get(s, 101, f.x, &raw) == DF_OK);
+  ui_place_component(&e, &f, 101, (ui_rect){0}, false, NULL);
+  CHECK(df_edit_apply(s, &e) == DF_OK && df_store_get(s, 101, f.x, &raw) == DF_ABSENT);
+  ui_place_component(&e, &f, 101, (ui_rect){20, 8, 44, 44}, true, NULL);
+  CHECK(df_edit_apply(s, &e) == DF_OK && !strcmp(df_store_text_z(s, 101, f.label), "Run"));
+  df_edit_free(&e);
+  uint32_t capture = 0;
+  CHECK(!ui_component_press(&capture, UI_POINTER_DOWN, 101) && capture == 101);
+  CHECK(!ui_component_press(&capture, UI_POINTER_UP, 102) && !capture);
+  CHECK(!ui_component_press(&capture, UI_POINTER_DOWN, 101));
+  CHECK(!ui_component_press(&capture, UI_POINTER_CANCEL, 101) && !capture);
+  CHECK(!ui_component_press(&capture, UI_POINTER_UP, 101));
+  CHECK(!ui_component_press(&capture, UI_POINTER_DOWN, 101));
+  CHECK(ui_component_press(&capture, UI_POINTER_UP, 101) == 101 && !capture);
+}
 int main(void) {
   char path[] = "/tmp/drawdo-walk-XXXXXX";
   CHECK(mkdtemp(path));
@@ -122,6 +143,7 @@ int main(void) {
   df_store *s = df_store_open_scoped(&(df_options){path, "walk", DF_BUFFERED, 1 << 24}, &error);
   CHECK(s);
   linked_test(s);
+  component_test(s);
   df_edit e = {0};
   CHECK(df_edit_set(&e, 9, page_x, df_real(0)) && df_edit_set(&e, 8, page_x, df_real(100)));
   CHECK(df_edit_set(&e, 6, row_y, df_real(0)) && df_edit_set(&e, 5, row_y, df_real(70)));

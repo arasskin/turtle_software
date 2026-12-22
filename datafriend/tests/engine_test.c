@@ -151,6 +151,22 @@ static void check_changes(df_view *v, const facts *before, const facts *after) {
     }
   }
   df_buffer out = {0};
+  df_changes changes;
+  require(df_view_changes(v, &changes) && !changes.reset, "native summary");
+  require(changes.membership != same_keys(members, members + 1), "native membership");
+  keyset changed_ids = {0}, changed_attrs = {0};
+  uint32_t key;
+  while (df_changes_next_entity(&changes, &key)) {
+    require(!includes(&changed_ids, key), "duplicate changed entity");
+    add_key(&changed_ids, key);
+  }
+  while (df_changes_next_attribute(&changes, &key)) {
+    require(!includes(&changed_attrs, key), "duplicate changed attribute");
+    add_key(&changed_attrs, key);
+  }
+  require(same_keys(&changed_ids, &entities) && same_keys(&changed_attrs, &attrs), "native changes");
+  require(!df_changes_next_entity(&changes, &key) && !df_changes_next_attribute(&changes, &key),
+          "exhausted iterators");
   require(!df_result_changes(v, &out), "change summary");
   lb_reader r = {lb_bytes_make(out.data, out.size), false};
   require(lb_read_u8(&r) == 0, "normal edit requested reset");
@@ -557,6 +573,11 @@ void semantics_and_sharing(void) {
   for (size_t i = 0; i < COUNT(recovered); i++) {
     df_watch *w = recovered[i];
     df_buffer out = {0};
+    df_changes changes;
+    uint32_t key;
+    require(df_view_changes(w->result, &changes) && changes.reset &&
+                !df_changes_next_entity(&changes, &key) && !df_changes_next_attribute(&changes, &key),
+            "native recovery reset");
     require(!df_result_changes(w->result, &out) && out.size && out.data[0] == 1, "recovery reset");
     df_free(out.data);
   }
@@ -765,7 +786,151 @@ void routing(void) {
   require(df_edit_set(&edit, 0, DF_ATTR_X, raw(LIT("unwatched"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 0,
           "predicate unsubscribe");
+  for (uint32_t owner = 1; owner < 64; ++owner)
+    df_watch_remove(db, &groups[owner]);
+
+  for (uint32_t owner = 0; owner < 3; ++owner) {
+    df_match join[] = {{df_var(0), DF_ATTR_OWNER, df_const(df_entity(owner)), false},
+                       {df_var(0), DF_ATTR_ID, df_var(1), false},
+                       {df_var(0), DF_ATTR_X, df_var(2), true},
+                       {df_var(1), DF_ATTR_TITLE, df_var(3), false}};
+    groups[owner] = df_watch_query(db, (df_query_spec){join, 4, false}, (df_closure){0});
+    require(groups[owner], "predicate join");
+  }
+  require(df_edit_set(&edit, 0, DF_ATTR_ID, df_entity(9)) &&
+              df_edit_set(&edit, 9, DF_ATTR_TITLE, raw(LIT("title"))) &&
+              df_edit_apply(db, &edit) == DF_OK && df_view_size(groups[0]->result) == 1,
+          "join target without its own predicate");
+  require(df_edit_set(&edit, 0, DF_ATTR_X, raw(LIT("changed"))) &&
+              df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 1 &&
+              has_value(groups[0]->result, 0, DF_ATTR_X, LIT("changed")),
+          "only the matching join sees a source change");
+  require(df_edit_set(&edit, 0, DF_ATTR_OWNER, df_entity(1)) &&
+              df_edit_set(&edit, 0, DF_ATTR_X, raw(LIT("other"))) &&
+              df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 2 &&
+              !df_view_size(groups[0]->result) &&
+              has_value(groups[1]->result, 0, DF_ATTR_X, LIT("other")),
+          "move between joined predicates");
+  require(df_edit_set(&edit, 9, DF_ATTR_TITLE, raw(LIT("renamed"))) &&
+              df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 0,
+          "replacement preserves presence");
+  require(df_edit_unset(&edit, 9, DF_ATTR_TITLE) && df_edit_apply(db, &edit) == DF_OK &&
+              !df_view_size(groups[1]->result),
+          "removed presence invalidates join");
+  require(df_edit_set(&edit, 9, DF_ATTR_TITLE, raw(LIT("again"))) &&
+              df_edit_apply(db, &edit) == DF_OK && df_view_size(groups[1]->result) == 1,
+          "restored presence repairs join");
+  require(df_edit_set(&edit, 0, DF_ATTR_ID, df_entity(999999)) &&
+              df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 1 &&
+              !df_view_size(groups[1]->result),
+          "unprojected reference still binds the joined subject");
+  for (uint32_t owner = 0; owner < 3; ++owner)
+    df_watch_remove(db, &groups[owner]);
+
+  /* One route can be shared by a projection and a presence check. */
+  df_match both[] = {{df_var(0), DF_ATTR_TITLE, df_var(1), true},
+                     {df_var(0), DF_ATTR_TITLE, df_var(2), false}};
+  df_watch *shared = df_watch_query(db, (df_query_spec){both, 2, false}, (df_closure){0});
+  require(shared && df_edit_set(&edit, 9, DF_ATTR_TITLE, raw(LIT("updated"))) &&
+              df_edit_apply(db, &edit) == DF_OK &&
+              has_value(shared->result, 9, DF_ATTR_TITLE, LIT("updated")),
+          "presence check cannot mask a projection on the same route");
+  df_watch_remove(db, &shared);
   df_edit_free(&edit);
+  close_store(db);
+}
+
+static void pulls(void) {
+  df_store *db = open_store(directory());
+  df_edit e = {0};
+  df_match fields[] = {{df_var(0), DF_ATTR_OWNER, df_id(42), true},
+                       {df_var(1), DF_ATTR_TITLE, df_var(2), DF_PULL},
+                       {df_var(0), DF_ATTR_ID, df_var(1), DF_PULL},
+                       {df_var(0), DF_ATTR_X, df_var(3), DF_PULL},
+                       {df_var(0), DF_ATTR_DONE, df_var(4), DF_PULL}};
+  df_query_spec spec = {fields, COUNT(fields), false};
+  unsigned calls = 0;
+  df_watch *w = df_watch_query(db, spec, (df_closure){notified, &calls});
+  require(w && calls == 1, "pull registration");
+  df_view *v = w->result;
+  require(df_edit_set(&e, 1, DF_ATTR_OWNER, df_entity(42)) &&
+              df_edit_set(&e, 2, DF_ATTR_OWNER, df_entity(42)) &&
+              df_edit_set(&e, 9, DF_ATTR_TITLE, raw(LIT("unrelated"))) &&
+              df_edit_apply(db, &e) == DF_OK && df_view_size(v) == 2 && calls == 2,
+          "incomplete members survive without pulling unrelated facts");
+  require(df_edit_set(&e, 1, DF_ATTR_ID, df_entity(8)) &&
+              df_edit_set(&e, 1, DF_ATTR_X, df_int(1)) &&
+              df_edit_set(&e, 2, DF_ATTR_DONE, df_bool(false)) &&
+              df_edit_apply(db, &e) == DF_OK && df_view_size(v) == 5,
+          "independent fields and a dangling reference");
+  require(df_edit_set(&e, 8, DF_ATTR_TITLE, raw(LIT("late"))) &&
+              df_edit_apply(db, &e) == DF_OK && has_value(v, 8, DF_ATTR_TITLE, LIT("late")),
+          "missing nested field arrives");
+  require(df_edit_set(&e, 9, DF_ATTR_TITLE, raw(LIT("other"))) &&
+              df_edit_apply(db, &e) == DF_OK && df_recomputed(db) == 0,
+          "unreachable pull replacement");
+  require(df_edit_set(&e, 8, DF_ATTR_TITLE, raw(LIT("revised"))) &&
+              df_edit_apply(db, &e) == DF_OK && has_value(v, 8, DF_ATTR_TITLE, LIT("revised")),
+          "reachable pull replacement");
+  df_view *snapshot = df_query_once(db, spec);
+  require(snapshot && df_view_size(snapshot) == 6, "pull snapshot");
+  require(df_edit_set(&e, 1, DF_ATTR_ID, df_entity(9)) &&
+              df_edit_set(&e, 1, DF_ATTR_DONE, df_bool(true)) &&
+              df_edit_apply(db, &e) == DF_OK && df_view_size(v) == 7 &&
+              has_value(v, 9, DF_ATTR_TITLE, LIT("other")) &&
+              has_value(snapshot, 8, DF_ATTR_TITLE, LIT("revised")),
+          "retarget preserves siblings and snapshot");
+  df_view_release(snapshot);
+  df_test_commit_failure(db);
+  require(df_edit_unset(&e, 1, DF_ATTR_ID) && df_edit_apply(db, &e) == DF_ERROR &&
+              has_value(v, 9, DF_ATTR_TITLE, LIT("other")),
+          "pull rollback");
+  require(df_edit_set(&e, 1, DF_ATTR_ID, df_int(9)) &&
+              df_edit_apply(db, &e) == DF_OK && df_view_size(v) == 6,
+          "non-reference prunes descendants only");
+  require(df_edit_unset(&e, 1, DF_ATTR_OWNER) && df_edit_apply(db, &e) == DF_OK &&
+              df_view_size(v) == 2, "remove parent");
+  df_match path[] = {{df_id(2), DF_ATTR_OWNER, df_var(0), false},
+                     {df_var(0), DF_ATTR_TITLE, df_var(1), DF_PULL}};
+  df_watch *details = df_watch_query(db, (df_query_spec){path, 2, false}, (df_closure){0});
+  require(details && !df_view_size(details->result), "all pulled fields initially absent");
+  require(df_edit_set(&e, 42, DF_ATTR_TITLE, raw(LIT("owner"))) &&
+              df_edit_apply(db, &e) == DF_OK &&
+              has_value(details->result, 42, DF_ATTR_TITLE, LIT("owner")),
+          "required value binds the pull subject");
+  require(df_edit_set(&e, 2, DF_ATTR_OWNER, df_entity(9)) &&
+              df_edit_apply(db, &e) == DF_OK && df_view_size(details->result) == 1 &&
+              has_value(details->result, 9, DF_ATTR_TITLE, LIT("other")),
+          "unprojected join retargets pulls");
+  df_watch_remove(db, &details);
+  require(df_edit_set(&e, 2, DF_ATTR_OWNER, df_entity(42)) && df_edit_apply(db, &e) == DF_OK,
+          "restore member");
+  df_watch_remove(db, &w);
+
+  df_match local[] = {{df_var(0), DF_ATTR_OWNER, df_id(42), true},
+                      {df_var(0), DF_ATTR_X, df_var(1), DF_PULL}};
+  spec = (df_query_spec){local, 2, false};
+  w = df_watch_query(db, spec, (df_closure){0});
+  local[1].project = true;
+  df_watch *required = df_watch_query(db, spec, (df_closure){0});
+  require(w && required && df_view_size(w->result) == 1 && !df_view_size(required->result),
+          "pull and required projections have distinct plans");
+  require(df_edit_set(&e, 2, DF_ATTR_X, df_int(4)) && df_edit_apply(db, &e) == DF_OK &&
+              df_view_size(w->result) == 2 && df_view_size(required->result) == 2 &&
+              df_edit_unset(&e, 2, DF_ATTR_X) && df_edit_apply(db, &e) == DF_OK &&
+              df_view_size(w->result) == 1 && !df_view_size(required->result),
+          "local pull insertion and removal");
+  df_watch_remove(db, &required);
+  df_watch_remove(db, &w);
+  local[1].project = DF_PULL;
+  local[1].value = df_var(0);
+  require(!df_query_once(db, spec), "pull cannot constrain a required binding");
+  local[1].entity = df_var(2);
+  local[1].value = df_var(1);
+  require(!df_query_once(db, spec), "unbound pull subject");
+  local[1].entity = df_var(1);
+  require(!df_query_once(db, spec), "cyclic pull");
+  df_edit_free(&e);
   close_store(db);
 }
 
@@ -1363,6 +1528,7 @@ int main(void) {
     void (*fn)(void);
   } cases[] = {{"semantics/sharing", semantics_and_sharing},
                {"routing", routing},
+               {"pulls", pulls},
                {"incremental oracle", incremental_queries},
                {"planner oracle", planned_queries},
                {"work/churn", work_and_churn},

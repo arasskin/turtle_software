@@ -99,7 +99,8 @@ int df_identity_sign(void *handle, const uint8_t *packet, size_t size, df_buffer
   df_identity *key = handle;
   *out = (df_buffer){0};
   const char *failure = "invalid owner write envelope";
-  if (!key || !packet || size > 8 * 1024 * 1024 - 64 || size < 13 || memcmp(packet, "LBS\6", 4))
+  if (!key || !packet || size > 8 * 1024 * 1024 - 64 || size < 13 ||
+      (memcmp(packet, lb_envelope_magic, 4) && memcmp(packet, lb_session_magic, 4)))
     goto fail;
   lb_reader r = {lb_bytes_make(packet + 4, size - 4), false};
   uint32_t request = lb_read_u32(&r), channel = lb_read_u32(&r);
@@ -112,8 +113,14 @@ int df_identity_sign(void *handle, const uint8_t *packet, size_t size, df_buffer
   lb_read_u64(&r);
   lb_read_u64(&r);
   lb_read_blob(&r);
-  lb_take(&r, 32);
-  lb_read_u64(&r);
+  if (!memcmp(packet, lb_session_magic, 4)) {
+    if (lb_read_u64(&r) != 0) goto fail;
+    lb_take(&r, LB_BINDING_BYTES);
+    lb_take(&r, LB_CHALLENGE_BYTES);
+  } else {
+    lb_take(&r, LB_CHALLENGE_BYTES);
+    lb_read_u64(&r);
+  }
   if (!lb_reader_end(&r))
     goto fail;
   out->data = malloc(64);

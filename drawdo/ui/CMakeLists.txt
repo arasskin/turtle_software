@@ -12,6 +12,20 @@ if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS" OR DRAWDO_MACOS)
   endif()
 endif()
 
+if(DRAWDO_MACOS AND DRAWDO_METALLIB)
+  set(embedded "${CMAKE_CURRENT_BINARY_DIR}/drawdo_metallib.h")
+  add_custom_command(OUTPUT "${embedded}"
+    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/../tools/janet" "${CMAKE_CURRENT_SOURCE_DIR}/metallib.janet"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders.h" "${embedded}" "${CMAKE_OSX_DEPLOYMENT_TARGET}"
+    DEPENDS metallib.janet shaders.h ../tools/support.janet
+    BYPRODUCTS shape_vs.metal shape_fs.metal text_vs.metal text_fs.metal
+               shape_vs.metallib shape_fs.metallib text_vs.metallib text_fs.metallib
+    VERBATIM)
+  target_sources(drawdo_ui PRIVATE "${embedded}")
+  target_include_directories(drawdo_ui PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+  target_compile_definitions(drawdo_ui PRIVATE DRAWDO_METALLIB)
+endif()
+
 if(TARGET datafriend::datafriend)
   add_library(drawdo_visibility STATIC visibility.c)
   target_link_libraries(drawdo_visibility PUBLIC drawdo_ui datafriend::datafriend)

@@ -106,7 +106,7 @@ NSDictionary *DFReceive(int fd, NSData *key) {
                                                        error:nil];
   return [msg isKindOfClass:NSDictionary.class] ? msg : nil;
 }
-NSDictionary *DFRequest(NSString *dir, NSDictionary *message) {
+static NSDictionary *requestOnce(NSString *dir, NSDictionary *message) {
   NSDictionary *conf = [NSDictionary
       dictionaryWithContentsOfURL:[NSURL
                                       fileURLWithPath:[dir stringByAppendingPathComponent:@"host"]]
@@ -149,4 +149,15 @@ NSDictionary *DFRequest(NSString *dir, NSDictionary *message) {
   close(fd);
   return reply ?: DFError(EIO);
 #endif
+}
+NSDictionary *DFRequest(NSString *dir, NSDictionary *message) {
+  // Only an explicit pre-write response permits retry. Never replay a
+  // request after a lost reply. Each attempt releases the CLI lock/socket.
+  for (unsigned i = 0; i < 600; ++i) {
+    NSDictionary *reply = requestOnce(dir, message);
+    if (![reply[@"awaitingApproval"] boolValue])
+      return reply;
+    usleep(200000);
+  }
+  return DFError(ETIMEDOUT);
 }

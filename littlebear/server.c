@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <sys/random.h>
+#include <sys/un.h>
 #include <time.h>
 #include "client_connections.h"
 #include "websocket.h"
@@ -30,6 +31,7 @@
 #ifndef LB_WRITE_WINDOW
 #define LB_WRITE_WINDOW 16
 #endif
+enum { TCP_LISTENER, WS_LISTENER, TLS_LISTENER, LISTENER_COUNT };
 typedef struct listener {
   int fd;
   bool accepting, cancelling_accept, accept_cancel_requested;
@@ -38,12 +40,12 @@ typedef struct listener {
 } listener;
 typedef struct loop {
   struct io_uring ring;
-  listener listeners[2]; /* TCP, optional WebSocket */
+  listener listeners[LISTENER_COUNT];
   connections connections;
-  bool shutdown_started;
+  bool shutdown_started, tls_proxy;
 } loop;
 typedef struct options {
-  const char *values, *bind;
+  const char *values, *bind, *tls_socket;
   int port, websocket_port;
   size_t memory_budget;
 } options;
@@ -168,11 +170,11 @@ static bool frame(loop *s, client *c, uint32_t request, uint32_t id, lb_bytes re
   c->sent = 0;
   return !c->output.failed;
 }
-static bool parse_request_envelope(lb_bytes packet, lb_request *out) {
+static bool parse_request_envelope(lb_bytes packet, lb_bytes binding, lb_request *out) {
   lb_reader r = {packet, false};
   memset(out, 0, sizeof(*out));
   if (!lb_bytes_equal(lb_take(&r, sizeof(lb_envelope_magic)),
-                      lb_bytes_make(lb_envelope_magic, sizeof(lb_envelope_magic))))
+                      lb_bytes_make(binding.size ? lb_session_magic : lb_envelope_magic, sizeof(lb_envelope_magic))))
     return false;
   out->id = lb_read_u32(&r);
   out->channel = lb_read_u32(&r);
@@ -188,14 +190,8 @@ static bool parse_request_envelope(lb_bytes packet, lb_request *out) {
   out->epoch = lb_read_u64(&r);
   out->revision = lb_read_u64(&r);
   out->payload = lb_read_blob(&r);
-  if (lb_operation_signed(out->op)) {
-    out->challenge = lb_take(&r, LB_CHALLENGE_BYTES);
-    out->sequence = lb_read_u64(&r);
-    out->signature = lb_take(&r, LB_SIGNATURE_BYTES);
-    if (packet.size < LB_SIGNATURE_BYTES)
-      return false;
-    out->signed_bytes = lb_bytes_make(packet.data, packet.size - LB_SIGNATURE_BYTES);
-  }
+  if (lb_operation_signed(out->op))
+    return lb_read_owner_proof(&r, packet, binding, out);
   if (!lb_reader_end(&r))
     return false;
   if (lb_operation_empty_payload(out->op) && out->payload.size)
@@ -215,7 +211,8 @@ static void dispatch(loop *s, client *c, lb_directory *namespaces, uint64_t epoc
     c->request_id = lb_read_u32(&reader);
     c->channel_id = lb_read_u32(&reader);
   }
-  if (!parse_request_envelope(lb_buffer_bytes(&c->input), &request))
+  lb_bytes binding = lb_bytes_make(c->binding, c->tls_bound ? LB_BINDING_BYTES : 0);
+  if (!parse_request_envelope(lb_buffer_bytes(&c->input), binding, &request))
     goto reject;
   if (!lb_operation_connection_scope(request.op)) {
     uint8_t name[16];
@@ -376,8 +373,19 @@ static void advance(loop *s, client *c, lb_directory *namespaces, uint64_t epoch
     close_client(s, c, namespaces, active_writers);
     return;
   }
-  if (!c->sending && !client_output_size(c) && !c->task_active && c->body && c->received == c->input.size)
-    dispatch(s, c, namespaces, epoch);
+  if (!c->sending && !client_output_size(c) && !c->task_active && c->body && c->received == c->input.size) {
+    /* One framed TLS exporter from the same-uid proxy before any LBS7 data.
+     * Raw TCP and WebSocket clients never enter this branch. */
+    if (c->awaiting_binding) {
+      if (c->input.size != LB_BINDING_BYTES) { close_client(s, c, namespaces, active_writers); return; }
+      memcpy(c->binding, c->input.data, LB_BINDING_BYTES);
+      c->awaiting_binding = false;
+      c->tls_bound = true;
+      buffer_return(s->connections.buffers, &c->input);
+      c->received = 0;
+      c->body = false;
+    } else dispatch(s, c, namespaces, epoch);
+  }
   if (c->closing) {
     close_client(s, c, namespaces, active_writers);
     return;
@@ -506,15 +514,29 @@ static void advance(loop *s, client *c, lb_directory *namespaces, uint64_t epoch
 }
 static void complete(loop *s, completion *tag, int result, lb_directory *namespaces, size_t *active_writers) {
   client *c;
-  if (tag->kind == op_accept) {
-    listener *l = tag == &s->listeners[1].accept ? &s->listeners[1] : &s->listeners[0];
+  if (tag->kind == op_accept || tag->kind == op_cancel_accept) {
+    listener *l = NULL;
+    for (size_t i = 0; i < LISTENER_COUNT; ++i) {
+      if (tag == &s->listeners[i].accept || tag == &s->listeners[i].cancel_accept)
+        l = &s->listeners[i];
+    }
+    if (!l) abort();
+    if (tag->kind == op_cancel_accept) {
+      l->cancelling_accept = false;
+      return;
+    }
     int no_delay = 1;
     l->accepting = false;
     if (result < 0) {
       if (!stopping) l->accept_retry = now_ms() + 100;
       return;
     }
-    if (stopping || setsockopt(result, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay))) {
+    bool local = l == &s->listeners[TLS_LISTENER];
+    struct ucred cred;
+    socklen_t len = sizeof(cred);
+    if (stopping || (local ? (getsockopt(result, SOL_SOCKET, SO_PEERCRED, &cred, &len) ||
+                               len != sizeof(cred) || cred.uid != geteuid()) :
+                             setsockopt(result, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay)))) {
       close(result);
       return;
     }
@@ -525,7 +547,8 @@ static void complete(loop *s, completion *tag, int result, lb_directory *namespa
       return;
     }
     c->fd = result;
-    if (l == &s->listeners[1]) {
+    c->awaiting_binding = local;
+    if (l == &s->listeners[WS_LISTENER]) {
       c->websocket = calloc(1, sizeof(*c->websocket));
       c->websocket_bytes = sizeof(*c->websocket);
       if (!c->websocket) { reset(s, c, namespaces, active_writers); return; }
@@ -538,11 +561,6 @@ static void complete(loop *s, completion *tag, int result, lb_directory *namespa
     }
     timer_touch(&s->connections, c, now_ms() + 30000);
     queue_push(&s->connections.ready, c);
-    return;
-  }
-  if (tag->kind == op_cancel_accept) {
-    listener *l = tag == &s->listeners[1].cancel_accept ? &s->listeners[1] : &s->listeners[0];
-    l->cancelling_accept = false;
     return;
   }
   c = tag->owner;
@@ -625,7 +643,7 @@ static void run(loop *s, lb_directory *namespaces, uint64_t epoch, lb_store *rec
       c->closing = true;
       queue_push(&cs->ready, c);
     }
-    for (size_t i = 0; i < 2; ++i) {
+    for (size_t i = 0; i < LISTENER_COUNT; ++i) {
       listener *l = &s->listeners[i];
       if (stopping && l->accepting && !l->accept_cancel_requested) {
         struct io_uring_sqe *sqe = io_uring_get_sqe(&s->ring);
@@ -649,8 +667,12 @@ static void run(loop *s, lb_directory *namespaces, uint64_t epoch, lb_store *rec
         }
       }
     }
-    if (stopping && !cs->count && !s->listeners[0].accepting && !s->listeners[0].cancelling_accept &&
-        !s->listeners[1].accepting && !s->listeners[1].cancelling_accept) return;
+    if (stopping && !cs->count) {
+      bool pending = false;
+      for (size_t i = 0; i < LISTENER_COUNT; ++i)
+        pending |= s->listeners[i].accepting || s->listeners[i].cancelling_accept;
+      if (!pending) return;
+    }
     submitted = io_uring_submit(&s->ring);
     if (submitted < 0 && submitted != -EINTR) {
       fprintf(stderr, "io_uring submission failed: %d\n", submitted);
@@ -672,7 +694,7 @@ static void run(loop *s, lb_directory *namespaces, uint64_t epoch, lb_store *rec
       if (due <= now) delay = 0;
       else if (due - now < delay) delay = due - now;
     }
-    for (size_t i = 0; i < 2; ++i) {
+    for (size_t i = 0; i < LISTENER_COUNT; ++i) {
       listener *l = &s->listeners[i];
       if (l->fd >= 0 && !l->accepting && !stopping) {
         uint64_t retry = l->accept_retry > now ? l->accept_retry - now : 0;
@@ -690,7 +712,8 @@ static void run(loop *s, lb_directory *namespaces, uint64_t epoch, lb_store *rec
 }
 static bool parse_options(int argc, char **argv, options *out) {
   int i;
-  out->values = NULL;
+  bool explicit_port = false;
+  out->values = out->tls_socket = NULL;
   out->bind = "127.0.0.1";
   out->port = 7778;
   out->websocket_port = -1;
@@ -700,6 +723,10 @@ static bool parse_options(int argc, char **argv, options *out) {
       return false;
     if (!strcmp(argv[i], "--values"))
       out->values = argv[i + 1];
+    else if (!strcmp(argv[i], "--tls-socket")) {
+      if (argv[i + 1][0] != '/') return false;
+      out->tls_socket = argv[i + 1];
+    }
     else if (!strcmp(argv[i], "--bind"))
       out->bind = argv[i + 1];
     else if (!strcmp(argv[i], "--port") || !strcmp(argv[i], "--ws-port")) {
@@ -710,7 +737,7 @@ static bool parse_options(int argc, char **argv, options *out) {
       if (errno || *end || end == argv[i + 1] || port < 0 || port > 65535)
         return false;
       if (!strcmp(argv[i], "--ws-port")) out->websocket_port = (int)port;
-      else out->port = (int)port;
+      else { out->port = (int)port; explicit_port = true; }
     } else if (!strcmp(argv[i], "--memory-budget")) {
       char *end = NULL;
       unsigned long long bytes;
@@ -722,6 +749,7 @@ static bool parse_options(int argc, char **argv, options *out) {
     } else
       return false;
   }
+  if (out->tls_socket && !explicit_port) out->port = -1;
   return out->values != NULL;
 }
 static bool boot_nonce(uint64_t *nonce) {
@@ -751,13 +779,13 @@ int main(int argc, char **argv) {
   uint64_t nonce;
   int reuse = 1, result = 1;
   bool ring_open = false, records_open = false;
-  for (size_t i = 0; i < 2; ++i) {
+  for (size_t i = 0; i < LISTENER_COUNT; ++i) {
     s.listeners[i].fd = -1;
     s.listeners[i].accept.kind = op_accept;
     s.listeners[i].cancel_accept.kind = op_cancel_accept;
   }
   if (!parse_options(argc, argv, &args)) {
-    fprintf(stderr, "expected --values path [--bind address] [--port number] [--ws-port number] [--memory-budget bytes]\n");
+    fprintf(stderr, "expected --values path [--bind address] [--port number] [--tls-socket path] [--ws-port number] [--memory-budget bytes]\n");
     return 1;
   }
   s.connections.memory_budget = args.memory_budget;
@@ -783,9 +811,24 @@ int main(int argc, char **argv) {
     goto done;
   }
   ring_open = true;
-  for (size_t i = 0; i < 2; ++i) {
+  for (size_t i = 0; i < LISTENER_COUNT; ++i) {
     listener *l = &s.listeners[i];
-    int port = i ? args.websocket_port : args.port;
+    if (i == TLS_LISTENER) {
+      if (!args.tls_socket) continue;
+      struct sockaddr_un path = CT_ZERO;
+      if (strlen(args.tls_socket) >= sizeof(path.sun_path)) goto done;
+      path.sun_family = AF_UNIX;
+      strcpy(path.sun_path, args.tls_socket);
+      l->fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+      if (l->fd < 0 || bind(l->fd, (struct sockaddr *)&path, sizeof(path))) {
+        perror("TLS proxy socket"); goto done;
+      }
+      s.tls_proxy = true;
+      if (listen(l->fd, SOMAXCONN)) { perror("listen"); goto done; }
+      printf("Littlebear TLS proxy listening %s\n", args.tls_socket);
+      continue;
+    }
+    int port = i == WS_LISTENER ? args.websocket_port : args.port;
     if (port < 0) continue;
     l->fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (l->fd < 0) { perror("socket"); goto done; }
@@ -806,8 +849,9 @@ int main(int argc, char **argv) {
   run(&s, namespaces, nonce, &records, &active_writers);
   result = 0;
 done:
-  for (size_t i = 0; i < 2; ++i)
+  for (size_t i = 0; i < LISTENER_COUNT; ++i)
     if (s.listeners[i].fd >= 0) close(s.listeners[i].fd);
+  if (s.tls_proxy) unlink(args.tls_socket);
   if (ring_open)
     io_uring_queue_exit(&s.ring);
   assert(!active_writers);

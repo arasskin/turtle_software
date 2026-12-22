@@ -333,7 +333,60 @@ static void capacity_resume(void) {
   lb_buffer_free(&reply); lb_buffer_free(&ids); lb_buffer_free(&payload);
   lb_test_cache_destroy(&service);
 }
+static bool check_trailer(lb_auth *auth, lb_bytes key, lb_bytes binding, lb_bytes packet) {
+  lb_request request = CT_ZERO;
+  request.op = lb_op_stream_record_changes;
+  request.public_key = key;
+  lb_reader reader = {packet, false};
+  return lb_read_owner_proof(&reader, packet, binding, &request) && lb_auth_verify(auth, &request);
+}
+static void owner_sessions(void) {
+  uint8_t pk[crypto_sign_PUBLICKEYBYTES], sk[crypto_sign_SECRETKEYBYTES], sig[crypto_sign_BYTES];
+  uint8_t exporter[LB_BINDING_BYTES], other[LB_BINDING_BYTES];
+  assert(lb_auth_initialize() && !crypto_sign_keypair(pk, sk));
+  randombytes_buf(exporter, sizeof exporter);
+  randombytes_buf(other, sizeof other);
+  lb_bytes key = lb_bytes_make(pk, sizeof pk), binding = lb_bytes_make(exporter, sizeof exporter);
+  lb_bytes plain = CT_ZERO;
+  lb_auth owner = CT_ZERO, sibling = CT_ZERO;
+  lb_auth_challenge(&owner);
+  lb_auth_challenge(&sibling);
+  lb_buffer start = CT_ZERO, next = CT_ZERO;
+  lb_u64(&next, 1);
+  lb_u64(&start, 0);
+  lb_append(&start, exporter, sizeof exporter);
+  lb_append(&start, owner.challenge, sizeof owner.challenge);
+  assert(!crypto_sign_detached(sig, NULL, start.data, start.size, sk));
+  sodium_memzero(sk, sizeof sk);
+  lb_append(&start, sig, sizeof sig);
+  lb_bytes proof = lb_buffer_bytes(&start);
+  assert(!check_trailer(&owner, key, binding, lb_buffer_bytes(&next)));
+  assert(!check_trailer(&owner, key, lb_bytes_make(other, sizeof other), proof));
+  assert(!check_trailer(&owner, key, plain, proof));
+  assert(!check_trailer(&sibling, key, binding, proof));
+  start.data[start.size - 1] ^= 1;
+  assert(!check_trailer(&owner, key, binding, proof));
+  start.data[start.size - 1] ^= 1;
+  assert(check_trailer(&owner, key, binding, proof));
+  assert(!check_trailer(&owner, key, binding, proof));
+  assert(!check_trailer(&sibling, key, binding, lb_buffer_bytes(&next)));
+  assert(!check_trailer(&owner, key, plain, lb_buffer_bytes(&next)));
+  next.data[7] = 2;
+  assert(!check_trailer(&owner, key, binding, lb_buffer_bytes(&next)));
+  next.data[7] = 1;
+  lb_u8(&next, 0);
+  assert(!check_trailer(&owner, key, binding, lb_buffer_bytes(&next)));
+  --next.size;
+  assert(check_trailer(&owner, key, binding, lb_buffer_bytes(&next)));
+  assert(!check_trailer(&owner, key, binding, lb_buffer_bytes(&next)));
+  lb_auth_challenge(&owner);
+  assert(!check_trailer(&owner, key, binding, proof));
+  assert(!check_trailer(&owner, key, binding, lb_buffer_bytes(&next)));
+  lb_buffer_free(&next);
+  lb_buffer_free(&start);
+}
 int main(void) {
+  owner_sessions();
   pool_and_timers();
   buffers_and_budget();
   subscriptions();

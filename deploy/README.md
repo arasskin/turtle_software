@@ -48,6 +48,7 @@ make -C littlebear server test -j 1
 python3 scripts/test_littlebear_tcp.py littlebear/build/server
 python3 scripts/test_littlebear_delivery.py littlebear/build/server
 python3 scripts/test_littlebear_websocket.py littlebear/build/server
+python3 scripts/test_littlebear_tls.py littlebear/build/server
 ```
 
 The transport checks start their own temporary test servers and do not use the
@@ -84,6 +85,93 @@ python3 deploy/healthcheck.py --host 147.182.181.182 --port 7777
 The health check is a read-only LBS6 heartbeat. The canvas integration test proves
 signed writes, subscription imports, native persistence, and reconnect through
 the externally reachable endpoint. These checks serve different purposes.
+
+## Deployment on 2026-12-21
+
+Release `606497132a606b2e7457eaf055b025007c2ec787-1797889622-1` runs
+on 147.182.181.182. The previous release
+`223367511d834fb2f2518ac669fb196d25c03014-1797387437-1` remains available
+for rollback to TCP only. The source build lives at
+`/opt/littlebear/incoming/source-606497132a606b2e7457eaf055b025007c2ec787-1797889622-1/`.
+Its SOURCE_MANIFEST.json covers 70 files including working-tree changes.
+The final rollout.tar.gz SHA-256 is
+`989b4234ae077fe44c244f2e9809db5d7bbe9b444677b9410a3c586d7b393f28`.
+The Linux server SHA-256 is
+`aa2beef49585f18f110a143f99ca4a0685372cee66dc09aee218dc377a5b40f7`.
+
+This host uses the **existing core launcher**. With
+`/opt/littlebear/tls/tls-name` present and no separate systemd TLS drop-in,
+deploy.sh generates a launcher that runs both the server and the Node
+bridge as littlebear. The bridge uses /usr/local/bin/node. The launcher
+uses a private temporary directory for the Unix socket and exits on either
+child's failure so systemd restarts them together. Keep deploying this version
+of the launcher or a successor. A deployment from older sources will turn
+off 7778. The separate systemd instructions below are for other installations.
+
+The tls-name file contains 147.182.181.182. The deploy account owns the
+tls directory and its server.pem and server.key. The service user has
+traverse permission on the directory and read access to those two files
+via ACLs. Keep the key on the server and outside release archives. The
+public leaf certificate is trusted only at this endpoint in Studio.
+SHA-256 fingerprint
+`8A:EB:A1:02:15:A7:D1:87:7E:8E:48:24:BC:BA:BC:CC:8E:7E:34:D0:11:A0:B3:AA:81:A3:FE:B1:9F:94:8E:B9`.
+Before **December 20, 2028**, provision a new IP SAN certificate and
+key with the same permissions. Distribute both public certificates
+together in Studio's sync/littlebear.pem first. After clients update,
+switch the files on the server, restart littlebear.service, check both
+ports and remove the old leaf from future builds.
+
+Linux component, TCP, TLS, WebSocket and delivery tests passed. Public
+probes passed on both ports. A signed creation on 7777 was visible through
+7778. Two Studio test processes used the live TLS service for late join,
+live edits, undo and recovery of 120 offline inputs in each direction.
+Check again from a Studio checkout using Python with TLS 1.3 support.
+
+```sh
+python3 ../turtle_software/deploy/healthcheck.py --host 147.182.181.182 --port 7777
+python3 ../turtle_software/deploy/healthcheck.py --host 147.182.181.182 --port 7778 --tls-name 147.182.181.182 --ca studio/sync/littlebear.pem
+```
+
+## Serving Studio on 7778 alongside TCP on 7777
+
+Run one cache. [tls.conf](tls.conf) keeps the public signed TCP listener
+on 7777 and adds a private Unix listener for [the bridge](tls.cjs). The
+bridge accepts TLS 1.3 with ALPN `lbs/7` on 7778. Both services run as
+`littlebear`. Keep the socket under the service's mode 0700 runtime directory.
+The bridge opens a separate upstream per client and supplies its TLS channel
+binding. Do not point a generic TCP proxy at the private socket. The cache
+still provides public reads on both ports.
+
+Before enabling TLS, run the TCP, TLS and WebSocket tests with a supported
+Node.js release and OpenSSL installed. Deploy the dual-capable build using the
+existing 7777 service and check it first. The following one-time host setup
+requires an administrator, systemd with LoadCredential and %d support, and
+Node.js at /usr/bin/node. Provision /etc/littlebear/fullchain.pem and
+/etc/littlebear/privkey.pem (root only for the private key). Store the
+certificate DNS name or IP SAN in /etc/littlebear/tls-name as one line
+readable by the deploy account. The Studio launcher defaults to the IP
+147.182.181.182, so a DNS certificate requires the matching launcher override.
+Allow inbound TCP 7778 in the host and provider firewalls. Keep 7777 open.
+
+From the tested source directory, as the administrator:
+
+```sh
+install -m 0644 deploy/littlebear-tls.service /etc/systemd/system/littlebear-tls.service
+install -D -m 0644 deploy/tls.conf /etc/systemd/system/littlebear.service.d/tls.conf
+systemctl daemon-reload
+systemctl restart littlebear.service
+python3 deploy/healthcheck.py --port 7777
+python3 deploy/healthcheck.py --port 7778 --tls-name "$(cat /etc/littlebear/tls-name)"
+```
+
+Repeat both probes with `--host 147.182.181.182` from outside the host.
+Also run Studio's `./run-canvas-peer --remote-test` with the matching
+`GENESIS_LITTLEBEAR_TLS_NAME` to exercise real publishing. Restart only
+`littlebear-tls.service` after certificate renewal. Later deploys check
+both endpoints when the drop-in is present. To undo first-time enablement,
+move the tls.conf drop-in out of the unit directory, reload systemd, stop
+littlebear-tls.service and restart littlebear.service. Do that before
+reverting to a binary without --tls-socket support.
 
 ## Enabling WebSockets
 

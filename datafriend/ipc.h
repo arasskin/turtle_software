@@ -29,6 +29,26 @@ DF_API df_store *df_store_sibling(df_store *, const char *name, df_buffer *error
 /* Packed NUL-terminated names, including unopened namespaces. Free
  * names->data with df_free. Works on hosted and connected stores. */
 DF_API df_status df_store_namespaces(df_store *, df_buffer *names);
+/* Run one query independently in each readable namespace. The anchor must
+ * stay readable. Options may be zero. include is a pure name filter. changed
+ * runs once initially, then once per poll with changes (including removals).
+ * Don't pump or remove this group from a callback during its poll. */
+typedef struct df_namespace_watch df_namespace_watch;
+typedef struct df_namespace_options {
+  bool (*include)(void *context, const char *name);
+  void (*changed)(void *context, df_namespace_watch *watch);
+  void *context;
+} df_namespace_options;
+DF_API df_namespace_watch *df_watch_namespaces(df_store *anchor, df_query_spec query,
+                                                df_namespace_options options);
+/* Reconcile names and permissions, polling connected stores. On error the
+ * group exposes no results until a successful poll. No cross-store snapshot. */
+DF_API df_status df_namespaces_poll(df_namespace_watch *watch);
+/* Start cursor at zero. Returns nonempty live views in namespace name order.
+ * Use df_view_namespace for origin. Borrowed until next poll or removal. */
+DF_API df_view *df_namespaces_next(df_namespace_watch *watch, size_t *cursor);
+/* Remove before closing participating stores or their database. */
+DF_API void df_namespaces_remove(df_namespace_watch **watch);
 /* Blocking round trip. Apply pending host changes and run callbacks. An
  * edit also does this before returning. Reads of existing views are local. */
 DF_API df_status df_store_poll(df_store *);

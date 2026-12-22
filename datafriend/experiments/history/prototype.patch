@@ -1,0 +1,272 @@
+--- datafriend/ipc.c
++++ datafriend/ipc.c
+@@ -3,6 +3,7 @@
+ #include "store.h"
+ #ifdef DATAFRIEND_IPC
+ #include "ipc.h"
++#include "history.h"
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <sys/mman.h>
+@@ -19,11 +20,13 @@
+   df_query *query;
+   uint64_t id;
+   ct_map dirty;
++  uint64_t trigger;
+   bool reset, membership;
+ } subscription;
+ typedef struct peer {
+   struct peer *next;
+   int fd;
++  uint32_t author;
+   df_store *writable;
+   df_authorize_fn authorize;
+   void *context;
+@@ -252,6 +255,8 @@
+       close(fd);
+     return DF_ERROR;
+   }
++  static uint32_t serial;
++  p->author = ++serial;
+   p->fd = fd;
+   p->writable = writable;
+   p->authorize = authorize;
+@@ -289,9 +294,11 @@
+     sub->membership = true;
+ }
+ void df_host_changed(df_query *q, uint64_t key) {
+-  for (subscription *sub = q->subscribers; sub; sub = sub->next)
++  for (subscription *sub = q->subscribers; sub; sub = sub->next) {
++    sub->trigger = hist_merge(sub->trigger, hist_seq + 1);
+     if (!sub->reset && !ct_map_put(&sub->dirty, key, 0))
+       sub->reset = true;
++  }
+ }
+ static void remove_sub(subscription *sub) {
+   df_query *q = sub->query;
+@@ -363,18 +370,24 @@
+     if (!lend(p, df_view_box(v, key)))
+       return false;
+   }
++  sub->trigger = 0;
+   ct_map_clear(&sub->dirty);
+   sub->reset = sub->membership = false;
+   return !p->out.failed;
+ }
+ static bool pending(peer *p, df_store *s) {
++  uint64_t trigger = 0;
+   for (size_t i = 0; i < p->subscriptions.size; ++i) {
+     ct_pair pair = p->subscriptions.items[i];
+     subscription *sub = (subscription *)pair.value;
+-    if (sub->query->store == s && (sub->reset || sub->dirty.size) && !publish(p, pair.key, sub))
+-      return false;
++    if (sub->query->store == s && (sub->reset || sub->dirty.size)) {
++      trigger = hist_merge(trigger, sub->trigger);
++      if (!publish(p, pair.key, sub))
++        return false;
++    }
+   }
+   df_u64(&p->out, 0);
++  df_u64(&p->out, trigger);
+   return !p->out.failed;
+ }
+ static bool reject(peer *p, const char *reason) {
+@@ -570,7 +583,11 @@
+     ok = df_end(&r) && pending(p, s);
+     break;
+   case EDIT:
++    hist_actor = p->author;
++    hist_parent = df_read64(&r);
+     ok = edit_request(p, s, &r);
++    hist_actor = 0;
++    hist_parent = 0;
+     break;
+   case WATCH:
+     ok = subscribe(p, s, &r);
+@@ -984,6 +1001,7 @@
+     }
+     reset |= q->result->reset;
+   }
++  uint64_t trigger = df_read64(&r);
+   if (!df_end(&r) || ids.failed) {
+     broken(s);
+     goto done;
+@@ -1000,10 +1018,13 @@
+   df_store32(ids.data, (uint32_t)kept);
+   if (kept > 1)
+     qsort(ids.data + 4, kept, 8, by_id);
++  uint64_t saved = hist_parent;
++  hist_parent = trigger;
+   if (reset)
+     df_notify_reset(s);
+   else
+     df_notify(s, df_span(ids.data, 4 + 8 * kept));
++  hist_parent = saved;
+   status = DF_OK;
+ done:
+   df_writer_free(&ids);
+@@ -1023,6 +1044,7 @@
+     df_edit_clear(e);
+     return DF_ERROR;
+   }
++  df_u64(&w, hist_parent);
+   df_u64(&w, e->first_entity);
+   df_u64(&w, e->next_entity);
+   df_u32(&w, (uint32_t)e->count);
+--- datafriend/engine.c
++++ datafriend/engine.c
+@@ -1,6 +1,7 @@
+ #define _DARWIN_C_SOURCE
+ #define _POSIX_C_SOURCE 200809L
+ #include "store.h"
++#include "history.h"
+ #include "core.h"
+ #include <sys/stat.h>
+ #include <sys/file.h>
+@@ -771,6 +772,8 @@
+     ok = true;
+     goto done;
+   }
++  if (hist_on)
++    hist_begin(s, changes, counter);
+   df_routes_reset(s);
+   if (!df_route_changes(s, changes, false))
+     goto done;
+@@ -878,6 +881,8 @@
+   }
+   ok = true;
+ done:
++  if (hist_on)
++    hist_finish(ok);
+   if (tx && ok && defer)
+     s->local_tx = tx;
+   else if (tx)
+@@ -1357,9 +1362,12 @@
+   df_boxes_free(&changes);
+   df_edit_clear(e);
+   const char *failure = s->error;
+-  if (ok)
++  if (ok) {
++    uint64_t saved = hist_parent;
++    hist_parent = hist_seq;
+     df_notify(s, df_written(&out));
+-  else
++    hist_parent = saved;
++  } else
+     df_notify_reset(s);
+   if (!ok)
+     s->error = failure;
+--- studio/studio.m
++++ studio/studio.m
+@@ -1,3 +1,4 @@
++#include "datafriend/history.h"
+ #import <AppKit/AppKit.h>
+ #import <Metal/Metal.h>
+ #import "sessions.h"
+@@ -900,6 +901,7 @@
+     exit(1);
+   }
+   NSString *directory = @(path);
++  hist_start();
+   app = [[Studio alloc] initWithPath:directory];
+   if (!app || !loadWorkspace()) {
+     NSString *reason = problem ?: @"Could not open Studio data. Check that another copy isn’t running.";
+@@ -1032,6 +1034,7 @@
+   static ui_point start;
+   enum { steps = 180 };
+   if (++ticks == 4) {
++    hist_phase(1);
+     ui_rect bar = surface(TITLE_BAR);
+     NSLog(@"Window %.0fx%.0f, canvas %.0fx%.0f, title %.0f", NSWidth(window.contentView.bounds),
+           NSHeight(window.contentView.bounds), state.w, state.h, bar.h);
+@@ -1052,7 +1055,23 @@
+       exit(16);
+     }
+     if (ticks == 4 + steps) {
+-      dispatchInput(UI_POINTER_UP, start, 0, 0, 0);
++      // Leave the sidebar at its new width so undo must actually move it.
++      dispatchInput(UI_POINTER_UP, next, 0, 0, 0);
++      if (surface(SIDE_PANEL).w != next.x || next.x == start.x)
++        exit(93);
++      hist_phase(2);
++      if (hist_on && getenv("DF_HISTORY_LIVE")) {
++        for (int redo = 0; redo < 2; ++redo) {
++          hist_width(app.space, SIDEBAR_WIDTH, redo);
++          ui_text_begin();
++          if (!renderWorkspace())
++            exit(94);
++          presentTrial();
++          if (surface(SIDE_PANEL).w != (redo ? next.x : start.x))
++            exit(95);
++          hist_geometry(app.space, UI_X, UI_HEIGHT, redo);
++        }
++      }
+       NSLog(@"All %zu labels survived %d resize steps.", expected, steps);
+     }
+     return;
+@@ -1082,7 +1101,9 @@
+   if (ticks == steps + 7) {
+     int saved = ticks;
+     ticks = -1;
++    hist_phase(3);
+     smokeInspection();
++    hist_phase(4);
+     ticks = saved;
+   }
+   if (ticks == steps + 8) {
+@@ -1106,6 +1127,7 @@
+       [captureCanvas() writeToFile:@(getenv("STUDIO_TEST_TRANSCRIPT")) atomically:YES];
+     if (prompt().length || !composer.active)
+       exit(4);
++    hist_phase(5);
+     editSource();
+     if (fileMenu.numberOfItems != (NSInteger)bundled().files.count || removeFile.enabled)
+       exit(11);
+@@ -1129,6 +1151,7 @@
+     if (getenv("STUDIO_TEST_RENDER_BENCH"))
+       measureScene("workspace");
+ #ifdef STUDIO_WORKER_GPU
++    hist_phase(6);
+     testWorkspaceSurfaces();
+ #endif
+     if (getenv("STUDIO_TEST_RENDER_BENCH"))
+@@ -1252,6 +1275,7 @@
+ #ifdef STUDIO_WORKER_GPU
+   discard_spare();
+ #endif
++  hist_stop(app.db);
+   [app close];
+   ui_free_scene(&commands);
+   ui_free_scene(&trial);
+@@ -1267,6 +1291,8 @@
+     exit(1);
+   }
+ #endif
++  if (argc != 3 || strcmp(argv[1], "--smoke"))
++    exit(92);
+   signal(SIGPIPE, SIG_IGN);
+   @autoreleasepool {
+     if (argc == 2 && !strcmp(argv[1], "--volume-test"))
+--- studio/volume.m
++++ studio/volume.m
+@@ -1,3 +1,4 @@
++#include "datafriend/history.h"
+ #import "volume.h"
+ #import "datafriend/volume/channel.h"
+ #include "api.h"
+@@ -584,6 +585,7 @@
+   BOOL ok = remove ? df_edit_unset(&e, entity, a) : df_edit_set(&e, entity, a, val);
+   if (ok && _prepareEdit)
+     ok = _prepareEdit(ns, s, entity, a, remove ? NULL : &val, &e);
++  hist_actor = 0x80000000u | _sid;
+   NSDictionary *failure = ok ? [_stages apply:&e
+                                         store:s
+                                     namespace:ns
+@@ -592,6 +594,7 @@
+                                      original:raw
+                                        exists:exists]
+                              : DFError(EIO);
++  hist_actor = 0;
+   df_edit_free(&e);
+   if (failure)
+     return failure;

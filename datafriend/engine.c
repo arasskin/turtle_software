@@ -499,7 +499,7 @@ static void destroy_store(df_store *s) {
 }
 void df_close(void *handle) {
   df_store *s = handle;
-  if (s && !s->notifying && !s->database)
+  if (s && !s->notifying && !s->database && !s->namespace_users)
     destroy_store(s);
 }
 static bool flush(df_store *s) {
@@ -514,8 +514,9 @@ int df_close_checked(void *handle, df_buffer *out) {
     df_error(out, "namespace belongs to its database");
     return 1;
   }
-  if (s && s->notifying) {
-    df_error(out, "cannot close store during notification");
+  if (s && (s->notifying || s->namespace_users)) {
+    df_error(out, s->namespace_users ? "remove namespace watches before close"
+                                     : "cannot close store during notification");
     return 1;
   }
   bool ok = !s || s->client || flush(s);
@@ -534,8 +535,8 @@ df_status df_database_close(df_database *db, df_buffer *out) {
   }
   for (size_t i = 0; i < db->stores.size; ++i) {
     df_store *s = (df_store *)db->stores.items[i].value;
-    if (s->notifying || s->network_owner) {
-      df_error(out, "detach stores and finish callbacks before closing database");
+    if (s->notifying || s->network_owner || s->namespace_users) {
+      df_error(out, "detach stores, remove namespace watches and finish callbacks before closing database");
       return DF_ERROR;
     }
   }
@@ -677,6 +678,53 @@ uint64_t df_test_flush_attempts(void *p) {
 /* Subscription IDs are encoded most significant byte first. */
 static int compare_subscription(const void *a, const void *b) { return memcmp(a, b, 8); }
 
+/* The normalized map has discarded idempotent writes. Resolve attribution
+ * against that map while the original values are still indexed. */
+static void trace_writes(df_store *s, const ct_map *changes) {
+  df_trace_context *t = s->trace;
+  df_edit_trace *out = t->out;
+  t->changes = changes;
+  out->unavailable = false;
+  out->truncated = changes->size > DF_TRACE_WRITES;
+  out->count = out->truncated ? DF_TRACE_WRITES : (unsigned)changes->size;
+  for (unsigned i = 0; i < out->count; ++i) {
+    ct_pair p = changes->items[i];
+    out->writes[i] = (df_trace_write){p.key, SIZE_MAX, !p.value};
+  }
+  const edit_item *items = t->edit.items;
+  for (size_t i = 0; i < t->edit.count; ++i) {
+    edit_item item = items[i];
+    if (item.op == EDIT_DELETE) {
+      for (unsigned j = 0; j < out->count; ++j)
+        if (out->writes[j].key >> 32 == item.entity)
+          out->writes[j].item = i;
+      continue;
+    }
+    uint64_t key = df_pair_key(item.entity, item.attribute);
+    const ct_pair *p = ct_map_get(changes, key);
+    if (!p || (size_t)(p - changes->items) >= out->count)
+      continue;
+    df_trace_write *w = &out->writes[p - changes->items];
+    if (item.op == EDIT_RETRACT) {
+      df_bytes prior;
+      if (w->item == SIZE_MAX) {
+        df_box *old = df_current(s, key);
+        if (!old)
+          continue;
+        prior = df_box_bytes(old);
+      } else {
+        edit_item prev = items[w->item];
+        if (prev.op != EDIT_SET)
+          continue;
+        prior = df_span(t->edit.data + prev.offset, prev.size);
+      }
+      if (!df_equal(prior, df_span(t->edit.data + item.offset, item.size)))
+        continue;
+    }
+    w->item = i;
+  }
+}
+
 /* Each edit updates indexes and views before publication. Local batches
  * keep the writer open between edits. On failure all local views are
  * reconstructed from the last successful storage commit. */
@@ -766,6 +814,8 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
       goto done;
     }
   }
+  if (s->trace)
+    trace_writes(s, changes);
   if (!changes->size && counter == s->next_entity) {
     df_u32(out, 0);
     ok = true;
@@ -1299,6 +1349,23 @@ void df_edit_free(df_edit *e) {
   free(e->data);
   memset(e, 0, sizeof(*e));
 }
+df_status df_edit_apply_traced(df_store *s, df_edit *e, df_edit_trace *out) {
+  if (!out)
+    return df_edit_apply(s, e);
+  out->count = 0;
+  out->unavailable = true;
+  out->truncated = false;
+  if (!s || out->view_count > DF_TRACE_VIEWS)
+    return df_edit_apply(s, e);
+  for (unsigned i = 0; i < out->view_count; ++i)
+    out->views[i] = (df_trace_view){.view = out->views[i].view};
+  df_trace_context context = {*e, out, NULL};
+  s->trace = &context;
+  df_status status = df_edit_apply(s, e);
+  s->trace = NULL;
+  return status;
+}
+
 df_status df_edit_apply(df_store *s, df_edit *e) {
   return df_edit_apply_except(s, e, NULL, 0);
 }
@@ -1354,6 +1421,7 @@ df_status df_edit_apply_except(df_store *s, df_edit *e, const uint64_t *handled,
   }
   ok = commit(s, &changes, NULL, &out, NULL, e->next_entity, handled, count);
 done:
+  s->trace = NULL; /* never attribute reentrant writes to the enclosing edit */
   df_boxes_free(&changes);
   df_edit_clear(e);
   const char *failure = s->error;

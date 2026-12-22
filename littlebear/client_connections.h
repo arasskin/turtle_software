@@ -23,7 +23,8 @@ struct client {
   int fd;
   bool closing, receiving, sending, cancelling_receive, cancelling_send,
       cancelled_receive, cancelled_send;
-  bool body, task_active;
+  bool body, task_active, tls_bound, awaiting_binding;
+  uint8_t binding[LB_BINDING_BYTES];
   uint8_t header[4];
   size_t received, sent;
   lb_buffer input, output;

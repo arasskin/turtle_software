@@ -176,6 +176,31 @@ static int compare_ids(const void *a, const void *b) {
   const sort_key *x = a, *y = b;
   return (x->id > y->id) - (x->id < y->id);
 }
+bool df_view_changes(const df_view *v, df_changes *out) {
+  if (!out)
+    return false;
+  *out = (df_changes){0};
+  if (!v || v->scope->poisoned)
+    return false;
+  out->view = v;
+  out->reset = v->reset;
+  out->membership = v->membership;
+  return true;
+}
+static bool next_change(const ct_map *map, size_t *index, uint32_t *id) {
+  if (!id || *index >= map->size)
+    return false;
+  *id = (uint32_t)map->items[(*index)++].key;
+  return true;
+}
+bool df_changes_next_entity(df_changes *it, uint32_t *entity) {
+  return it && it->view && !it->reset &&
+         next_change(&it->view->entities, &it->entity_index, entity);
+}
+bool df_changes_next_attribute(df_changes *it, uint32_t *attribute) {
+  return it && it->view && !it->reset &&
+         next_change(&it->view->attributes, &it->attribute_index, attribute);
+}
 bool df_view_single_change(df_view *v, uint32_t attribute, uint32_t *entity) {
   if (!v || !entity || v->scope->poisoned || v->reset || v->membership ||
       v->entities.size != 1 || v->attributes.size != 1 || v->attributes.items[0].key != attribute)

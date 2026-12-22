@@ -72,11 +72,14 @@ static inline df_match_term df_const(df_value v) {
   return t;
 }
 static inline df_match_term df_id(uint32_t n) { return df_const(df_entity(n)); }
+/* A pull projects a fact if present, without filtering matches. Its value
+ * must be a fresh variable, usable as the subject of further pulls only. */
+#define DF_PULL 2
 typedef struct df_match {
   df_match_term entity;
   uint32_t attribute; /* Application-owned nonzero ID; no enum registration required. */
   df_match_term value;
-  bool project;
+  uint8_t project; /* false: match, true: match and return, DF_PULL: return if present */
 } df_match;
 typedef struct df_query_spec {
   const df_match *clauses;
@@ -162,6 +165,34 @@ DF_API bool df_edit_retract(df_edit *edit, uint32_t entity, uint32_t attribute, 
 DF_API bool df_edit_delete(df_edit *edit, uint32_t entity);
 DF_API uint32_t df_edit_create(df_edit *edit, df_store *store);
 DF_API df_status df_edit_apply(df_store *store, df_edit *edit);
+
+/* Optional, bounded observation of ONE local commit. Supply the live views to
+ * observe before applying. Read output only on DF_OK. No values are retained.
+ * A routed key is a candidate, a projected key is a real result change.
+ * A key can disappear from a view without being deleted from the store. */
+#define DF_TRACE_WRITES 1024
+#define DF_TRACE_VIEWS 64
+#define DF_TRACE_RESULTS 64
+typedef struct df_trace_write {
+  uint64_t key;
+  size_t item; /* last applicable edit operation, zero-based */
+  bool removed;
+} df_trace_write;
+typedef struct df_trace_view {
+  df_view *view;
+  uint64_t routed[DF_TRACE_WRITES / 64];
+  uint64_t results[DF_TRACE_RESULTS];
+  unsigned count;
+  bool local, truncated;
+} df_trace_view;
+typedef struct df_edit_trace {
+  df_trace_view views[DF_TRACE_VIEWS];
+  unsigned view_count;
+  df_trace_write writes[DF_TRACE_WRITES];
+  unsigned count;
+  bool truncated, unavailable;
+} df_edit_trace;
+DF_API df_status df_edit_apply_traced(df_store *, df_edit *, df_edit_trace *);
 /* Refresh every result, but omit the specified watch IDs from this edit's
  * notification only. For small batches whose consumer already ran. */
 DF_API df_status df_edit_apply_except(df_store *store, df_edit *edit,
@@ -221,6 +252,22 @@ typedef struct df_entities {
   void *scratch;
   size_t scratch_capacity;
 } df_entities;
+/* Borrow the latest change summary inside a watch callback. Finish both
+ * independent cursors before editing the store or returning. IDs are unique
+ * within each set, unordered, and include removals. They are not pairs.
+ * Enumerate the whole view on registration and whenever reset is true.
+ * On reset, both cursors are empty. */
+typedef struct df_changes {
+  const df_view *view;
+  size_t entity_index, attribute_index;
+  bool reset, membership;
+} df_changes;
+DF_API bool df_view_changes(const df_view *view, df_changes *out);
+DF_API bool df_changes_next_entity(df_changes *changes, uint32_t *entity);
+DF_API bool df_changes_next_attribute(df_changes *changes, uint32_t *attribute);
+
+/* The native saved query API is available in datafriend/queries.h. */
+#define DF_SAVED_QUERIES 1
 /* True when the current notification is one replacement of this projected
  * attribute with unchanged result membership. Consume during the callback. */
 DF_API bool df_view_single_change(df_view *view, uint32_t attribute, uint32_t *entity);

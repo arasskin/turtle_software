@@ -38,6 +38,7 @@ jobs:
       - name: Check TCP transport and signed writes
         run: |
           timeout 60 python3 scripts/test_littlebear_tcp.py littlebear/build/server
+          timeout 60 python3 scripts/test_littlebear_tls.py littlebear/build/server
           timeout 60 python3 scripts/test_littlebear_websocket.py littlebear/build/server
       - name: Check connection growth and scheduling
         run: |

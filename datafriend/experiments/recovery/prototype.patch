@@ -1,0 +1,41 @@
+--- engine.c
++++ engine.c
+@@ -7,6 +7,7 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <errno.h>
++#include "versions.h"
+ static MDB_val val(df_bytes b) {
+   MDB_val v = {b.size, (void *)b.data};
+   return v;
+@@ -694,6 +695,10 @@
+     uint32_t storage = df_storage(s, key);
+     defer = storage == DF_TRANSIENT || (storage == DF_LOCAL && (key >> 32) < s->next_entity);
+   }
++  if (trial.active) {
++    assert(s == trial.store && !expected && !s->tracking && !s->batching_local);
++    defer = true;
++  }
+   if (!defer && !commit_pending(s))
+     return false;
+   s->recomputed = 0;
+@@ -724,6 +729,10 @@
+       continue;
+     }
+     ++i;
++    if (trial.active && !trial.restoring)
++      remember(p.key,old,next);
++    if (trial.restoring && storage != DF_TRANSIENT)
++      continue;
+     if (storage == DF_TRANSIENT) {
+       if (next && !old)
+         ++transient_adds;
+@@ -847,7 +856,7 @@
+       goto done;
+   }
+   /* Publication cannot fail. Capacity was reserved before touching the indexes. */
+-  if (s->scoped)
++  if (s->scoped && !(trial.active && trial.mode == REBUILD))
+     for (size_t i = 0; i < changes->size; i++) {
+       ct_pair p = changes->items[i];
+       if (df_storage(s, p.key) != DF_TRANSIENT)

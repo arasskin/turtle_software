@@ -13,7 +13,7 @@ IDs and fingerprints are separate 8-byte values. The target is one CPU, roughly
 ## Entry point and operations
 
 `server.c` is the entry point. It directly imports WebSocket framing and all eight
-operation files. It owns the two listeners, the transport gate, envelope/version
+operation files. It owns the listeners, the transport gate, envelope/version
 validation, channel binding, dispatch, and io_uring scheduling.
 Each operation owns its authorization, namespace policy, resumable work, and
 completion behavior. Server switches only route calls and supply their arguments.
@@ -184,7 +184,9 @@ indices. Entries also own revisions and writer state,
 replacing the separate C++ metadata maps. Insertions and removals can move entries;
 resumed requests always look them up again by namespace ID.
 
-The server validates the LBS6 envelope format, not an application schema. It has
+The server validates LBS6 envelopes by default. A separate [TLS-bound
+LBS7 mode](../docs/datafriend-network.md#tls-bound-owner-channels-lbs7)
+uses a private Unix socket and can share a cache with an explicit TCP listener. It has
 no dependency on Datafriend or application attribute enums. xxHash remains the
 hash dependency; licensing is recorded in
 [NOTICE.md](NOTICE.md). The LBS6/LBR3 formats, signed challenges, optimistic updates,

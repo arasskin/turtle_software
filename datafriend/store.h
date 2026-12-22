@@ -97,7 +97,8 @@ typedef struct df_term {
 typedef struct df_clause {
   df_term entity, value;
   uint32_t attribute;
-  bool bind_value, projected;
+  bool bind_value;
+  uint8_t projected;
 } df_clause;
 typedef struct df_entity_group {
   df_term entity;
@@ -121,6 +122,7 @@ typedef struct df_query {
   df_route *routes[32]; /* one slot per clause; aliases share the same route */
   uint64_t resolved;    /* entity variables reachable from constant subjects */
   uint8_t steps[32], step_count; /* reference clauses in dependency order */
+  uint8_t pulls[32], pull_count; /* optional projections, parent before child */
   ct_map affected;
   bool scheduled, updated;
 #ifdef DATAFRIEND_IPC
@@ -142,11 +144,19 @@ struct df_database {
   ct_map stores; /* Local namespace ID -> borrowed store. */
   struct df_host *host;
 };
+typedef struct df_trace_context {
+  df_edit edit; /* shallow snapshot, consumed before the caller reuses the edit */
+  df_edit_trace *out;
+  const ct_map *changes;
+} df_trace_context;
+
 struct df_store {
+  df_trace_context *trace;
   struct df_host *host;
   struct df_client *client;
+  unsigned namespace_users;
 #ifdef DATAFRIEND_IPC
-  bool remote_writable;
+  bool remote_writable, namespace_owned;
   char remote_error[128];
 #endif
   df_database *database; /* NULL for standalone stores. */
@@ -285,6 +295,7 @@ void df_view_release(df_view *);
 bool df_view_encode(df_store *, df_view *, df_writer *);
 bool df_subscribe(df_store *, df_bytes, uint64_t *);
 bool df_subscribe_direct(df_store *, df_query_spec, uint64_t *);
+bool df_query_template(df_store *, df_query_spec, df_writer *);
 bool df_encode_value(df_writer *, df_value);
 void df_notify(df_store *, df_bytes);
 df_watch *df_watch_register(df_store *, df_watch *, df_closure);

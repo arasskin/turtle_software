@@ -26,6 +26,117 @@ See the [C API guide](../docs/datafriend-c-api.md) for examples and ownership ru
 application's `datafriend_ui.c` now only adds profiling, error presentation and
 text-buffer conversion; it no longer encodes database requests or owns watches.
 
+## Watch changes
+
+Call `df_view_changes(view, &changes)` inside a native watch callback.
+This borrows the two sets of changed IDs directly from the result. Iteration
+does not allocate or encode a reply. Read the full view on first registration,
+including when sharing an existing view, and on reset.
+
+```c
+static void changed(void *context, df_view *view) {
+  model *m = context;
+  df_changes it;
+  if (!m->initialized || !df_view_changes(view, &it) || it.reset) {
+    rebuild(m, view);
+    return;
+  }
+  uint32_t id;
+  while (df_changes_next_entity(&it, &id))
+    refresh_or_remove(m, view, id);
+  if (it.membership)
+    invalidate_order(m);
+}
+```
+
+`df_changes_next_attribute` iterates changed attribute IDs independently.
+Each cursor yields unique IDs in unspecified order, including removals.
+The two sequences have no positional correspondence. Finish both before
+any nested edits or returning from the callback. The existing
+`df_result_changes` encoded interface remains available for bindings.
+
+## Saved queries
+
+Include [datafriend/queries.h](queries.h) and link `datafriend::datafriend`
+to interpret saved definitions with a catalog per store. The interpreter is
+opt-in. See [Saved queries](queries.md) for the fact vocabulary, subscription
+rules, result lifetimes and tests.
+
+## Optional projection
+
+Use `DF_PULL` in the projection slot of a native `df_match` to read an
+attribute when present. Required matches still determine membership.
+For example, this query returns every task's kind, along with any owner
+reference and the owner's name when available.
+
+```c
+df_match fields[] = {
+    {df_var(0), KIND, df_const(df_string_z("task")), true},
+    {df_var(0), OWNER, df_var(1), DF_PULL},
+    {df_var(1), NAME, df_var(2), DF_PULL}
+};
+df_query_spec tasks = {fields, 3, false};
+```
+
+Use the same spec with `df_query_once` or `df_watch_query`. The result
+contains ordinary facts at their original entity and attribute keys.
+A missing owner contributes no owner or name fact. A dangling reference
+still contributes the owner fact. Watches pick up fields as they appear
+and drop unreachable facts when references move.
+
+Include at least one required clause. Project a required fact with `true`
+to keep a visible record even when all optional fields are absent.
+Use `false` for a required filter without output. Each pull writes a
+fresh variable usable only as the subject of other pulls. Paths may be
+listed in any order and must start at a fixed entity or required binding.
+Pulls count toward the existing 32-clause limit. Both IPC peers must
+support pulls to send queries using them. Older queries keep their wire format.
+
+## Watching a query across namespaces
+
+On desktop, include `datafriend/ipc.h` and use a store from a database or
+IPC connection as the anchor. This example uses the `tasks` spec above.
+
+```c
+df_namespace_watch *work = df_watch_namespaces(anchor, tasks, (df_namespace_options){0});
+if (!work)
+    return false;
+
+// Creation delivers the initial results. Poll on subsequent updates.
+if (df_namespaces_poll(work) == DF_OK) {
+    size_t cursor = 0;
+    df_view *tasks_here;
+    while ((tasks_here = df_namespaces_next(work, &cursor))) {
+        const uint8_t *name;
+        size_t length;
+        df_view_namespace(tasks_here, &name, &length);
+        show_tasks(name, length, tasks_here);
+    }
+}
+
+// When the consumer goes away, before closing the stores.
+df_namespaces_remove(&work);
+```
+
+The group owns a copy of the query and runs it independently in each
+readable namespace, including the anchor. Joins stay within one namespace.
+Iteration skips empty views and preserves origin, so entity 2 in two stores
+can produce two results. Start a fresh cursor after a poll. Views are
+borrowed and can change on ordinary store edits or polls.
+
+Use `options.include(context, name)` to narrow the readable set before
+opening stores. Use `options.changed(context, work)` to process the initial
+results and subsequent changes once per poll. Membership changes also
+trigger this callback. Keep the context alive until removal.
+
+Polling enumerates the current readable names, installs and removes ordinary
+watches, then polls each included remote store. Existing store handles and
+identical queries are reused. The anchor must remain readable. A failed
+poll returns `DF_ERROR` and clears the group until the next successful poll.
+Each store has its own revision. A poll does not freeze a common revision
+across stores. Revocation removes a view from the group on the next poll
+and cannot recall previously delivered bytes.
+
 ## Source layout
 
 Implementation files, platform bridges, and headers live directly in this directory.
@@ -37,6 +148,7 @@ CMake keeps public includes spelled `datafriend/db.h` and `datafriend/network.h`
 | `c_api.h`, `core.h` | C store operations, retained results, borrowed reads and sync hooks |
 | `network.h`, `identity.h` | C network and secure owner identity APIs |
 | `engine.c` | Store lifetime, transactions, edit publication and C wire dispatch |
+| `queries.h`, `queries.c` | Saved definitions, shared result subscriptions and inspection |
 | `query.c` | AEV/AVE indexes, query compilation/evaluation and dependency routing |
 | `range.c` | Shared numeric indexes and absolute and relative range watches |
 | `result.c` | Retained result lifetime, direct reads and ordered enumeration |

@@ -385,17 +385,19 @@ static bool reject(peer *p, const char *reason) {
 }
 /* Decode the normalized native query key produced by df_subscribe_direct.
  * Pass it through the same validation and planning path as local queries. */
-static bool subscribe(peer *p, df_store *s, df_reader *r) {
-  if (df_read8(r) != 2)
+static bool read_spec(df_reader *r, df_match *m, df_query_spec *spec) {
+  unsigned version = df_read8(r);
+  if (version != 2 && version != 3)
     return false;
   bool all = df_read8(r) != 0;
   uint32_t n = df_count(r, 7);
   if (n > 32)
     return false;
-  df_match m[32];
   for (uint32_t i = 0; i < n; ++i) {
     m[i].attribute = df_read32(r);
-    m[i].project = df_read8(r) != 0;
+    m[i].project = df_read8(r);
+    if (m[i].project > (version == 2 ? 1 : DF_PULL))
+      return false;
     df_match_term *terms[] = {&m[i].entity, &m[i].value};
     for (int j = 0; j < 2; ++j) {
       unsigned var = df_read8(r);
@@ -407,10 +409,16 @@ static bool subscribe(peer *p, df_store *s, df_reader *r) {
       }
     }
   }
-  if (!df_end(r))
+  *spec = (df_query_spec){m, n, all};
+  return df_end(r);
+}
+static bool subscribe(peer *p, df_store *s, df_reader *r) {
+  df_match m[32];
+  df_query_spec spec;
+  if (!read_spec(r, m, &spec))
     return false;
   uint64_t id;
-  if (!df_subscribe_direct(s, (df_query_spec){m, n, all}, &id))
+  if (!df_subscribe_direct(s, spec, &id))
     return reject(p, df_store_error(s));
   subscription *sub = calloc(1, sizeof(*sub));
   if (!sub || !++p->serial || !ct_map_put(&p->subscriptions, p->serial, (uintptr_t)sub)) {
@@ -735,9 +743,18 @@ static df_store *open_client(client *c, const char *name, df_buffer *error) {
     s->remote_writable = df_read8(&r) != 0;
     if (!df_end(&r) || !id)
       ok = broken(s);
-    else if (ct_map_get(&c->stores, id))
+    else if (ct_map_get(&c->stores, id)) {
+      /* A namespace watch may have opened this handle before the caller.
+       * OPEN has already rechecked permission. Transfer close responsibility. */
+      df_store *existing = (df_store *)ct_map_get(&c->stores, id)->value;
+      if (existing->namespace_owned) {
+        existing->namespace_owned = false;
+        df_writer_free(&reply);
+        df_close(s);
+        return existing;
+      }
       ok = df_fail(s, "namespace already open on this connection");
-    else if (!df_memory(s, ct_map_put(&c->stores, id, (uintptr_t)s)))
+    } else if (!df_memory(s, ct_map_put(&c->stores, id, (uintptr_t)s)))
       ok = false;
     else
       s->namespace_id = id;
@@ -1036,5 +1053,172 @@ df_status df_client_edit(df_store *s, df_edit *e, const uint64_t *handled, size_
     status = update(s, EDIT, df_written(&w), handled, count);
   df_writer_free(&w);
   return status;
+}
+/* One ordinary watch per namespace. Reconcile in catalog order so an idle
+ * poll needs no new subscriptions. Keep the results separate: two namespaces
+ * can have exactly the same (entity, attribute) keys. */
+typedef struct {
+  df_store *store;
+  df_watch *watch;
+} namespace_entry;
+struct df_namespace_watch {
+  df_store *anchor;
+  df_query_spec query;
+  df_writer key;
+  df_namespace_options options;
+  namespace_entry *entries;
+  size_t count, capacity;
+  bool dirty, polling;
+  df_match clauses[];
+};
+
+static void namespace_changed(void *context, df_view *result) {
+  (void)result;
+  ((df_namespace_watch *)context)->dirty = true;
+}
+static df_store *namespace_store(df_store *anchor, const char *name) {
+  df_buffer error = {0};
+  df_store *s;
+  if (anchor->client) {
+    ct_map *stores = &anchor->client->stores;
+    for (size_t i = 0; i < stores->size; ++i) {
+      s = (df_store *)stores->items[i].value;
+      if (!strcmp(s->scope->name, name))
+        return s;
+    }
+    s = df_store_sibling(anchor, name, &error);
+    if (s)
+      s->namespace_owned = true;
+  } else
+    s = df_namespace_find(anchor->database, name, &error);
+  df_free(error.data);
+  return s;
+}
+static void release_entry(namespace_entry entry) {
+  df_store *s = entry.store;
+  df_watch_remove(s, &entry.watch);
+  if (!--s->namespace_users && s->namespace_owned)
+    df_close(s);
+}
+static void clear_entries(df_namespace_watch *w) {
+  while (w->count)
+    release_entry(w->entries[--w->count]);
+  w->dirty = true;
+}
+void df_namespaces_remove(df_namespace_watch **ptr) {
+  df_namespace_watch *w = ptr ? *ptr : NULL;
+  if (!w || w->polling)
+    return;
+  *ptr = NULL;
+  clear_entries(w);
+  --w->anchor->namespace_users;
+  df_writer_free(&w->key);
+  free(w->entries);
+  free(w);
+}
+df_view *df_namespaces_next(df_namespace_watch *w, size_t *cursor) {
+  while (w && cursor && *cursor < w->count) {
+    df_view *v = w->entries[(*cursor)++].watch->result;
+    if (df_view_size(v))
+      return v;
+  }
+  return NULL;
+}
+static bool insert_entry(df_namespace_watch *w, size_t i, const char *name) {
+  if (w->count == w->capacity) {
+    size_t capacity = w->capacity ? w->capacity * 2 : 8;
+    namespace_entry *entries = realloc(w->entries, capacity * sizeof(*entries));
+    if (!entries)
+      return false;
+    w->entries = entries;
+    w->capacity = capacity;
+  }
+  df_store *s = namespace_store(w->anchor, name);
+  if (!s)
+    return false;
+  ++s->namespace_users;
+  df_watch *watch = df_watch_query(s, w->query, (df_closure){namespace_changed, w});
+  if (!watch) {
+    release_entry((namespace_entry){s, NULL});
+    return false;
+  }
+  memmove(w->entries + i + 1, w->entries + i, (w->count - i) * sizeof(*w->entries));
+  w->entries[i] = (namespace_entry){s, watch};
+  ++w->count;
+  return true;
+}
+static void remove_entry(df_namespace_watch *w, size_t i) {
+  release_entry(w->entries[i]);
+  --w->count;
+  memmove(w->entries + i, w->entries + i + 1, (w->count - i) * sizeof(*w->entries));
+  w->dirty = true;
+}
+df_status df_namespaces_poll(df_namespace_watch *w) {
+  if (!w || w->polling)
+    return DF_ERROR;
+  w->polling = true;
+  df_buffer names = {0};
+  if (df_store_namespaces(w->anchor, &names) != DF_OK)
+    goto fail;
+  size_t i = 0;
+  for (size_t off = 0; off < names.size;) {
+    const char *name = (const char *)names.data + off;
+    off += strlen(name) + 1;
+    if (w->options.include && !w->options.include(w->options.context, name))
+      continue;
+    while (i < w->count && strcmp(w->entries[i].store->scope->name, name) < 0)
+      remove_entry(w, i);
+    if (i == w->count || strcmp(w->entries[i].store->scope->name, name)) {
+      if (!insert_entry(w, i, name))
+        goto fail;
+    }
+    ++i;
+  }
+  while (w->count > i)
+    remove_entry(w, w->count - 1);
+  /* A cached subscription may have changes pending even on the first poll.
+   * Check permissions again at delivery, including after a concurrent revoke. */
+  if (w->anchor->client)
+    for (i = 0; i < w->count; ++i)
+      if (df_store_poll(w->entries[i].store) != DF_OK)
+        goto fail;
+  df_free(names.data);
+  if (w->dirty) {
+    w->dirty = false;
+    if (w->options.changed)
+      w->options.changed(w->options.context, w);
+  }
+  w->polling = false;
+  return DF_OK;
+fail:
+  df_free(names.data);
+  clear_entries(w);
+  w->polling = false;
+  return DF_ERROR;
+}
+df_namespace_watch *df_watch_namespaces(df_store *anchor, df_query_spec spec,
+                                         df_namespace_options options) {
+  if (!anchor || (!anchor->database && !anchor->client))
+    return NULL;
+  /* Save the normalized query once. Constants for future subscriptions
+   * borrow bytes from this key, independent of the caller's buffers. */
+  df_writer key = {0};
+  if (!df_query_template(anchor, spec, &key))
+    return NULL;
+  df_namespace_watch *w = calloc(1, sizeof(*w) + spec.count * sizeof(df_match));
+  df_reader r = {df_written(&key), false};
+  if (!w || !read_spec(&r, w->clauses, &w->query)) {
+    df_writer_free(&key);
+    free(w);
+    return NULL;
+  }
+  ++anchor->namespace_users;
+  w->anchor = anchor;
+  w->key = key;
+  w->options = options;
+  w->dirty = true;
+  if (df_namespaces_poll(w) != DF_OK)
+    df_namespaces_remove(&w);
+  return w;
 }
 #endif /* DATAFRIEND_IPC */
