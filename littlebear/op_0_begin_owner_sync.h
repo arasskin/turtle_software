@@ -53,7 +53,9 @@ static inline bool lb_begin_owner_sync_finish(lb_task *t, channel *ch, lb_subscr
     ch->auth.pushing = true;
     bool needs_upload = status == lb_status_absent ||
         !lb_exchange_equal(lb_buffer_bytes(&t->payload), lb_bytes_make(t->reply.data + 17, t->reply.size - 17));
-    if (needs_upload) {
+    // Owner presence can change even when all durable records match.
+    bool wants_presence = !t->epoch && t->version == UINT64_MAX;
+    if (needs_upload || wants_presence) {
       if (!lb_buffer_reserve(&t->reply, t->reply.size + 32)) lb_begin_owner_sync_reject(t);
       else {
         lb_auth_challenge(&ch->auth);

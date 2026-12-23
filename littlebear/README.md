@@ -12,7 +12,7 @@ IDs and fingerprints are separate 8-byte values. The target is one CPU, roughly
 
 ## Entry point and operations
 
-`server.c` is the entry point. It directly imports WebSocket framing and all eight
+`server.c` is the entry point. It directly imports WebSocket framing and all nine
 operation files. It owns the listeners, the transport gate, envelope/version
 validation, channel binding, dispatch, and io_uring scheduling.
 Each operation owns its authorization, namespace policy, resumable work, and
@@ -28,6 +28,7 @@ completion behavior. Server switches only route calls and supply their arguments
 | 6 | `op_6_stream_record_changes.h` | Verify owner, allow older revision, check final fingerprint, silent success or reconciliation request |
 | 7 | `op_7_heartbeat.h` | Connection-scoped reply without namespace or owner checks |
 | 8 | `op_8_subscribe_to_records.h` | Subscription delivery mode and initial opening |
+| 9 | `op_9_presence.h` | Authenticated live images for mode 2 subscribers |
 
 Wire ID 4 is retired and rejected. Operation 8 takes one delivery-mode byte:
 `0` for reconciliation notifications, `1` for record batches with reconciliation

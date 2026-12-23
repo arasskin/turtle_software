@@ -50,7 +50,8 @@ typedef enum lb_operation_id {
   lb_op_stream_record_changes = 6,
   lb_op_heartbeat = 7,
   lb_op_subscribe_to_records = 8,
-  lb_operation_limit = 9
+  lb_op_presence = 9,
+  lb_operation_limit = 10
 } lb_operation_id;
 static inline bool lb_operation_supported(unsigned op) {
   switch (op) {
@@ -61,6 +62,7 @@ static inline bool lb_operation_supported(unsigned op) {
   case lb_op_close_channel:
   case lb_op_stream_record_changes:
   case lb_op_heartbeat:
+  case lb_op_presence:
   case lb_op_subscribe_to_records:
     return true;
   default:
@@ -70,7 +72,7 @@ static inline bool lb_operation_supported(unsigned op) {
 
 /* These are protocol rules; decoding the bytes is server's responsibility. */
 static inline bool lb_operation_signed(unsigned op) {
-  return op == lb_op_apply_records_at_revision || op == lb_op_stream_record_changes;
+  return op == lb_op_apply_records_at_revision || op == lb_op_stream_record_changes || op == lb_op_presence;
 }
 static inline bool lb_operation_connection_scope(unsigned op) {
   return op == lb_op_heartbeat;
@@ -95,7 +97,7 @@ typedef struct lb_request {
 typedef enum lb_reply_status {
   lb_status_ok = 0, lb_status_retry = 1, lb_status_rejected = 2,
   lb_status_absent = 3, lb_status_namespace_changed = 4,
-  lb_status_record_changes = 5, lb_status_reconcile_required = 6
+  lb_status_record_changes = 5, lb_status_reconcile_required = 6, lb_status_presence = 7
 } lb_reply_status;
 typedef enum lb_reply_kind { lb_reply_response, lb_reply_event, lb_reply_silent } lb_reply_kind;
 static inline bool lb_reply_valid(const lb_buffer *reply) {

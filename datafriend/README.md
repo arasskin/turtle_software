@@ -319,15 +319,25 @@ the same attribute convention. The server receives ordinary shared facts.
 | `DF_SHARED \| id` or plain 30-bit ID | Yes | Yes |
 | `DF_LOCAL \| id` | Yes | No |
 | `DF_TRANSIENT \| id` | No | No |
+| `DF_PRESENCE \| id` | No | Live only, by opt-in |
 
-The remaining scope (both bits set) is reserved. The full ID is the query
+Multi-namespace databases support all four combinations. Standalone scoped
+stores reserve both bits set. Include `spaces.h` to declare a `df_space`
+with lifetime and distribution and bind typed attributes to it. Each pair
+maps to a single scope within a store. The full ID is the query
 key. All classes can participate in a single watch and a single atomic edit.
 The local table shares a transaction with the shared facts, but has no role
 in reconciliation, fingerprints or the network journal. `df_revision` tracks
 shared commits in a scoped store. Use a watch for local changes. Transient
 writes on existing entities skip the write transaction. Reserving entity IDs
 still persists the counter. Entity deletion through the edit API clears all
-classes. Incoming sync and imports can only replace shared facts.
+classes. Durable sync and imports can only replace shared facts.
+
+Call `df_network_enable_presence` before attaching any channels on a compatible
+relay. Only a published store sends presence. The complete encoded image must
+fit in 64 KiB. Oversized edits fail atomically. Remote images replace that
+scope alone and expire if refreshes stop. Keep pumping the network to
+process expiry, even during reconnects. See the [wire format](../docs/datafriend-network.md).
 
 The disk codec is `datafriend/4;xor64;ea32;fact-v1`. Known v3 numeric fact stores
 upgrade their metadata on open without rewriting fact keys or values. Older

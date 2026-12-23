@@ -12,7 +12,7 @@ The `ui_draw_*` functions add geometry to a scene through a canvas.
 ```c
 // Keep scene zero-initialized in the app. Rebuild when content or geometry changes.
 ui_text_begin();
-ui_canvas page = ui_begin_scene(&scene, (ui_rect){0, 0, width, height});
+ui_canvas page = ui_begin_scene_scaled(&scene, (ui_rect){0, 0, width, height}, dpi);
 ui_canvas list = ui_transform(page, 0, -offset, 1, 0);
 ui_rect box = {40, 80, 44, 44};
 ui_draw_dot(list, (ui_point){62, 102}, 5, 0xf44336ff);
@@ -24,6 +24,18 @@ scissor. Pass them by value into ordinary functions. Use `ui_local` for drawing
 coordinates. A rotated clip uses its axis-aligned bounding box. Pointer IDs
 stay captured until release or cancellation. Timestamps and frame deltas use
 seconds. Offsets, geometry and velocity use logical points and points per second.
+
+Pass the render target's pixels per point as `dpi`. The canvas carries this
+value in `pixel_scale` through transforms and clips. Use it for `ui_text` and
+component styles. Each canvas has its own scale so a preview and a window
+can use different pixel grids. The original `ui_begin_scene` leaves the scale
+unspecified (zero) and preserves fractional placement.
+
+`ui_draw_label` aligns the label origin after translation, including scrolling.
+It preserves the bitmap dimensions and skips alignment under zoom or rotation.
+Sprites and paths retain their original coordinates. Use `ui_pixel_align` for
+a shared baseline or `ui_pixel_bounds` for adjacent panes in scene coordinates.
+Use the aligned bounds for input and clipping too.
 
 ## Visible ranges and pointer capture
 
@@ -71,12 +83,96 @@ cameras, ordering, clipping, capture and cleanup.
 
 ## Component facts
 
-[components.h](components.h) is an optional header for applications using
-Datafriend with `drawdo_visibility`. Supply your own `ui_component_fields`
-attribute IDs. `ui_place_component` stages the geometry, hit flag, stable
-subject and default draw and paint order in an existing edit. A null label
-leaves the caption to a separate callback. Include x in the visibility query
-so placing an empty rectangle hides the component.
+[components.h](components.h) provides optional Datafriend conventions. Layout
+stages facts in the caller's edit. Geometry helpers only calculate rectangles.
+The last argument of `ui_row`, `ui_column` and `ui_split` is a zero-based index.
+Out-of-range indices return an empty rectangle.
+
+```c
+ui_rect bar = {16, 20, 300, 32};
+ui_set_button(e, Play, (ui_button){
+    .label = "Play", .bounds = ui_row(bar, 4, 2, 0), .enabled = true, .background = Blue
+});
+```
+
+- Use individual setters such as `ui_set_bounds`, `ui_set_label`, and
+  `ui_set_enabled` when several callbacks own different fields. The compound
+  setter creates a visible hit region and preserves interaction feedback.
+  `ui_set_interactive` controls hit testing independently of activation.
+- Pass `df_match terms[UI_CONTROL_FIELDS]` to `ui_query_buttons(terms)` for
+  visible buttons or `ui_query_controls(terms)` for a mixed paint list.
+  The returned query borrows the array until you register or evaluate it.
+  `ui_get_button(view, id)` returns a value with a label borrowed from the view.
+  Resolve your colors and call `ui_draw_text_button` or draw directly.
+- Give `ui_interact_button(store, e, row, phase, hit, serial)` the topmost hit
+  or zero. Apply the edit between ordered samples. Custom interactions can
+  call `ui_set_capture`, `ui_set_pressed`, `ui_set_hovered` and `ui_set_activated`
+  themselves. Use distinct button entities for simultaneous appearances.
+- `ui_query_activation(terms, Play)` selects the last activation serial.
+  Match it to fresh input before acting. A restored or newly subscribed view
+  may already contain a previous serial.
+
+### Controls with values
+
+The mixed control query includes optional value facts. Use separate edits
+for layout and value changes, or stage both together when creating a control.
+A layout edit preserves the current value, press and capture.
+
+| Layout | Value setter | Read from a control view | Default paint |
+| --- | --- | --- | --- |
+| `ui_set_toggle` | `ui_set_checked` | `ui_get_toggle` | `ui_draw_toggle` |
+| `ui_set_slider` | `ui_set_value` | `ui_get_slider` | `ui_draw_slider` |
+| `ui_set_input` | `ui_set_input_text` | `ui_get_input` | `ui_draw_input` |
+
+```c
+// In layout
+ui_set_slider(e, Volume, (ui_slider){
+  .bounds=row, .label="Volume", .min=0, .max=100, .enabled=true
+});
+
+// In a separate callback, for example when a device reports its volume
+ui_set_value(e, Volume, 75);
+
+// In paint
+ui_draw_slider(c, ui_get_slider(view, Volume), (ui_track_style){
+  .track=gray, .fill=blue, .thumb=white
+});
+```
+
+The getters include the current value. The layout setters ignore `.checked`,
+`.value` and `.text`. Read those fields individually with `ui_checked`,
+`ui_value` and `ui_input_text`. They default to false, zero and empty text.
+Strings are borrowed from the view. Values use transient `UI_CHECKED`,
+`UI_VALUE` and `UI_INPUT_TEXT` facts. A workspace can also supply its own
+value directly to the painter, for example `slider.value = mixerGain;`.
+
+Call the pointer helper **once** per sample. Use the control view from
+before the edit and apply the edit before the next sample.
+
+```c
+unsigned activated = ui_interact_button(store, e, surface, phase, hit, serial);
+if (activated == Mute) ui_interact_toggle(e, view, activated);
+ui_interact_slider(store, e, surface, view, Volume, phase, hit, point.x);
+```
+
+Pass the pointer in the same coordinates as the slider bounds, even outside
+the track. Capture keeps the drag active through release. Cancellation keeps
+the last applied value. Supply a finite increasing range with finite span.
+Invalid ranges or nonfinite values fail the edit. Pointer input and paint
+clamp to the range. Changing the range leaves the underlying value alone.
+
+`ui_interact_input(e, view, focusedID, text)` accepts the complete text
+from the selected editor. The workspace handles focus. The editor owns
+selection, composition and undo. Use `ui_draw_input` for the text or
+placeholder while the editor is detached.
+
+For adjacent choices, pass an array of ordinary `ui_button` values to
+`ui_draw_segments` with the selected zero-based index. Selection comes
+from the workspace. Each button keeps its own activation.
+
+For custom attribute IDs, pass `ui_component_fields` to `ui_place_component`.
+A null label leaves the caption to a separate callback. Include x in the
+visibility query so placing an empty rectangle hides the component.
 
 For a single pointer, pass the current hit ID and phase to
 `ui_component_press` and keep its capture value between samples. A matching
@@ -163,3 +259,30 @@ The recorder appends to the same edit as the callback. Keep these fields
 out of the queries that trigger recorded handlers. Only put information
 appropriate for other local readers in `Report.args` and `Report.result`.
 The library never logs raw input values automatically.
+
+## Read-only text selection
+
+Include [text_selection.h](text_selection.h) and link `drawdo_visibility`.
+Use a different Datafriend row for each view. The transient fields 4300–4310
+store the anchor, focus and gesture. Blocks have nonzero IDs in reading order.
+Offsets refer to UTF-8 bytes, with an exclusive end, so wrapping a label
+doesn't change its selection.
+
+- Set the label and hit region with `ui_set_selectable_text`. Read its layout,
+  origin and label with `ui_get_selectable_text` at the canvas pixel scale.
+- Read `ui_get_text_selection` and pass the pointer phase, hit status and
+  app-translated keyboard action to `ui_get_text_action`. On `UI_TEXT_SELECT`,
+  subtract the label origin for `ui_get_text_hit`, then pass the hit and
+  `ui_pointer_event` to `ui_get_text_gesture`. Commit the returned state with
+  `ui_set_text_selection`.
+- Pass `ui_get_selected_range` for each block to `ui_draw_selectable_text`.
+  Custom layouts can use [text_geometry.h](text_geometry.h) for hit testing,
+  caret positions and selection rectangles. The macOS implementation uses
+  TextKit and ships in `drawdo_ui`.
+- For copy, `ui_get_selected_labels` returns an owned UTF-8 string in reading
+  order. Send it to [clipboard_set](../clipboard/README.md) on the main
+  thread or use `ui_set_copy_request` with app-owned fields for a host to
+  handle. Free the string after use.
+
+See [the selection test](../tests/text_selection_test.c) for a reverse drag
+across two labels and a copy request without a window or system clipboard.

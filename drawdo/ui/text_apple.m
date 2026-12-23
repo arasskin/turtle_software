@@ -27,7 +27,11 @@ bool text_raster_render(const char *text, float pixels, int width, int height, b
     NSFont *face = alternate ? [NSFont fontWithName:@"Dekko" size:pixels / raster_scale] : nil;
     NSDictionary *attrs = @{
       NSFontAttributeName : face ?: [NSFont systemFontOfSize:pixels / raster_scale],
-      NSForegroundColorAttributeName : color ? NSColor.magentaColor : NSColor.whiteColor,
+      // Core Graphics adjusts antialiased coverage for the foreground even
+      // on alpha-only surfaces. White makes a dark tinted label too heavy.
+      // Blue gives the same coverage as black and marks tintable glyphs
+      // separately from the black details in color emoji.
+      NSForegroundColorAttributeName : color ? NSColor.blueColor : NSColor.blackColor,
       NSParagraphStyleAttributeName : paragraph
     };
 #else
@@ -105,6 +109,13 @@ bool text_raster_render(const char *text, float pixels, int width, int height, b
     UIGraphicsPopContext();
 #endif
     CGContextRelease(context);
+#if TARGET_OS_OSX
+    // Preserve the common magenta marker used by text_compact and the GPU.
+    if (color)
+      for (size_t i = 0; i < stride * h; i += 4)
+        if (!data[i] && !data[i + 1] && data[i + 2] == data[i + 3])
+          data[i] = data[i + 3];
+#endif
     *out = (text_bitmap){w, h, layout_width, layout_height, data, stride * h, content_width, color};
     return true;
   }

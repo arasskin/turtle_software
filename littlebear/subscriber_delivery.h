@@ -27,7 +27,8 @@ struct subscription {
   struct watch *watch;
   subscription *prev, *next, *dirty_prev, *dirty_next;
   bool dirty;
-  bool resync;
+  bool resync, presence_enabled;
+  shared_update *presence;
   delivery *head, *tail;
 };
 typedef struct lb_subscribers {
@@ -154,11 +155,41 @@ static inline bool subscription_add(lb_subscribers *s, lb_peer *c, channel *ch) 
   subscription_dirty(s, sub);
   return true;
 }
+static inline void presence_clear(lb_subscribers *s, subscription *sub) {
+  if (sub->presence) delivery_release(s, sub->owner, sub->presence);
+  sub->presence = NULL;
+}
+/* At most one pending presence image per subscriber. Drop under pressure.
+ * Slow readers do not accumulate a history of cursor positions. */
+static inline void subscribers_presence(lb_subscribers *s, lb_namespace ns, lb_bytes image) {
+  watch *w = watch_find(s, ns);
+  if (!w || image.size > 65536) return;
+  size_t size = 17 + image.size, bytes = sizeof(shared_update) + size;
+  shared_update *u = NULL;
+  for (subscription *sub = w->head; sub; sub = sub->next) {
+    lb_peer *c = sub->owner;
+    if (!sub->presence_enabled || c->closing) continue;
+    presence_clear(s, sub);
+    if (c->delivery_bytes > LB_DELIVERY_LIMIT - sizeof(c->output_header) - size) continue;
+    if (!u) {
+      if (!delivery_reserve(s, bytes) || !(u = (shared_update *)calloc(1, bytes))) return;
+      s->update_bytes += bytes;
+      u->size = size;
+      u->data[0] = lb_status_presence;
+      memcpy(u->data + 17, image.data, image.size);
+    }
+    ++u->refs;
+    sub->presence = u;
+    c->delivery_bytes += sizeof(c->output_header) + size;
+    subscription_dirty(s, sub);
+  }
+}
 static inline void subscription_remove(lb_subscribers *s, subscription *sub) {
   watch *w;
   if (!sub) return;
   w = sub->watch;
   subscription_clean(sub);
+  presence_clear(s, sub);
   deliveries_clear(s, sub);
   if (sub->prev) sub->prev->next = sub->next;
   else w->head = sub->next;
@@ -275,6 +306,16 @@ static inline bool subscriber_next(lb_subscribers *s, lb_peer *peer, const lb_di
   if (sub->head && !sub->resync) {
     assert(ch->known && ch->announced == sub->head->update->before);
     delivery_start(s, sub, ch);
+    subscription_dirty(s, sub);
+    return true;
+  }
+  if (sub->presence) {
+    assert(!peer->output_update);
+    peer->output_update = sub->presence;
+    sub->presence = NULL;
+    delivery_integer(peer->output_header, peer->output_update->size + 8, 4);
+    delivery_integer(peer->output_header + 4, 0, 4);
+    delivery_integer(peer->output_header + 8, ch->id, 4);
     subscription_dirty(s, sub);
     return true;
   }

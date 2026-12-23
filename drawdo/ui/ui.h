@@ -17,6 +17,7 @@ typedef struct {
   ui_scene *scene;
   ui_rect clip;
   float a, b, x, y, opacity;
+  float pixel_scale; /* Backing pixels per scene point, independent of zoom. */
 } ui_canvas;
 typedef struct {
   float x, y, u, v;
@@ -35,6 +36,11 @@ struct ui_scene {
   bool failed, dirty;
 };
 ui_canvas ui_begin_scene(ui_scene *, ui_rect viewport);
+/* Supply the render target's scale to align untransformed text after translation.
+ * The two-argument entry point leaves placement fractional for unknown targets. */
+ui_canvas ui_begin_scene_scaled(ui_scene *, ui_rect viewport, float pixel_scale);
+float ui_pixel_align(float value, float pixel_scale);
+ui_rect ui_pixel_bounds(ui_rect, float pixel_scale);
 void ui_free_scene(ui_scene *);
 ui_canvas ui_transform(ui_canvas, float x, float y, float scale, float radians);
 ui_canvas ui_clip(ui_canvas, ui_rect local); /* axis-aligned screen scissor */

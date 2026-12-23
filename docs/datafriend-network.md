@@ -228,8 +228,8 @@ response for a push, including operation 0. An absent namespace always receives
 a challenge in the opening response, even when the owner is empty, so a signed
 empty apply can establish its presence. There is no separate challenge operation
 or authentication round trip. One challenge covers every write batch in the
-exchange and subsequent optimistic writes, with its sequence starting at zero. Equal pushes to existing namespaces (including the small
-initial-offer optimization) and all pulls skip the challenge. The `LBR3`
+exchange and subsequent optimistic writes, with its sequence starting at zero. Pulls skip the challenge. Equal pushes to existing namespaces skip it
+unless the owner requests a live presence channel. The `LBR3`
 reconciliation engine and its packets are unchanged; this metadata belongs only
 to the outer sync envelope.
 
@@ -266,7 +266,7 @@ No application data is sent as early data.
 
 LBS7 uses magic `LBS` followed by byte 7. It retains LBS6 request fields,
 operations, replies and challenge issuance. The write trailer changes for
-operations 3 and 6. Each starts with the next big-endian uint64 sequence.
+operations 3, 6 and 9. Each starts with the next big-endian uint64 sequence.
 Sequence zero additionally carries the 32-byte [RFC 9266 TLS exporter](https://www.rfc-editor.org/rfc/rfc9266#section-2),
 the 32-byte owner challenge and a detached Ed25519 signature over the entire
 request from the magic through the challenge. Later writes carry only
@@ -318,14 +318,14 @@ Request body: `LBS6` magic (three ASCII bytes and byte 6), uint32 request ID,
 uint32 channel ID, uint8 operation, length-prefixed public-key namespace,
 uint64 boot nonce, uint64 revision, length-prefixed payload. Request IDs are
 nonzero; channel IDs are nonzero except for connection heartbeats. Channels stay
-bound to their namespace until channel close/disconnect. Apply requests append 32
+bound to their namespace until channel close/disconnect. Apply, stream and presence requests append 32
 challenge bytes, a uint64 sequence and a 64-byte detached signature; other requests
 have no auth trailer. The signed bytes run from `LBS6` through the sequence,
 including both IDs and excluding the outer frame length and signature. There is no application schema field. Older envelopes are rejected.
 
 | Operation | Payload / behavior |
 | --- | --- |
-| 0 | Begin owner sync: first `LBR3` reconciliation packet. Returns the first comparison, current epoch/revision and status 0 (present) or 3 (absent). Resets authorization after a successful opening and includes a challenge if upload is needed. Never creates a namespace. |
+| 0 | Begin owner sync: first `LBR3` reconciliation packet. Returns the first comparison, current epoch/revision and status 0 (present) or 3 (absent). Resets authorization after a successful opening and includes a challenge if upload is needed or live presence is requested. Never creates a namespace. |
 | 1 | `continue_reconciliation`: `LBR3` packet against the supplied epoch/revision. Used by owners and readers. |
 | 2 | `fetch_records`: uint32 count and uint64 keys. |
 | 3 | `apply_records_at_revision`: signed, revision-checked apply; uint32 count, then key/presence/optional blob records. |
@@ -333,7 +333,22 @@ including both IDs and excluding the outer frame length and signature. There is 
 | 5 | `close_channel`: empty payload; releases the channel, its subscription and owner authorization state. |
 | 6 | `stream_record_changes`: signed streamed apply; uint64 resulting namespace fingerprint, followed by the ordinary put/delete batch. Reuses the connection challenge/sequence. Matching fingerprint is silent; mismatch emits unsolicited status 6 and requires a fresh start. |
 | 7 | `heartbeat`: channel 0, empty namespace/payload. |
-| 8 | `subscribe_to_records`: one delivery-mode byte, 0 for reconciliation notifications or 1 for record batches with reconciliation fallback. Both return an initial reconciliation opening or absent/busy status. Repeating the request changes the mode. |
+| 8 | `subscribe_to_records`: one delivery-mode byte, 0 for reconciliation notifications or 1 for record batches with reconciliation fallback. Mode 2 adds live presence to mode 1. All return an initial reconciliation opening or absent/busy status. Repeating the request changes the mode. |
+| 9 | Owner presence. A complete image of up to 65,536 bytes. Silent on success. |
+
+Opt in on compatible relays only. For operation 0, epoch zero and revision
+`UINT64_MAX` request an owner challenge even on an equal opening. This lets
+the owner send live data after reconnect without changing durable state.
+Operation 9 uses the normal owner proof and sequence. The relay forwards
+the payload as unsolicited status 7 with epoch and revision zero to mode 2
+subscribers. It retains at most one pending image per subscription and may
+drop images under pressure. No image enters the record cache.
+
+Datafriend encodes a big-endian uint32 count followed by that many
+(uint32 entity, uint32 presence attribute, length-prefixed value) tuples.
+Keys must be unique and within the presence scope. Count zero clears the
+image. Active owners refresh once per second. Receivers expire the image
+after 3.5 seconds without an update. Late subscribers wait for a refresh.
 
 The old one-byte operation-0 payload, operation 4, and empty operation-8 payload
 are rejected. Deploy the updated server and
@@ -350,14 +365,14 @@ boot nonce, uint64 revision, then payload: a 25-byte header. Request ID zero
 identifies an unsolicited server event. Bit 7 of status marks 32 challenge
 bytes inserted after the revision; the lower seven bits hold the status. The
 challenge appears once per owner exchange, on an absent owner opening or the first
-differing reconciliation reply (which may be operation 0). Reads and equal pushes to existing namespaces do not
-require challenges.
+differing reconciliation reply (which may be operation 0). A presence-enabled owner requests a challenge
+on every opening, including when durable data matches.
 
 Status 0 succeeds; 1 restarts the exchange (with a fresh opening when stable, or
 empty payload while writing); 2 rejects; 3 means absent; 4 is an unsolicited
 opening for an existing namespace; 5 is an unsolicited optimistic update with
 uint64 resulting fingerprint followed by put/delete records. Status 5 is sent
-only to operation-8 subscribers using delivery mode 1. Status 6 requests owner reconciliation after a
+only to operation-8 subscribers using delivery mode 1 or 2. Status 6 requests owner reconciliation after a
 streamed-write mismatch; it has no payload. Later queued deltas are discarded
 (with signature sequences still checked) until a successful new start. Rejected
 streamed writes emit unsolicited status 2; clients reconnect. Subscriber opening payloads are ordinary `LBR3` initial

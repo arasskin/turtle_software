@@ -7,7 +7,21 @@ ui_canvas ui_begin_scene(ui_scene *s, ui_rect viewport) {
   s->count = s->length = 0;
   s->failed = false;
   s->dirty = true;
-  return (ui_canvas){s, viewport, 1, 0, 0, 0, 1};
+  return (ui_canvas){.scene = s, .clip = viewport, .a = 1, .opacity = 1};
+}
+ui_canvas ui_begin_scene_scaled(ui_scene *s, ui_rect viewport, float pixel_scale) {
+  ui_canvas c = ui_begin_scene(s, viewport);
+  c.pixel_scale = pixel_scale > 0 && isfinite(pixel_scale) ? pixel_scale : 1;
+  return c;
+}
+float ui_pixel_align(float value, float scale) {
+  return scale > 0 && isfinite(scale) ? floorf(value * scale + .5f) / scale : value;
+}
+ui_rect ui_pixel_bounds(ui_rect r, float scale) {
+  /* Align shared edges once, even for adjacent panes with fractional widths. */
+  float x = ui_pixel_align(r.x, scale), y = ui_pixel_align(r.y, scale);
+  return (ui_rect){x, y, ui_pixel_align(r.x + r.w, scale) - x,
+                         ui_pixel_align(r.y + r.h, scale) - y};
 }
 void ui_free_scene(ui_scene *s) {
   free(s->vertices);
@@ -24,7 +38,8 @@ ui_point ui_local(ui_canvas c, ui_point p) {
 ui_canvas ui_transform(ui_canvas c, float x, float y, float scale, float angle) {
   ui_point p = ui_global(c, (ui_point){x, y});
   float a = scale * cosf(angle), b = scale * sinf(angle);
-  return (ui_canvas){c.scene, c.clip, c.a * a - c.b * b, c.b * a + c.a * b, p.x, p.y, c.opacity};
+  return (ui_canvas){c.scene, c.clip, c.a * a - c.b * b, c.b * a + c.a * b, p.x, p.y,
+                     c.opacity, c.pixel_scale};
 }
 ui_canvas ui_clip(ui_canvas c, ui_rect r) {
   ui_point center = ui_global(c, (ui_point){r.x + r.w / 2, r.y + r.h / 2});
@@ -124,9 +139,17 @@ void ui_draw_sprite(ui_canvas c, uint32_t view, ui_rect r, ui_rect uv, uint32_t 
     quad(c, r, uv, color, color, view, 0);
 }
 void ui_draw_label(ui_canvas c, ui_label l, float x, float y, uint32_t tint) {
+  if (!l.view)
+    return;
+  /* The clip is already in scene coordinates. Snap the origin after scrolling,
+   * leaving the raster size, UVs and any deliberate zoom or rotation alone. */
+  if (c.pixel_scale > 0 && c.a == 1 && c.b == 0) {
+    x = ui_pixel_align(c.x + x, c.pixel_scale);
+    y = ui_pixel_align(c.y + y, c.pixel_scale);
+    c.x = c.y = 0;
+  }
   /* Textured quads use the shape extent attribute as the shader mode. */
-  if (l.view)
-    quad(c, (ui_rect){x, y, l.w, l.h}, (ui_rect){0, 0, 1, 1}, tint, tint, l.view, l.color ? 2 : 1);
+  quad(c, (ui_rect){x, y, l.w, l.h}, (ui_rect){0, 0, 1, 1}, tint, tint, l.view, l.color ? 2 : 1);
 }
 void ui_draw_line(ui_canvas c, ui_point p, ui_point q, float width, uint32_t color) {
   float dx = q.x - p.x, dy = q.y - p.y, len = hypotf(dx, dy);
@@ -139,7 +162,7 @@ void ui_draw_line(ui_canvas c, ui_point p, ui_point q, float width, uint32_t col
   ui_point origin = ui_global(c, p);
   ui_canvas line = {
       c.scene,  c.clip,   (c.a * dx - c.b * dy) / len, (c.b * dx + c.a * dy) / len, origin.x,
-      origin.y, c.opacity};
+      origin.y, c.opacity, c.pixel_scale};
   float pad = width * .75f, extent = len / width;
   quad(line, (ui_rect){-pad, -pad, len + 2 * pad, 2 * pad},
        (ui_rect){-extent - 1.5f, -1.5f, 2 * extent + 3, 3}, color, color, 0, extent);

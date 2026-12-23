@@ -33,7 +33,7 @@ typedef struct channel {
   void *context;
   phase state;
   uint32_t request;
-  uint64_t sent, started;
+  uint64_t sent, started, presence_sent, presence_at;
   uint64_t epoch, revision, sequence, pushed, snapshot;
   uint8_t challenge[32];
   bool challenged, absent, subscribed, final_page, superseded;
@@ -53,7 +53,7 @@ struct df_network {
   size_t count, capacity, next_channel;
   ct_map channel_index;
   uint32_t next_channel_id;
-  bool pumping;
+  bool pumping, presence;
   uint64_t pump_started_us;
   int fd;
   bool connecting, enabled, measuring;
@@ -127,6 +127,10 @@ static void reset(network *n) {
     c->request = 0;
     c->pushed = UINT64_MAX;
     c->subscribed = false;
+    if (c->signer) {
+      c->presence_sent = 0;
+      c->presence_at = 0;
+    }
     clear_openings(c);
     c->superseded = false; /* Challenges are reset at the ordered start barrier. */
   }
@@ -170,9 +174,11 @@ static bool send_request(network *n, uint32_t id, channel *c, uint8_t op, df_byt
   df_u8(&w, op);
   df_blob(&w, c ? df_span(c->key, 32) : df_span(NULL, 0));
   df_u64(&w, c ? c->epoch : 0);
-  df_u64(&w, c ? c->revision : 0);
+  // An opening has no prior version. Request a challenge even when
+  // durable records already match so transient-only edits can follow.
+  df_u64(&w, op == 0 && n->presence ? UINT64_MAX : (c ? c->revision : 0));
   df_blob(&w, payload);
-  if (op == 3 || op == 6) {
+  if (op == 3 || op == 6 || op == 9) {
     if (!c || !c->signer || !c->challenged) {
       error(n, "missing owner challenge");
       goto done;
@@ -207,7 +213,7 @@ static bool send_request(network *n, uint32_t id, channel *c, uint8_t op, df_byt
   df_blob(&frame->data, df_written(&w));
   if (!memory(n, !frame->data.failed))
     goto done;
-  if (n->measuring && n->sample_count + n->timings.size < 4096) {
+  if (op != 9 && n->measuring && n->sample_count + n->timings.size < 4096) {
     df_request_timing *sample = calloc(1, sizeof(*sample));
     if (!memory(n, sample != NULL))
       goto done;
@@ -230,7 +236,7 @@ static bool send_request(network *n, uint32_t id, channel *c, uint8_t op, df_byt
   n->tail = frame;
   frame = NULL;
   ++n->stats.requests;
-  if (c && op != 6) {
+  if (c && op != 6 && op != 9) {
     c->request = request;
     c->sent = now_us();
   }
@@ -330,6 +336,7 @@ static bool publish(network *n, channel *c, df_bytes bytes) {
     free(ids);
   return ok;
 }
+#include "presence.inc"
 static bool open_response(network *n, uint32_t id, channel *c, response r) {
   if (r.challenge.size)
     return error(n, "challenge on replica");
@@ -435,6 +442,8 @@ static bool receive(network *n, df_bytes packet) {
   }
   channel *c = n->channels + entry->value;
   if (!r.request) {
+    if (r.status == 7 && !r.challenge.size && !r.epoch && !r.revision)
+      return receive_presence(n, c, r.payload);
     if (c->signer) {
       if (r.status != 6)
         return error(n, "Littlebear rejected streamed update");
@@ -652,6 +661,11 @@ static bool pump(network *n, uint64_t budget) {
         return error(n, "sync timeout");
       continue;
     }
+    if (n->presence && c->signer && c->challenged && c->state == IDLE &&
+        c->pushed == c->store->revision && !n->head &&
+        (c->presence_sent != c->store->presence_revision || (c->presence_at && now >= c->presence_at)) &&
+        now_us() < deadline && !send_presence(n, c, now))
+      return false;
     if (!channel_ready(n, c))
       continue;
     if (now_us() >= deadline) {
@@ -707,7 +721,7 @@ static bool pump(network *n, uint64_t budget) {
       c->epoch = c->revision = 0;
       c->started = now;
       c->state = SUBSCRIBE;
-      uint8_t delivery_mode = 1; /* Record batches with reconciliation fallback. */
+      uint8_t delivery_mode = n->presence ? 2 : 1; /* Record batches with reconciliation fallback. */
       if (!send_request(n, id, c, 8, df_span(&delivery_mode, 1), NULL))
         return false;
     }
@@ -760,6 +774,9 @@ void df_network_close(void *p) {
   network *n = p;
   if (!n)
     return;
+  n->pumping = true;
+  for (size_t i = 0; i < n->count; ++i)
+    clear_presence(n, n->channels + i);
   reset(n);
   df_writer_free(&n->input);
   ct_map_free(&n->timings);
@@ -775,7 +792,7 @@ static uint32_t attach(network *n, df_store *s, void *signer, const char *hex,
                        df_publication callback, void *context, df_buffer *out) {
   *out = (df_buffer){0};
   const char *message = "invalid channel";
-  if (!n || !s || s->client || !hex)
+  if (!n || !s || s->client || !hex || (n->presence && !s->namespace_id))
     goto fail;
   if (!n->next_channel_id) {
     message = "channel IDs exhausted";
@@ -866,6 +883,14 @@ df_status df_network_detach(df_network *n, uint32_t id, df_buffer *out) {
     return DF_ABSENT;
   size_t at = entry->value;
   channel *c = n->channels + at;
+  n->pumping = true;
+  bool cleared = clear_presence(n, c);
+  n->pumping = false;
+  if (!cleared) {
+    df_error(out, n->error);
+    return DF_ERROR;
+  }
+  c = n->channels + at; /* a watch can add a channel */
   if (n->fd >= 0 && !send_request(n, id, c, 5, df_span(NULL, 0), NULL)) {
     df_error(out, n->error);
     return DF_ERROR;
@@ -891,6 +916,12 @@ void df_network_pump(void *p, uint64_t budget) {
     return;
   n->pumping = true;
   n->pump_started_us = now_us();
+  if (n->presence)
+    for (size_t i = 0; i < n->count; ++i) {
+      channel *c = n->channels + i;
+      if (!c->signer && c->presence_at && (!n->enabled || n->pump_started_us >= c->presence_at))
+        clear_presence(n, c);
+    }
   if (!pump(n, budget))
     fail(n);
   uint64_t elapsed = now_us() - n->pump_started_us;
@@ -914,6 +945,16 @@ df_network_watch df_network_prepare(df_network *n) {
   if (!n || !n->enabled || !n->count)
     return w;
   uint64_t now = now_us();
+  if (n->presence)
+    for (size_t i = 0; i < n->count; ++i) {
+      channel *c = n->channels + i;
+      bool can_send = c->signer && c->challenged && c->state == IDLE &&
+                      c->pushed == c->store->revision && !n->head && !c->request;
+      if (c->presence_at && (!c->signer || can_send))
+        watch_deadline(&w, now, c->presence_at, 0);
+      if (can_send && c->presence_sent != c->store->presence_revision)
+        w.timeout_us = 0;
+    }
   if (n->fd < 0) {
     watch_deadline(&w, now, n->retry, 0);
     return w;
@@ -975,6 +1016,14 @@ void df_network_online(void *p, int enabled) {
   n->enabled = enabled != 0;
   reset(n);
   n->retry = 0;
+  // An offline transport no longer has a prepare deadline. Retire remote
+  // images now, even if the application stops pumping until reconnect.
+  if (!n->enabled && n->presence && !n->pumping) {
+    n->pumping = true;
+    for (size_t i = 0; i < n->count; ++i)
+      clear_presence(n, n->channels + i);
+    n->pumping = false;
+  }
 }
 int df_network_connected(void *p) {
   network *n = p;
@@ -986,7 +1035,8 @@ int df_network_settled(void *p) {
     return 0;
   for (size_t i = 0; i < n->count; ++i) {
     channel *c = n->channels + i;
-    if (c->request || c->opening_head || c->state != IDLE ||
+    if ((n->presence && c->signer && c->presence_sent != c->store->presence_revision) ||
+        c->request || c->opening_head || c->state != IDLE ||
         (c->signer ? c->pushed != c->store->revision : !c->subscribed))
       return 0;
   }

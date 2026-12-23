@@ -740,7 +740,7 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
   for (size_t i = 0; defer && i < changes->size; ++i) {
     uint64_t key = changes->items[i].key;
     uint32_t storage = df_storage(s, key);
-    defer = storage == DF_TRANSIENT || (storage == DF_LOCAL && (key >> 32) < s->next_entity);
+    defer = (storage & DF_TRANSIENT) != 0 || (storage == DF_LOCAL && (key >> 32) < s->next_entity);
   }
   if (!defer && !commit_pending(s))
     return false;
@@ -751,6 +751,7 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
   bool ok = false, mutated = tx != NULL;
   uint64_t counter = reserved > s->next_entity ? reserved : s->next_entity;
   size_t transient_adds = 0;
+  int64_t presence_bytes = (int64_t)s->presence_bytes;
   bool shared = false;
   if (!df_memory(s, df_reserve(out, 4)))
     goto done;
@@ -758,7 +759,7 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
     ct_pair p = changes->items[i];
     df_box *next = (df_box *)p.value, *old = df_current(s, p.key);
     uint32_t storage = df_storage(s, p.key);
-    if (storage == DF_SCOPE_MASK) {
+    if (storage == DF_PRESENCE && (!s->namespace_id || !((uint32_t)p.key & ~DF_SCOPE_MASK))) {
       df_fail(s, "reserved storage class");
       goto done;
     }
@@ -772,7 +773,11 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
       continue;
     }
     ++i;
-    if (storage == DF_TRANSIENT) {
+    if (storage == DF_PRESENCE) {
+      if (old) presence_bytes -= 12 + (int64_t)old->size;
+      if (next) presence_bytes += 12 + (int64_t)next->size;
+    }
+    if (storage & DF_TRANSIENT) {
       if (next && !old)
         ++transient_adds;
       continue;
@@ -794,6 +799,10 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
       goto done;
     if (counter < (p.key >> 32) + 1)
       counter = (p.key >> 32) + 1;
+  }
+  if (presence_bytes > 65536 - 4) {
+    df_fail(s, "presence namespace exceeds 64 KiB");
+    goto done;
   }
   if (transient_adds &&
       !df_memory(s, ct_map_reserve(&s->transient, s->transient.size + transient_adds)))
@@ -900,8 +909,10 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
   if (s->scoped)
     for (size_t i = 0; i < changes->size; i++) {
       ct_pair p = changes->items[i];
-      if (df_storage(s, p.key) != DF_TRANSIENT)
+      if (!(df_storage(s, p.key) & DF_TRANSIENT))
         continue;
+      if (df_storage(s, p.key) == DF_PRESENCE)
+        ++s->presence_revision;
       ct_pair *old = ct_map_get(&s->transient, p.key);
       if (old)
         df_release((df_box *)old->value);
@@ -910,6 +921,7 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
       else
         ct_map_erase(&s->transient, p.key);
     }
+  s->presence_bytes = (size_t)presence_bytes;
   s->next_entity = counter;
   if (shared || !s->scoped)
     ++s->revision;

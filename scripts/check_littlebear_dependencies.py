@@ -50,11 +50,11 @@ def check():
                 pending.extend(graph[dependency])
         return result
 
-    operations = {path for path in files if re.fullmatch(r'op_[0-8]_.+\.h', path.name)}
-    assert len(operations) == 8
-    assert {int(path.name.split('_')[1]) for path in operations} == {0, 1, 2, 3, 5, 6, 7, 8}
+    operations = {path for path in files if re.fullmatch(r'op_[0-9]_.+\.h', path.name)}
+    assert len(operations) == 9
+    assert {int(path.name.split('_')[1]) for path in operations} == {0, 1, 2, 3, 5, 6, 7, 8, 9}
     server = (BEAR / 'server.c').resolve()
-    assert operations <= set(graph[server]), 'Server must directly import all eight operations'
+    assert operations <= set(graph[server]), 'Server must directly import all nine operations'
     assert (BEAR / 'websocket.h').resolve() in graph[server], 'Server owns the WebSocket gate'
     models = (BEAR / 'models.h').resolve()
     assert models in graph[server], 'Server imports the shared specification directly'
@@ -104,7 +104,7 @@ def check():
             re.fullmatch(r'#\s*(?:ifndef\s+\w+|define\s+\w+|endif|include\s+["<].+[">])', line)
             for line in lines)
         assert not forwarding, f'{source.name} is a forwarding-only header; import its target directly'
-    print('PASS: shared models, server-owned parser, eight direct operations, acyclic tools and explicit operation boundaries')
+    print('PASS: shared models, server-owned parser, nine direct operations, acyclic tools and explicit operation boundaries')
 
 
 if __name__ == '__main__':

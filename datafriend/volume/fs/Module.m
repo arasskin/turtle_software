@@ -83,7 +83,8 @@ static FSItemAttributes *attrs(Node *n, NSDictionary *m) {
   return DFRequest(_link, q);
 }
 - (uint64_t)maximumFileSize {
-  return 65527;
+  // Studio exposes logical source files. The host still checks per-field limits.
+  return 4 * 1024 * 1024;
 }
 - (NSInteger)maximumLinkCount {
   return 1;
@@ -277,20 +278,28 @@ static FSItemAttributes *attrs(Node *n, NSDictionary *m) {
               length:(size_t)length
           intoBuffer:(FSMutableFileDataBuffer *)buffer
         replyHandler:(void (^)(FSReadFileResult *, NSError *))reply {
-  NSDictionary *m = [self call:@"read" item:item extra:nil];
+  size_t requested = MIN(length, buffer.length);
+  NSDictionary *m = [self call:@"read" item:item extra:@{@"offset":@(off), @"length":@(requested)}];
   NSData *b = m[@"data"];
   if (failure(m) || !b || off < 0) {
     reply(nil, failure(m) ?: err(EIO));
     return;
   }
-  size_t n = (NSUInteger)off >= b.length ? 0 : MIN(MIN(length, buffer.length), b.length - off);
-  if (n < MIN(length, buffer.length) && ((Node *)item).lastSize > b.length) {
+  // Older hosts return the entire file and omit the range offset.
+  NSUInteger base = [m[@"offset"] unsignedIntegerValue];
+  if (base > (NSUInteger)off) {
+    reply(nil, err(EIO));
+    return;
+  }
+  NSUInteger start = (NSUInteger)off - base;
+  size_t n = start >= b.length ? 0 : MIN(requested, b.length - start);
+  if (n < requested && ((Node *)item).lastSize > [m[@"size"] unsignedLongLongValue]) {
     reply(nil, err(EAGAIN));
     [self invalidate:item];
     return;
   }
   if (n)
-    memcpy(buffer.mutableBytes, (const char *)b.bytes + off, n);
+    memcpy(buffer.mutableBytes, (const char *)b.bytes + start, n);
   reply([[FSReadFileResult alloc] initWithBytesRead:n itemAttributes:attrs((Node *)item, m)], nil);
 }
 - (void)writeContents:(NSData *)data

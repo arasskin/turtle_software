@@ -79,6 +79,45 @@ static void test_text_masks(void) {
   CHECK(s.vertices[12].extent == 2 && s.vertices[18].extent == 0);
   ui_free_scene(&s);
 }
+static void test_pixel_alignment(void) {
+  ui_scene scene = {0}, other = {0};
+  ui_rect viewport = {0, 0, 900, 600};
+  ui_label label = {.view = 7, .w = 19.5f, .h = 15};
+  ui_canvas root = ui_begin_scene_scaled(&scene, viewport, 2);
+  ui_canvas c = ui_transform(ui_clip(root, (ui_rect){1, 2, 80, 60}), .375f, -3.375f, 1, 0);
+  ui_canvas single = ui_begin_scene_scaled(&other, viewport, 1);
+  CHECK(c.pixel_scale == 2 && single.pixel_scale == 1);
+  /* Snapping before translation or using the latest scene's scale is wrong. */
+  ui_draw_label(c, label, 12.875f, 2.75f, 0xffffffff);
+  CHECK(scene.count == 6 && scene.length == 1 && scene.batches[0].texture == 7);
+  ui_rect clip = scene.batches[0].clip;
+  CHECK(clip.x == 1 && clip.y == 2 && clip.w == 80 && clip.h == 60);
+  CHECK(scene.vertices[0].x == 13.5f && scene.vertices[0].y == -.5f);
+  CHECK(scene.vertices[2].x == 33 && scene.vertices[2].y == 14.5f);
+  CHECK(scene.vertices[2].u == 1 && scene.vertices[2].v == 1);
+  ui_draw_label(single, label, 13.25f, -.625f, 0xffffffff);
+  CHECK(other.vertices[0].x == 13 && other.vertices[0].y == -1);
+
+  for (int rotate = 0; rotate <= 1; rotate++) {
+    ui_canvas t = ui_transform(c, 0, 0, rotate ? 1 : 1.5f, rotate ? .4f : 0);
+    ui_point origin = ui_global(t, (ui_point){12.875f, 2.75f});
+    size_t first = scene.count;
+    ui_draw_label(t, label, 12.875f, 2.75f, 0xffffffff);
+    CHECK(scene.vertices[first].x == origin.x && scene.vertices[first].y == origin.y);
+  }
+  ui_canvas legacy = ui_begin_scene(&other, viewport);
+  ui_draw_label(legacy, label, 13.25f, -.625f, 0xffffffff);
+  CHECK(other.vertices[0].x == 13.25f && other.vertices[0].y == -.625f);
+  ui_canvas fractional = ui_begin_scene_scaled(&other, viewport, 1.5f);
+  ui_draw_label(fractional, label, 1, 1, 0xffffffff);
+  CHECK(other.vertices[0].x == 2 / 1.5f && other.vertices[0].y == 2 / 1.5f);
+  CHECK(ui_begin_scene_scaled(&other, viewport, NAN).pixel_scale == 1);
+  ui_rect left = ui_pixel_bounds((ui_rect){0, 0, 334.2890625f, 600}, 2);
+  ui_rect right = ui_pixel_bounds((ui_rect){334.2890625f, 0, 565.7109375f, 600}, 2);
+  CHECK(left.w == 334.5f && left.w == right.x && right.x + right.w == 900);
+  ui_free_scene(&other);
+  ui_free_scene(&scene);
+}
 static void test_translucent_stroke(void) {
   ui_scene scene = {0};
   ui_canvas c = ui_begin_scene(&scene, (ui_rect){0, 0, 100, 100});
@@ -97,6 +136,7 @@ static void test_translucent_stroke(void) {
   ui_free_scene(&scene);
 }
 int main(void) {
+  test_pixel_alignment();
   test_translucent_stroke();
   test_text_resolution();
   test_temporary_labels();

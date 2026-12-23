@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "client_connections.h"
+#include "op_9_presence.h"
+#include "op_0_begin_owner_sync.h"
 #include <stdio.h>
 
 static client *peer(connections *s, lb_namespace ns) {
@@ -50,6 +52,41 @@ static void shared_lifetime(void) {
   assert(!s.subscribers->update_bytes); /* No subscribers means no retained history. */
   client *a = peer(&s, ns), *b = peer(&s, ns);
   subscription *as = a->peer.channels[0].subscription, *bs = b->peer.channels[0].subscription;
+  as->presence_enabled = true;
+  assert(lb_operation_signed(lb_op_presence));
+  // Exercise the production handler with an established owner session.
+  channel publisher = CT_ZERO;
+  memcpy(publisher.name, &ns, sizeof ns);
+  lb_task task = CT_ZERO;
+  lb_request request = CT_ZERO;
+  request.op = lb_op_presence;
+  request.payload = lb_bytes_make(records, sizeof records);
+  request.session = true;
+  request.sequence = 1;
+  uint8_t key[LB_PUBLIC_KEY_BYTES] = {0};
+  request.public_key = lb_bytes_make(key, sizeof key);
+  assert(!lb_presence_begin(&task, &publisher, &request, &subscribers));
+  assert(!as->presence);
+  publisher.auth.issued = publisher.auth.authenticated = true;
+  publisher.auth.sequence = 1;
+  for (unsigned i = 0; i < 20; ++i) {
+    records[0] = (uint8_t)i;
+    assert(lb_presence_begin(&task, &publisher, &request, &subscribers));
+    assert(task.reply_kind == lb_reply_silent && task.operation == lb_op_presence);
+    lb_task_dispose(&task);
+    ++request.sequence;
+    assert(as->presence && !bs->presence && as->presence->refs==1);
+    assert(subscribers.update_bytes==sizeof(shared_update)+17+sizeof(records));
+  }
+  lb_buffer reply = CT_ZERO;
+  uint32_t id = 0;
+  assert(subscriber_next(&subscribers, &a->peer, NULL, 0, &reply, &id));
+  assert(a->peer.output_update->data[0]==lb_status_presence && a->peer.output_update->data[17]==19);
+  assert(!as->presence && !a->peer.channels[0].announced);
+  output_update_release(&subscribers,&a->peer);
+  assert(!a->peer.delivery_bytes && !subscribers.update_bytes);
+  subscription_clean(as);
+  records[0] = 0;
   subscribers_published(s.subscribers, ns, 0, 1, 5, 11, lb_bytes_make(records, sizeof(records)));
   shared_update *first = as->head->update;
   assert(first == bs->head->update && first->refs == 2);
@@ -168,7 +205,25 @@ static void pressure_and_gap(void) {
   connections_destroy(&s);
   buffers_trim(&buffers); assert(!buffers.allocated); ct_map_free(&subscribers.watches);
 }
+static void equal_owner_opening(void) {
+  for (unsigned presence = 0; presence <= 1; ++presence) {
+    channel ch = CT_ZERO;
+    lb_task task = CT_ZERO;
+    lb_request open = CT_ZERO;
+    open.revision = presence ? UINT64_MAX : 0;
+    assert(lb_begin_owner_sync_begin(&task, &ch, &open));
+    lb_reply_header(&task.reply, lb_status_ok, 1, 4);
+    assert(lb_append(&task.reply, "LBR\3", 4));
+    task.phase = lb_task_done;
+    assert(lb_begin_owner_sync_finish(&task, &ch, NULL));
+    assert(ch.auth.issued == presence);
+    assert(task.reply.size == 21 + presence * LB_CHALLENGE_BYTES);
+    lb_task_dispose(&task);
+  }
+}
+
 int main(void) {
+  equal_owner_opening();
   shared_lifetime();
   namespaces_over_eight_mib();
   slow_peer();

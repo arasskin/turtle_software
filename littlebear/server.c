@@ -24,6 +24,7 @@
 #include "op_6_stream_record_changes.h"
 #include "op_7_heartbeat.h"
 #include "op_8_subscribe_to_records.h"
+#include "op_9_presence.h"
 /* Server is the only network dispatcher. Operations own authorization, policy,
  * resumable work and completion; transports only deliver their envelopes. */
 /* Bounded per-batch share of the global storage pool. Override to 1 only when
@@ -221,6 +222,8 @@ static void dispatch(loop *s, client *c, lb_directory *namespaces, uint64_t epoc
     ch = namespace_channel(&c->peer);
   }
   switch (request.op) {
+  case lb_op_presence:
+    begun = lb_presence_begin(&c->task, ch, &request, s->connections.subscribers); break;
   case lb_op_begin_owner_sync:
     begun = lb_begin_owner_sync_begin(&c->task, ch, &request); break;
   case lb_op_continue_reconciliation:
@@ -255,6 +258,8 @@ static bool finish(loop *s, client *c) {
   channel *ch = namespace_channel(&c->peer);
   bool finished;
   switch (c->task.operation) {
+  case lb_op_presence:
+    finished = c->task.reply_kind == lb_reply_silent; break;
   case lb_op_begin_owner_sync:
     finished = lb_begin_owner_sync_finish(&c->task, ch, s->connections.subscribers); break;
   case lb_op_continue_reconciliation:

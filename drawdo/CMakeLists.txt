@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 project(drawdo LANGUAGES C)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  enable_language(OBJC)
+endif()
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)

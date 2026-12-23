@@ -115,6 +115,58 @@ static void linked_test(df_store *store) {
   df_edit_free(&edit);
   df_watch_remove(store, &watch);
 }
+static const ui_button_fields buttons = {
+  DF_TRANSIENT|201, DF_TRANSIENT|202, DF_TRANSIENT|203, DF_TRANSIENT|204, DF_TRANSIENT|205,
+  DF_TRANSIENT|206, DF_TRANSIENT|207, DF_TRANSIENT|208, DF_TRANSIENT|209, DF_TRANSIENT|210
+};
+static unsigned pointer(df_store *s, unsigned row, ui_pointer_phase phase, unsigned over) {
+  df_edit e = {0};
+  unsigned hit = ui_button_input(s, &e, &buttons, row, phase, over);
+  CHECK(!e.failed && df_edit_apply(s, &e) == DF_OK);
+  df_edit_free(&e);
+  return hit;
+}
+static void bind_button(df_store *s, ui_button_spec b) {
+  df_edit e = {0};
+  ui_set_button_spec(&e, &buttons, 110, b);
+  CHECK(!e.failed && df_edit_apply(s, &e) == DF_OK);
+  df_edit_free(&e);
+}
+static void button_test(df_store *s) {
+  ui_button_spec b = {"Stop", 7, 42, 5000000000LL, true};
+  bind_button(s, b);
+  CHECK(!pointer(s, 1, UI_POINTER_DOWN, 110));
+  CHECK(!pointer(s, 2, UI_POINTER_UP, 110));
+  CHECK(!pointer(s, 1, UI_POINTER_MOVE, 0));
+  CHECK(ui_button_number(s, 1, buttons.capture) == 110);
+  b.label = "Stop listening";
+  bind_button(s, b);
+  CHECK(pointer(s, 1, UI_POINTER_UP, 110) == 110);
+  CHECK(!pointer(s, 1, UI_POINTER_UP, 110));
+  for (unsigned i=0; i<4; ++i) {
+    CHECK(!pointer(s, 1, UI_POINTER_DOWN, 110));
+    ui_button_spec changed = b;
+    if (i==0) changed.action++;
+    if (i==1) changed.target++;
+    if (i==2) changed.revision++;
+    if (i==3) changed.enabled = false;
+    bind_button(s, changed);
+    CHECK(!pointer(s, 1, UI_POINTER_UP, 110));
+    CHECK(!ui_button_number(s, 1, buttons.capture));
+    bind_button(s, b);
+  }
+  b.enabled = false;
+  bind_button(s, b);
+  CHECK(!pointer(s, 1, UI_POINTER_DOWN, 110) && !ui_button_number(s, 1, buttons.capture));
+  b.enabled = true;
+  bind_button(s, b);
+  CHECK(!pointer(s, 1, UI_POINTER_UP, 110));
+  CHECK(!pointer(s, 1, UI_POINTER_DOWN, 110));
+  CHECK(!pointer(s, 1, UI_POINTER_UP, 111));
+  CHECK(!pointer(s, 1, UI_POINTER_DOWN, 110));
+  CHECK(!pointer(s, 1, UI_POINTER_CANCEL, 110));
+  CHECK(!pointer(s, 1, UI_POINTER_UP, 110));
+}
 static void component_test(df_store *s) {
   const uint32_t a = DF_TRANSIENT | 100;
   ui_component_fields f = {a, a+1, a+2, a+3, a+4, a+5, a+6, a+7, a+8};
@@ -136,6 +188,166 @@ static void component_test(df_store *s) {
   CHECK(!ui_component_press(&capture, UI_POINTER_DOWN, 101));
   CHECK(ui_component_press(&capture, UI_POINTER_UP, 101) == 101 && !capture);
 }
+static void control_test(df_store *s) {
+  ui_rect r={10,20,300,32};
+  ui_rect left=ui_row(r,4,2,0), right=ui_row(r,4,2,1);
+  CHECK(left.w==148 && right.x==162 && right.h==32);
+  ui_rect top=ui_column(r,2,2,0), bottom=ui_column(r,2,2,1);
+  CHECK(top.h==15 && bottom.y==37 && bottom.w==300);
+  left=ui_split(r,.25f,4,0);
+  right=ui_split(r,.25f,4,1);
+  CHECK(left.w==74 && right.x==88 && right.w==222);
+  CHECK(ui_center(r,100,12).x==110 && ui_inset(r,3).h==26);
+  CHECK(!ui_row(r,4,0,0).w && !ui_row(r,4,2,2).h);
+  CHECK(!ui_column(r,4,0,0).h && !ui_split(r,.25f,4,2).w);
+  CHECK(ui_row(r,4,1,0).w==r.w && ui_column(r,4,1,0).h==r.h);
+  CHECK(!ui_row(r,320,2,0).w && !ui_row(r,320,2,1).w);
+
+  enum { id=120, row=99 };
+  df_match m[UI_BUTTON_FIELDS];
+  df_watch *all=df_watch_query(s,ui_query_controls(m),(df_closure){0});
+  df_watch *only=df_watch_query(s,ui_query_buttons(m),(df_closure){0});
+  df_watch *hits=df_watch_query(s,ui_query_interactive(m),(df_closure){0});
+  df_watch *click=df_watch_query(s,ui_query_activation(m,id),(df_closure){0});
+  CHECK(all && only && hits && click);
+  df_edit e={0};
+  ui_set_button(&e,id,(ui_button){.bounds=r,.label="Play",.enabled=true,.background=33});
+  ui_place_component(&e,&ui_components,121,r,false,"Title");
+  CHECK(df_edit_apply(s,&e)==DF_OK);
+  CHECK(ui_visible(all->result,121) && !ui_visible(only->result,121));
+  CHECK(ui_interactive(hits->result,id) && !ui_visible(hits->result,121));
+  ui_button b=ui_get_button(only->result,id);
+  CHECK(b.bounds.w==300 && b.action==id && b.enabled && b.background==33);
+  CHECK(!b.activated && !b.pressed && !b.hovered && !strcmp(b.label,"Play"));
+  ui_set_label(&e,id,"Resume");
+  ui_set_pressed(&e,id,true);
+  ui_set_hovered(&e,id,true);
+  ui_set_capture(&e,s,row,id);
+  ui_set_interactive(&e,id,false);
+  CHECK(df_edit_apply(s,&e)==DF_OK && ui_captured(s,row)==id);
+  b=ui_get_button(only->result,id);
+  CHECK(!strcmp(b.label,"Resume") && b.enabled && b.hovered && b.pressed && b.background==33);
+  CHECK(!ui_visible(hits->result,id) && ui_visible(all->result,id));
+  ui_set_activated(&e,id,5000000000LL);
+  ui_set_activated(&e,121,12);
+  ui_set_visible(&e,id,false);
+  CHECK(df_edit_apply(s,&e)==DF_OK && !ui_visible(only->result,id));
+  CHECK(df_view_size(click->result)==1 && ui_activated(click->result,id)==5000000000LL);
+  ui_set_visible(&e,id,true);
+  ui_set_interactive(&e,id,true);
+  ui_set_enabled(&e,id,false);
+  CHECK(df_edit_apply(s,&e)==DF_OK && ui_visible(hits->result,id));
+  CHECK(!ui_interact_button(s,&e,row,UI_POINTER_UP,id,101));
+  CHECK(df_edit_apply(s,&e)==DF_OK && !ui_captured(s,row));
+  CHECK(!ui_pressed(only->result,id) && !ui_hovered(only->result,id));
+  CHECK(ui_activated(only->result,id)==5000000000LL && !ui_enabled(only->result,id));
+  ui_set_enabled(&e,id,true);
+  CHECK(df_edit_apply(s,&e)==DF_OK);
+  CHECK(!ui_interact_button(s,&e,row,UI_POINTER_DOWN,id,102));
+  CHECK(df_edit_apply(s,&e)==DF_OK && ui_pressed(only->result,id));
+  ui_set_label(&e,id,"Start");
+  CHECK(df_edit_apply(s,&e)==DF_OK && ui_pressed(only->result,id));
+  CHECK(ui_interact_button(s,&e,row,UI_POINTER_UP,id,103)==id);
+  CHECK(df_edit_apply(s,&e)==DF_OK && ui_activated(click->result,id)==103);
+  CHECK(!ui_pressed(only->result,id) && ui_hovered(only->result,id));
+  df_edit_free(&e);
+  df_watch_remove(s,&all);
+  df_watch_remove(s,&only);
+  df_watch_remove(s,&hits);
+  df_watch_remove(s,&click);
+}
+/* The offscreen scene needs label metrics but no window or GPU. */
+static const char *painted;
+bool ui_text(ui_label *out, const char *text, float font, float scale, float w, float h) {
+  CHECK(text && font>0 && scale>0 && w>0 && h>0);
+  painted=text;
+  *out=(ui_label){.view=1,.w=w,.h=font,.content_width=w};
+  return true;
+}
+static void value_controls_test(df_store *s) {
+  enum { row=151, sound=152, gain=153, search=154 };
+  df_match m[UI_CONTROL_FIELDS];
+  df_watch *controls=df_watch_query(s,ui_query_controls(m),(df_closure){0});
+  CHECK(controls);
+  df_edit e={0};
+  ui_toggle t={.bounds={5,5,40,22},.enabled=true};
+  ui_slider g={.bounds={10,40,100,22},.min=-10,.max=30,.enabled=true};
+  ui_input q={.bounds={5,80,150,30},.placeholder="Search",.enabled=true};
+  ui_set_checked(&e,sound,true);
+  ui_set_value(&e,gain,25);
+  ui_set_toggle(&e,sound,t);
+  ui_set_slider(&e,gain,g);
+  ui_set_input(&e,search,q);
+  CHECK(df_edit_apply(s,&e)==DF_OK);
+  CHECK(ui_get_toggle(controls->result,sound).checked);
+  CHECK(ui_get_slider(controls->result,gain).value==25);
+  ui_input_style style={.fill=1,.ink=2,.placeholder=3,.font=13,.scale=2,.padding=4};
+  ui_scene scene={0};
+  ui_canvas c=ui_begin_scene(&scene,(ui_rect){0,0,300,160});
+  ui_draw_input(c,ui_get_input(controls->result,search),style);
+  CHECK(painted && !strcmp(painted,"Search"));
+  CHECK(ui_interact_input(&e,controls->result,search,"café"));
+  q.bounds.w=190;
+  ui_set_input(&e,search,q);
+  CHECK(df_edit_apply(s,&e)==DF_OK);
+  CHECK(!ui_interact_input(&e,controls->result,search,"café"));
+  CHECK(!ui_interact_input(&e,controls->result,0,"lost focus"));
+  ui_input got=ui_get_input(controls->result,search);
+  CHECK(got.bounds.w==190 && !strcmp(got.text,"café"));
+  ui_draw_input(c,got,style);
+  CHECK(!strcmp(painted,"café"));
+  ui_set_enabled(&e,search,false);
+  CHECK(df_edit_apply(s,&e)==DF_OK && !ui_interact_input(&e,controls->result,search,"disabled"));
+
+  for (int cancel=1;cancel>=0;--cancel) {
+    ui_interact_button(s,&e,row,UI_POINTER_DOWN,sound,4);
+    CHECK(df_edit_apply(s,&e)==DF_OK);
+    ui_set_toggle(&e,sound,t);
+    CHECK(df_edit_apply(s,&e)==DF_OK && ui_pressed(controls->result,sound));
+    if (cancel) {
+      ui_interact_button(s,&e,row,UI_POINTER_CANCEL,0,5);
+      CHECK(df_edit_apply(s,&e)==DF_OK);
+    }
+    uint32_t activated=ui_interact_button(s,&e,row,UI_POINTER_UP,sound,6);
+    CHECK(ui_interact_toggle(&e,controls->result,activated)==!cancel);
+    CHECK(df_edit_apply(s,&e)==DF_OK && ui_get_toggle(controls->result,sound).checked==cancel);
+  }
+  ui_interact_button(s,&e,row,UI_POINTER_DOWN,gain,7);
+  CHECK(ui_interact_slider(s,&e,row,controls->result,gain,UI_POINTER_DOWN,gain,60));
+  CHECK(df_edit_apply(s,&e)==DF_OK && ui_get_slider(controls->result,gain).value==10);
+  g.bounds.w=130;
+  ui_set_slider(&e,gain,g);
+  CHECK(df_edit_apply(s,&e)==DF_OK && ui_captured(s,row)==gain);
+  CHECK(ui_get_slider(controls->result,gain).value==10 && ui_pressed(controls->result,gain));
+  ui_interact_button(s,&e,row,UI_POINTER_MOVE,0,8);
+  CHECK(ui_interact_slider(s,&e,row,controls->result,gain,UI_POINTER_MOVE,0,220));
+  CHECK(df_edit_apply(s,&e)==DF_OK && ui_get_slider(controls->result,gain).value==30);
+  ui_interact_button(s,&e,row,UI_POINTER_UP,0,9);
+  CHECK(ui_interact_slider(s,&e,row,controls->result,gain,UI_POINTER_UP,0,-34));
+  CHECK(df_edit_apply(s,&e)==DF_OK && !ui_captured(s,row));
+  CHECK(ui_get_slider(controls->result,gain).value==-10);
+  CHECK(!ui_interact_slider(s,&e,row,controls->result,gain,UI_POINTER_MOVE,gain,50));
+  ui_set_enabled(&e,gain,false);
+  CHECK(df_edit_apply(s,&e)==DF_OK);
+  ui_interact_button(s,&e,row,UI_POINTER_DOWN,gain,10);
+  CHECK(!ui_interact_slider(s,&e,row,controls->result,gain,UI_POINTER_DOWN,gain,70));
+  CHECK(df_edit_apply(s,&e)==DF_OK && !ui_captured(s,row));
+  ui_track_style track={1,2,3};
+  size_t n=scene.count;
+  ui_draw_slider(c,ui_get_slider(controls->result,gain),track);
+  CHECK(scene.count>n);
+  n=scene.count;
+  ui_draw_toggle(c,ui_get_toggle(controls->result,sound),track);
+  CHECK(scene.count>n && !scene.failed);
+  ui_free_scene(&scene);
+  g.max=g.min;
+  ui_set_slider(&e,gain,g);
+  CHECK(df_edit_apply(s,&e)==DF_ERROR);
+  CHECK(ui_get_slider(controls->result,gain).max==30);
+  df_watch_remove(s,&controls);
+  df_edit_free(&e);
+}
+
 int main(void) {
   char path[] = "/tmp/drawdo-walk-XXXXXX";
   CHECK(mkdtemp(path));
@@ -144,6 +356,9 @@ int main(void) {
   CHECK(s);
   linked_test(s);
   component_test(s);
+  button_test(s);
+  control_test(s);
+  value_controls_test(s);
   df_edit e = {0};
   CHECK(df_edit_set(&e, 9, page_x, df_real(0)) && df_edit_set(&e, 8, page_x, df_real(100)));
   CHECK(df_edit_set(&e, 6, row_y, df_real(0)) && df_edit_set(&e, 5, row_y, df_real(70)));

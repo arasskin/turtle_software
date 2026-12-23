@@ -105,7 +105,7 @@ int df_identity_sign(void *handle, const uint8_t *packet, size_t size, df_buffer
   lb_reader r = {lb_bytes_make(packet + 4, size - 4), false};
   uint32_t request = lb_read_u32(&r), channel = lb_read_u32(&r);
   uint8_t op = lb_read_u8(&r);
-  if (!request || !channel || (op != 3 && op != 6))
+  if (!request || !channel || !lb_operation_signed(op))
     goto fail;
   lb_bytes pub = lb_read_blob(&r);
   if (pub.size != 32 || crypto_verify32(pub.data, key->public_key))

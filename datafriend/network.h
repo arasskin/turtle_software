@@ -28,6 +28,8 @@ typedef struct df_network_stats {
  * Detach outside pump/callbacks before closing an attached store. */
 typedef void (*df_publication)(void *context, const uint64_t *views, size_t count);
 DF_API df_network *df_network_open(const char *numeric_address, uint16_t port, df_buffer *error);
+/* Opt in before attaching any channels. Requires a presence-capable relay. */
+DF_API bool df_network_enable_presence(df_network *);
 DF_API void df_network_close(void *);
 DF_API uint32_t df_network_push(void *, void *store, void *identity, df_buffer *error);
 DF_API uint32_t df_network_subscribe(void *, void *store, const char *public_key_hex,

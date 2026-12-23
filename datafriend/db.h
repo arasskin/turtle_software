@@ -139,10 +139,11 @@ DF_API df_store *df_namespace_find(df_database *database, const char *name, df_b
 DF_API df_status df_database_close(df_database *database, df_buffer *error);
 /* Opt in once per database. Plain opens preserve the full 32-bit ID space
  * until conversion. Scoped stores retain this setting on subsequent opens.
- * 00 shared, 01 local (durable), 10 transient (memory only), 11 reserved. */
+ * 00 shared, 01 local (durable), 10 transient (memory only), 11 presence (multi-namespace databases only). */
 #define DF_SHARED UINT32_C(0)
 #define DF_LOCAL UINT32_C(0x40000000)
 #define DF_TRANSIENT UINT32_C(0x80000000)
+#define DF_PRESENCE UINT32_C(0xc0000000)
 #define DF_SCOPE_MASK UINT32_C(0xc0000000)
 DF_API df_store *df_store_open_scoped(const df_options *options, df_buffer *error);
 DF_API bool df_store_is_scoped(const df_store *store);

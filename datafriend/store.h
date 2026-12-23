@@ -172,6 +172,8 @@ struct df_store {
   ct_map groups, views, general_routes, fixed_routes, predicate_routes;
   ct_map predicate_attributes; /* uint32 attribute -> ct_map* of route counts. */
   ct_map wildcard, journal, affected;
+  size_t presence_bytes;
+  uint64_t presence_revision; /* RAM only, independent of the durable journal. */
   uint64_t next_view, next_entity, revision, recomputed, journal_floor;
   bool tracking, flushing;
   unsigned notifying;
