@@ -1,0 +1,136 @@
+{
+  "total": 1123,
+  "exceptions": {
+    "both-trapped": [
+      "lacc/struct-padding.c"
+    ],
+    "expected-rejection": [
+      "havoc/havoc1.c",
+      "havoc/havoc10.c",
+      "havoc/havoc12.c",
+      "havoc/havoc13.c",
+      "havoc/havoc2.c",
+      "havoc/havoc3.c",
+      "havoc/havoc4.c",
+      "havoc/havoc5.c",
+      "havoc/havoc6.c",
+      "havoc/havoc7.c",
+      "havoc/havoc8.c",
+      "havoc/havoc9.c",
+      "mir/issue223.mir",
+      "mir/unknown-ret-type.mir",
+      "new/endif.c",
+      "new/fermian-2.c",
+      "new/fermian.c",
+      "new/incomplete-unused-struct.c",
+      "new/issue353.c",
+      "new/issue354.c",
+      "new/issue360.c",
+      "new/issue362.c",
+      "new/issue364.c",
+      "new/issue365.c",
+      "new/issue366-2.c",
+      "new/issue366.c",
+      "new/propcond-2.c",
+      "new/propcond-3.c",
+      "new/propcond-4.c",
+      "new/propset-2.c",
+      "new/propset-3.c",
+      "new/propset-4.c"
+    ],
+    "frontend": [
+      "lacc/bitfield-immediate-bitwise.c",
+      "lacc/bitfield-types.c",
+      "lacc/preprocess-expression.c",
+      "lacc/string-conversion.c",
+      "lacc/vararg-complex-1.c",
+      "lacc/vararg-complex-2.c",
+      "lacc/vararg.c",
+      "new/issue142.c",
+      "new/issue190-1.c",
+      "new/issue441.c",
+      "new/issue456.c",
+      "new/jcall.c"
+    ],
+    "missing-header": [
+      "new/setjmp.c",
+      "new/setjmp2.c"
+    ],
+    "no-main": [
+      "new/issue353-2.c"
+    ],
+    "skip:multi-module": [
+      "new/issue211.c",
+      "new/issue253.c"
+    ],
+    "skip:no-main": [
+      "mir-tests/test1.mir",
+      "mir-tests/test2.mir",
+      "mir-tests/test3.mir",
+      "mir-tests/test4.mir",
+      "mir-tests/test5.mir",
+      "mir-tests/test6.mir",
+      "mir-tests/test7.mir"
+    ],
+    "skip:platform": [
+      "mir/reg.mir",
+      "mir/reg2.mir",
+      "new/issue361.c"
+    ],
+    "skip:upstream-mode": [
+      "mir/property.mir",
+      "new/propcond-5.c",
+      "new/propcond-6.c",
+      "new/propcond-7.c"
+    ],
+    "status-mismatch": [
+      "lacc/initialize.c",
+      "lacc/struct-alignment.c",
+      "lacc/union.c"
+    ],
+    "stdout-mismatch": [
+      "new/bf2.c",
+      "new/block-move-small.c"
+    ],
+    "unsupported": [
+      "lacc/function.c",
+      "lacc/initialize-call.c",
+      "lacc/long-double-function.c",
+      "mir-tests/test10.mir",
+      "mir-tests/test11.mir",
+      "mir-tests/test12.mir",
+      "mir-tests/test13.mir",
+      "mir-tests/test14.mir",
+      "mir-tests/test15.mir",
+      "mir-tests/test16.mir",
+      "mir-tests/test8.mir",
+      "mir-tests/test9.mir",
+      "mir/big-blk-arg2.mir",
+      "mir/issue212.mir",
+      "mir/issue279.mir",
+      "mir/issue424.mir",
+      "mir/issue441.mir",
+      "mir/lref-2.mir",
+      "mir/lref-3.mir",
+      "mir/lref-4.mir",
+      "mir/lref-5.mir",
+      "mir/lref.mir",
+      "mir/scan_reserved_name.mir",
+      "new/int128-misc.c",
+      "new/interp.c",
+      "new/issue227-2.c",
+      "new/issue227.c",
+      "new/labval-2.c",
+      "new/labval.c",
+      "new/mul-overflow.c",
+      "new/musttail-deep.c",
+      "new/musttail.c",
+      "new/propcond.c",
+      "new/propset.c",
+      "new/ssa.c",
+      "new/sub-overflow.c",
+      "new/va-ld-stack.c",
+      "new/va-struct-args.c"
+    ]
+  }
+}

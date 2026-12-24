@@ -7,6 +7,7 @@ synchronization between clients.
 
 | Directory | Contents |
 | --- | --- |
+| [mir/](mir/browser/README.md) | MIR fork with a browser WebAssembly backend, isolated compiled workspaces and differential tests |
 | [drawdo/](drawdo/README.md) | C99 canvas, native services and build and reload tools |
 | [examples/curves/](examples/curves/README.md) | Mac desktop example with state-preserving reload |
 | [third_party/sokol/](third_party/sokol/) | Sokol application, graphics, glue and logging headers |

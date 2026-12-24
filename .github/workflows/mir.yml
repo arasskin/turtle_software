@@ -1,0 +1,81 @@
+name: MIR browser compiler
+
+on:
+  push:
+    paths: ['mir/**', '.github/workflows/mir.yml']
+  pull_request:
+    paths: ['mir/**', '.github/workflows/mir.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build and test native MIR
+        run: |
+          cmake -S mir -B mir/build/native -DCMAKE_BUILD_TYPE=Release
+          cmake --build mir/build/native -j 3
+          ctest --test-dir mir/build/native --timeout 120 --output-on-failure --no-tests=error
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: mir
+    env:
+      JOBS: 3
+      TIMEOUT_MS: 10000
+      VERBOSE: 1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install Emscripten and locate Chrome
+        run: |
+          echo "CHROME=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          google-chrome --version
+          git clone --depth 1 --branch 6.0.13 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          cd "$RUNNER_TEMP/emsdk"
+          test "$(git rev-parse HEAD)" = 35659964bc2762fffec0d257997fb61475f765b7
+          ./emsdk install 6.0.13
+          ./emsdk activate 6.0.13
+          echo "$PWD/upstream/emscripten" >> "$GITHUB_PATH"
+          echo "EM_CONFIG=$PWD/.emscripten" >> "$GITHUB_ENV"
+          echo "WASM_CLANG=$PWD/upstream/bin/clang" >> "$GITHUB_ENV"
+      - name: Build compiler and guest
+        run: |
+          mkdir -p build
+          cp browser/package*.json build/
+          npm ci --prefix build --ignore-scripts --no-audit --no-fund
+          emcc --version
+          sh browser/build.sh
+      - name: Check regressions, isolation and upstream outcomes
+        run: |
+          node browser/tests/run.mjs regression
+          node browser/tests/run.mjs upstream --baseline
+          node browser/tests/run.mjs abi
+      - name: Compare Csmith checksums with Clang
+        run: |
+          sh browser/tests/csmith.sh
+          COUNT=32 node browser/tests/run.mjs csmith
+      - name: Compare bounded programs with Clang
+        run: |
+          export COUNT=1024 SEED=1
+          if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            COUNT=100000
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            SEED=$(( (GITHUB_RUN_NUMBER % 40000) * COUNT + 1 ))
+          fi
+          echo "SEED=$SEED COUNT=$COUNT"
+          node browser/tests/run.mjs bounded
