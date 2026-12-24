@@ -4,6 +4,24 @@ In some environments, memory cannot / should not directly be managed by calls to
 
 Calling `MIR_context_t MIR_init (void)` instead without passing custom allocators will default to using the standard functions `malloc`, `free`, ..., as well as the operating systems default routines for memory mapping and protection.
 
+### Native program data
+
+`MIR_init3(alloc, code_alloc, data_alloc)` lets an embedding application
+allocate loaded data sections and literals referenced by generated instructions
+separately from compiler memory. A null argument selects that allocator's
+default. The existing `MIR_init2(alloc, code_alloc)` uses `alloc` for both
+compiler memory and program data. Normal `MIR_finish` releases both through
+their respective allocators and unmaps code. When transferring a module with
+`MIR_change_module_ctx`, both contexts must use compatible compiler and data
+allocators because the transfer reuses existing allocations.
+
+A single-program native worker can use a disposable arena for `alloc`. After
+eager linking, save the entry points and data addresses, finish the generator
+and destroy the arena. This invalidates the context and all MIR handles.
+Keep executable mappings and program data alive until process exit. This
+pattern requires eager native compilation, with no interpreter, deferred
+generation or further MIR calls, including `MIR_finish`.
+
 ## User Guide
 
 The following sections are intended for users of MIR as a library. If you want to contribute to MIR directly, take a look at [the developer guide](#developer-guide).

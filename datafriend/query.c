@@ -587,7 +587,7 @@ static bool direct(df_store *s, df_query_spec spec, uint64_t *id, df_writer *sav
         size_t length_at = key.size;
         df_u32(&key, 0);
         offsets[i][j] = key.size;
-        if (!df_encode_value(&key, input[j].value)) {
+        if (!df_encode_value(&key, input[j].value, df_value_limit(df_storage(s, m.attribute)))) {
           df_fail(s, "invalid value or out of memory");
           goto done;
         }

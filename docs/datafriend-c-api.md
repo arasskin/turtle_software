@@ -32,6 +32,12 @@ The remaining high-bit combination is reserved. `df_store_is_scoped(db)`
 checks the active mode. Check it before writing private attributes to an
 existing handle. An unconverted store treats the full ID space as shared.
 
+Use `DF_LOCAL_VALUE_MAX` for the encoded size of local and transient
+values and `DF_PUBLISHED_VALUE_MAX` for all others. Subtract five bytes
+for the text or binary payload limit. A plain store checks the published
+limit at apply time even if the edit builder interpreted high attribute
+bits as local. Presence also has a 64 KiB limit on the complete image.
+
 An entity ID and an attribute ID are both uint32. Together they identify one
 value. Applications define their own stable nonzero uint32 attribute IDs; Datafriend
 stores and queries the numbers without a semantic dictionary. Zero is reserved.
@@ -194,7 +200,8 @@ df_store_close(calendar, &error);
   handle independently. The binary `df_call` interface is local to the host.
 - For unrestricted connections the host passes a read-only shared memory descriptor over the socket.
   The default arena is 64 MiB per database. Its size is fixed independently
-  of the AELMDB map. Slots are reused in powers of two from 16 B to 64 KiB.
+  of the AELMDB map. Slots are reused in powers of two from 16 B to 16 MiB.
+  Each slot includes one trailing byte after the encoded value.
   Size the arena for current values, pending edits and retained versions.
   Allocation can fail if its size class runs out of space. Protocol frames
   have a 64 MiB limit.

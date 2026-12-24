@@ -1,5 +1,5 @@
 #include "text_cache.h"
-static uint64_t key_hash(const char *text, float pixels, float ratio, int width, int height) {
+static uint64_t key_hash(cache_font font, const char *text, float pixels, float ratio, int width, int height) {
   uint64_t h = UINT64_C(14695981039346656037);
   for (const unsigned char *s = (const unsigned char *)text; *s; s++) {
     h ^= *s;
@@ -17,7 +17,9 @@ static uint64_t key_hash(const char *text, float pixels, float ratio, int width,
   h ^= (uint32_t)width;
   h *= UINT64_C(1099511628211);
   h ^= (uint32_t)height;
-  return h;
+  h = (h ^ font.style) * UINT64_C(1099511628211);
+  memcpy(&bits, &font.scale, 4);
+  return h ^ bits;
 }
 void cache_init(text_cache *c, size_t budget, size_t limit, void (*release)(cache_resource *)) {
   *c = (text_cache){0};
@@ -45,13 +47,14 @@ static void prepend(text_cache *c, cache_entry *e) {
     c->last = e;
   c->first = e;
 }
-cache_resource *cache_find(text_cache *c, const char *text, float pixels, float ratio, int width,
+cache_resource *cache_find_font(text_cache *c, cache_font font, const char *text, float pixels, float ratio, int width,
                            int height) {
   if (!c->bucket_count)
     return NULL;
-  uint64_t hash = key_hash(text, pixels, ratio, width, height);
+  uint64_t hash = key_hash(font, text, pixels, ratio, width, height);
   for (cache_entry *e = c->buckets[hash & (c->bucket_count - 1)]; e; e = e->hash_next)
-    if (e->hash == hash && e->pixels == pixels && e->ratio == ratio && e->width == width &&
+    if (e->hash == hash && e->font.style == font.style && e->font.scale == font.scale &&
+         e->pixels == pixels && e->ratio == ratio && e->width == width &&
         e->height == height && !strcmp(e->text, text)) {
       if (c->temporary && e->frame == c->frame)
         return &e->resource;
@@ -97,9 +100,9 @@ static bool grow(text_cache *c) {
   c->bucket_count = n;
   return true;
 }
-cache_resource *cache_insert(text_cache *c, const char *text, float pixels, float ratio, int width,
+cache_resource *cache_insert_font(text_cache *c, cache_font font, const char *text, float pixels, float ratio, int width,
                              int height, size_t bytes, cache_build build, void *ctx) {
-  cache_resource *hit = cache_find(c, text, pixels, ratio, width, height);
+  cache_resource *hit = cache_find_font(c, font, text, pixels, ratio, width, height);
   if (hit)
     return hit;
   if (bytes > c->budget - c->pinned_bytes || c->pinned_count >= c->limit || !grow(c))
@@ -126,7 +129,8 @@ cache_resource *cache_insert(text_cache *c, const char *text, float pixels, floa
     return NULL;
   }
   memcpy(e->text, text, n + 1);
-  e->hash = key_hash(text, pixels, ratio, width, height);
+  e->hash = key_hash(font, text, pixels, ratio, width, height);
+  e->font = font;
   e->pixels = pixels;
   e->ratio = ratio;
   e->width = width;
@@ -172,4 +176,13 @@ void cache_clear(text_cache *c) {
   c->buckets = NULL;
   c->bucket_count = 0;
   cache_end_frame(c);
+}
+
+cache_resource *cache_find(text_cache *c, const char *text, float pixels, float ratio, int width,
+                           int height) {
+  return cache_find_font(c, (cache_font){0}, text, pixels, ratio, width, height);
+}
+cache_resource *cache_insert(text_cache *c, const char *text, float pixels, float ratio, int width,
+                             int height, size_t bytes, cache_build build, void *ctx) {
+  return cache_insert_font(c, (cache_font){0}, text, pixels, ratio, width, height, bytes, build, ctx);
 }

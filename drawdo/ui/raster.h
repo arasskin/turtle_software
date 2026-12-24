@@ -33,4 +33,7 @@ bool text_raster_init(void);
 bool text_raster_render(const char *, float, int width, int height, bool alternate, float ratio,
                         text_bitmap *);
 void text_raster_shutdown(void);
+
+#include "font.h"
+bool text_raster_styled(const char *, ui_font, float scale, int width, int height, text_bitmap *);
 #endif

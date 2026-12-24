@@ -3,13 +3,18 @@
 #if TARGET_OS_OSX
 #import <AppKit/AppKit.h>
 #include "sokol/sokol_app.h"
+#include "font_apple.h"
 #else
 #import <UIKit/UIKit.h>
 #endif
 bool text_raster_init(void) { return true; }
-void text_raster_shutdown(void) {}
-bool text_raster_render(const char *text, float pixels, int width, int height, bool alternate, float ratio,
-                        text_bitmap *out) {
+void text_raster_shutdown(void) {
+#if TARGET_OS_OSX
+  text_font_shutdown();
+#endif
+}
+static bool render(const char *text, ui_font font, float raster_scale, int width, int height,
+                   bool alternate, float ratio, text_bitmap *out) {
   memset(out, 0, sizeof(*out));
   @autoreleasepool {
     NSString *string = [[NSString alloc] initWithBytes:text
@@ -23,22 +28,20 @@ bool text_raster_render(const char *text, float pixels, int width, int height, b
     /* TextKit chooses optical font metrics in points. Making a font at the pixel
      * size changes its glyph widths; drawing it smaller later cannot undo that. */
 #if TARGET_OS_OSX
-    CGFloat raster_scale = sapp_dpi_scale();
-    NSFont *face = alternate ? [NSFont fontWithName:@"Dekko" size:pixels / raster_scale] : nil;
-    NSDictionary *attrs = @{
-      NSFontAttributeName : face ?: [NSFont systemFontOfSize:pixels / raster_scale],
-      // Core Graphics adjusts antialiased coverage for the foreground even
-      // on alpha-only surfaces. White makes a dark tinted label too heavy.
-      // Blue gives the same coverage as black and marks tintable glyphs
-      // separately from the black details in color emoji.
-      NSForegroundColorAttributeName : color ? NSColor.blueColor : NSColor.blackColor,
-      NSParagraphStyleAttributeName : paragraph
-    };
+    NSDictionary *base = text_font_attributes(font, paragraph);
+    if (!base) return false;
+    NSMutableDictionary *attrs = [base mutableCopy];
+    if (alternate) {
+      NSFont *dekko = [NSFont fontWithName:@"Dekko" size:font.size];
+      if (dekko) attrs[NSFontAttributeName] = dekko;
+    }
+    // Blue has the coverage of black but distinguishes tintable glyphs
+    // from the black details in color emoji.
+    attrs[NSForegroundColorAttributeName] = color ? NSColor.blueColor : NSColor.blackColor;
 #else
-    CGFloat raster_scale = UIScreen.mainScreen.scale;
-    UIFont *face = alternate ? [UIFont fontWithName:@"Dekko" size:pixels / raster_scale] : nil;
+    UIFont *face = alternate ? [UIFont fontWithName:@"Dekko" size:font.size] : nil;
     NSDictionary *attrs = @{
-      NSFontAttributeName : face ?: [UIFont systemFontOfSize:pixels / raster_scale],
+      NSFontAttributeName : face ?: [UIFont systemFontOfSize:font.size],
       NSForegroundColorAttributeName : color ? UIColor.magentaColor : UIColor.whiteColor,
       NSParagraphStyleAttributeName : paragraph
     };
@@ -120,3 +123,20 @@ bool text_raster_render(const char *text, float pixels, int width, int height, b
     return true;
   }
 }
+
+bool text_raster_render(const char *text, float pixels, int width, int height, bool alternate,
+                        float ratio, text_bitmap *out) {
+#if TARGET_OS_OSX
+  float scale = sapp_dpi_scale();
+#else
+  float scale = UIScreen.mainScreen.scale;
+#endif
+  return render(text, (ui_font){.size = pixels / scale}, scale, width, height, alternate, ratio, out);
+}
+#if TARGET_OS_OSX
+bool text_raster_styled(const char *text, ui_font font, float scale, int width, int height,
+                        text_bitmap *out) {
+  if (!text || !out || !(scale > 0 && isfinite(scale))) return false;
+  return render(text, font, scale, width, height, false, 1, out);
+}
+#endif

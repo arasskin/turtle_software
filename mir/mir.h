@@ -478,18 +478,26 @@ static inline int MIR_overflow_insn_code_p (MIR_insn_code_t code) {
 extern double _MIR_get_api_version (void);
 extern MIR_context_t _MIR_init (MIR_alloc_t alloc, MIR_code_alloc_t code_alloc);
 
-/* Use only either the following API to create MIR code... */
-static inline MIR_context_t MIR_init2 (MIR_alloc_t alloc, MIR_code_alloc_t code_alloc) {
+extern MIR_context_t _MIR_init3 (MIR_alloc_t alloc, MIR_code_alloc_t code_alloc,
+                                  MIR_alloc_t data_alloc);
+
+/* Separate storage for loaded sections and literals referenced by native code.
+   Each NULL selects the corresponding default allocator. */
+static inline MIR_context_t MIR_init3 (MIR_alloc_t alloc, MIR_code_alloc_t code_alloc,
+                                       MIR_alloc_t data_alloc) {
   if (MIR_API_VERSION != _MIR_get_api_version ()) {
     fprintf (stderr,
              "mir.h header has version %g different from used mir code version %g -- good bye!\n",
              MIR_API_VERSION, _MIR_get_api_version ());
     exit (1);
   }
-  return _MIR_init (alloc, code_alloc);
+  return _MIR_init3 (alloc, code_alloc, data_alloc);
 }
 
-/* ...or this one. */
+static inline MIR_context_t MIR_init2 (MIR_alloc_t alloc, MIR_code_alloc_t code_alloc) {
+  return MIR_init3 (alloc, code_alloc, alloc);
+}
+
 static inline MIR_context_t MIR_init (void) {
   return MIR_init2 (NULL, NULL);
 }

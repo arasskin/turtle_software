@@ -82,14 +82,14 @@ uint64_t df_hash_record(uint64_t key, const void *p, size_t n) {
   return fact_hash(key, df_span(p, n));
 }
 bool df_fact_encode(df_store *s, uint64_t key, df_bytes value, df_writer *w) {
-  if (value.size > 65527)
+  if (value.size > df_value_limit(df_storage(s, key)))
     return df_fail(s, "oversized value");
   df_u64(w, fact_hash(key, value));
   df_append(w, value.data, value.size);
   return df_memory(s, !w->failed);
 }
 bool df_fact_decode(df_store *s, uint64_t key, df_bytes record, df_bytes *out) {
-  if (record.size < 8 || record.size > 65535)
+  if (record.size < 8 || record.size - 8 > df_value_limit(df_storage(s, key)))
     return df_fail(s, "invalid fact record size");
   *out = df_span(record.data + 8, record.size - 8);
   if (fact_hash(key, *out) != df_integer(record))
@@ -974,7 +974,7 @@ static bool triples(df_store *s, df_reader *r, ct_map *changes, bool add) {
     df_bytes value = df_read_blob(r);
     if (r->failed)
       return df_fail(s, "truncated triples");
-    if (id > UINT32_MAX || !attr || value.size > 65527)
+    if (id > UINT32_MAX || !attr || value.size > df_value_limit(df_storage(s, attr)))
       return df_fail(s, "invalid triple");
     uint64_t key = df_pair_key((uint32_t)id, attr);
     if (add) {
@@ -1003,7 +1003,8 @@ static bool decode_entity(df_store *s, uint64_t id, df_bytes input, ct_map *chan
   for (uint32_t i = 0; i < n; ++i) {
     uint32_t attr = df_read32(&r);
     df_bytes v = df_read_blob(&r);
-    if (!attr || df_storage(s, attr) != DF_SHARED || v.size > 65527 || (i && attr <= previous))
+    if (!attr || df_storage(s, attr) != DF_SHARED || v.size > DF_PUBLISHED_VALUE_MAX ||
+        (i && attr <= previous))
       return df_fail(s, "noncanonical entity attributes");
     previous = attr;
     if (!change(s, changes, df_pair_key((uint32_t)id, attr), v, true))
@@ -1306,7 +1307,8 @@ static bool edit_append(df_edit *e, uint32_t entity, uint32_t attribute, df_valu
   size_t offset = e->size;
   if (op == EDIT_SET || op == EDIT_RETRACT) {
     df_writer w = {e->data, e->size, e->bytes_capacity, false};
-    bool ok = df_encode_value(&w, value);
+    /* Edits can be built before the destination store is known. */
+    bool ok = df_encode_value(&w, value, df_value_limit(attribute & DF_SCOPE_MASK));
     e->data = w.data;
     e->size = w.size;
     e->bytes_capacity = w.capacity;
@@ -1408,6 +1410,10 @@ df_status df_edit_apply_except(df_store *s, df_edit *e, const uint64_t *handled,
     edit_item item = ((edit_item *)e->items)[i];
     uint64_t key = df_pair_key(item.entity, item.attribute);
     df_bytes bytes = df_span(e->data ? e->data + item.offset : NULL, item.size);
+    if (bytes.size > df_value_limit(df_storage(s, key))) {
+      df_fail(s, "oversized value");
+      goto done;
+    }
     if (item.op == EDIT_DELETE) {
       for (size_t a = 0; a < s->columns.size; ++a) {
         key = df_pair_key(item.entity, (uint32_t)s->columns.items[a].key);

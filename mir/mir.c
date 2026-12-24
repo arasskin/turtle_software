@@ -32,7 +32,7 @@ struct MIR_context {
   struct gen_ctx *gen_ctx;     /* should be the 1st member */
   struct c2mir_ctx *c2mir_ctx; /* should be the 2nd member */
   MIR_error_func_t error_func;
-  MIR_alloc_t alloc;
+  MIR_alloc_t alloc, data_alloc;
   MIR_code_alloc_t code_alloc;
   int func_redef_permission_p;        /* when true loaded func can be redfined lately */
   VARR (size_t) * insn_nops;          /* constant after initialization */
@@ -741,6 +741,10 @@ static void hard_reg_name_finish (MIR_context_t ctx);
 #endif
 
 MIR_context_t _MIR_init (MIR_alloc_t alloc, MIR_code_alloc_t code_alloc) {
+  return _MIR_init3 (alloc, code_alloc, alloc);
+}
+
+MIR_context_t _MIR_init3 (MIR_alloc_t alloc, MIR_code_alloc_t code_alloc, MIR_alloc_t data_alloc) {
   MIR_context_t ctx;
 
   if (alloc == NULL) alloc = &default_alloc;
@@ -762,6 +766,7 @@ MIR_context_t _MIR_init (MIR_alloc_t alloc, MIR_code_alloc_t code_alloc) {
   for (MIR_insn_code_t c = 0; c < MIR_INVALID_INSN; c++) mir_assert (c == insn_descs[c].code);
 #endif
   ctx->alloc = alloc;
+  ctx->data_alloc = data_alloc == NULL ? &default_alloc : data_alloc;
   ctx->code_alloc = code_alloc;
   error_func = default_error;
   func_redef_permission_p = FALSE;
@@ -821,6 +826,12 @@ static void remove_func_insns (MIR_context_t ctx, MIR_item_t func_item,
   }
 }
 
+/* Native backends can embed the address of a temporary constant's u.els
+   directly in generated instructions, bypassing its loaded section. */
+static MIR_alloc_t literal_alloc (MIR_context_t ctx, const char *name) {
+  return name != NULL && _MIR_reserved_ref_name_p (ctx, name) ? ctx->data_alloc : ctx->alloc;
+}
+
 static void remove_item (MIR_context_t ctx, MIR_item_t item) {
   switch (item->item_type) {
   case MIR_func_item:
@@ -839,23 +850,23 @@ static void remove_item (MIR_context_t ctx, MIR_item_t item) {
   case MIR_export_item:
   case MIR_forward_item: break;
   case MIR_data_item:
-    if (item->addr != NULL && item->section_head_p) MIR_free (ctx->alloc, item->addr);
-    MIR_free (ctx->alloc, item->u.data);
+    if (item->addr != NULL && item->section_head_p) MIR_free (ctx->data_alloc, item->addr);
+    MIR_free (literal_alloc (ctx, item->u.data->name), item->u.data);
     break;
   case MIR_ref_data_item:
-    if (item->addr != NULL && item->section_head_p) MIR_free (ctx->alloc, item->addr);
+    if (item->addr != NULL && item->section_head_p) MIR_free (ctx->data_alloc, item->addr);
     MIR_free (ctx->alloc, item->u.ref_data);
     break;
   case MIR_lref_data_item:
-    if (item->addr != NULL && item->section_head_p) MIR_free (ctx->alloc, item->addr);
+    if (item->addr != NULL && item->section_head_p) MIR_free (ctx->data_alloc, item->addr);
     MIR_free (ctx->alloc, item->u.lref_data);
     break;
   case MIR_expr_data_item:
-    if (item->addr != NULL && item->section_head_p) MIR_free (ctx->alloc, item->addr);
+    if (item->addr != NULL && item->section_head_p) MIR_free (ctx->data_alloc, item->addr);
     MIR_free (ctx->alloc, item->u.expr_data);
     break;
   case MIR_bss_item:
-    if (item->addr != NULL && item->section_head_p) MIR_free (ctx->alloc, item->addr);
+    if (item->addr != NULL && item->section_head_p) MIR_free (ctx->data_alloc, item->addr);
     MIR_free (ctx->alloc, item->u.bss);
     break;
   default: mir_assert (FALSE);
@@ -1181,7 +1192,7 @@ MIR_item_t MIR_new_data (MIR_context_t ctx, const char *name, MIR_type_t el_type
     MIR_get_error_func (ctx) (MIR_wrong_type_error, "wrong type in data %s", name);
   }
   el_len = _MIR_type_size (ctx, el_type);
-  item->u.data = data = MIR_malloc (ctx->alloc, sizeof (struct MIR_data) + el_len * nel);
+  item->u.data = data = MIR_malloc (literal_alloc (ctx, name), sizeof (struct MIR_data) + el_len * nel);
   if (data == NULL) {
     MIR_free (ctx->alloc, item);
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for creation of data %s",
@@ -1854,7 +1865,7 @@ static MIR_item_t load_bss_data_section (MIR_context_t ctx, MIR_item_t item, int
         break;
     if (section_size % 8 != 0)
       section_size += 8 - section_size % 8; /* we might use 64-bit copying of data */
-    if ((item->addr = MIR_malloc (ctx->alloc, section_size)) == NULL) {
+    if ((item->addr = MIR_malloc (ctx->data_alloc, section_size)) == NULL) {
       name = MIR_item_name (ctx, item);
       MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory to allocate data/bss %s",
                                 name == NULL ? "" : name);

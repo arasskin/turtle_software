@@ -145,6 +145,10 @@ DF_API df_status df_database_close(df_database *database, df_buffer *error);
 #define DF_TRANSIENT UINT32_C(0x80000000)
 #define DF_PRESENCE UINT32_C(0xc0000000)
 #define DF_SCOPE_MASK UINT32_C(0xc0000000)
+/* Limits on encoded values. Text and binary payloads use five bytes for framing.
+ * Unscoped stores always use the published limit, regardless of attribute bits. */
+#define DF_PUBLISHED_VALUE_MAX 65527u
+#define DF_LOCAL_VALUE_MAX ((1u << 24) - 1u) /* one trailing byte in a 16 MiB arena slot */
 DF_API df_store *df_store_open_scoped(const df_options *options, df_buffer *error);
 DF_API bool df_store_is_scoped(const df_store *store);
 /* Standalone stores only. Consumes unless still attached to a network or called from a callback. */

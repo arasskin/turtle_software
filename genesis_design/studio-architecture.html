@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Genesis Studio+ · Local architecture</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#17233a;--muted:#546277;--purple:#6242c6;--green:#007563;--line:#d9dfe8}
+body{margin:0;background:#f5f7fa;color:var(--ink);font:17px/1.35 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif}
+main{width:1280px;height:930px;padding:35px 52px 30px;margin:auto}
+h1,h2,h3,p,dl,dt,dd{margin:0}
+svg{display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.flex{display:flex;align-items:center}
+.brand,.small,.label{font:600 13px/1.3 "SFMono-Regular",Menlo,monospace;letter-spacing:1.35px;text-transform:uppercase}
+.brand{color:#4a5367;justify-content:space-between}
+.brand b{font:700 16px/1 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;letter-spacing:1.35px;gap:11px;color:#293453}
+h1{font-size:46px;line-height:1.16;letter-spacing:-1.8px;margin:17px 0 8px;font-weight:690}
+.lead{font-size:19px;letter-spacing:-.15px;color:var(--muted)}
+.host{background:#18263e;color:#fff;border-radius:19px;margin-top:27px;box-shadow:0 5px 12px #1730500a;overflow:hidden}
+.row{display:grid;grid-template-columns:371px 1fr;align-items:center;padding:0 26px;gap:18px}
+.system{height:88px}
+.relay{height:69px;border-top:1px solid #44516a;background:#22344f}
+.row h2{display:flex;align-items:center;gap:15px;font-size:26px;letter-spacing:-.65px;font-weight:640}
+.row p{font-size:18px;color:#e3e9f4;letter-spacing:-.14px}
+.row svg{width:32px;height:32px}
+.system .small{font-size:11px;letter-spacing:1px;padding:5px 8px;color:#cef6e6;background:#274548;border-radius:6px}
+.relay h2{font-size:22px;color:#f2f5fd;letter-spacing:-.37px}
+.relay svg{color:#b8c8ef}
+.relay p{color:#d3deef;font-size:17px}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:24px}
+.channel{display:flex;height:83px;justify-content:center;gap:27px;align-items:center}
+.flow{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:580;letter-spacing:-.12px}
+.flow svg{height:83px;width:16px;stroke-width:2}
+.day{color:var(--purple)}
+.event{color:var(--green)}
+.card{height:310px;border:1px solid #d4dbe6;border-radius:18px;background:white;padding:21px 22px;box-shadow:0 3px 7px #20305506}
+.card h3{font-size:27px;letter-spacing:-.75px;font-weight:650;gap:12px}
+.card h3 svg{width:29px;height:29px;stroke-width:1.85}
+.card h3 .small{margin-left:auto;font-size:12px;color:#66748d}
+.sample{height:111px;margin:18px 0 14px;background:#f4f6fa;border-radius:10px;padding:13px 15px}
+.sample .label{font-size:12px;letter-spacing:1px;color:#5a677f;display:flex;justify-content:space-between;align-items:center}
+.days{display:grid;grid-template-columns:repeat(5,1fr);gap:5px;margin-top:8px}
+.days span{display:grid;text-align:center;padding:4px 0;font-size:20px;font-weight:600;color:#3d4c63}
+.days small{font-size:12px;font-weight:500}
+.days .chosen{background:var(--purple);color:white;border-radius:8px;box-shadow:0 2px 4px #482e9c14}
+.sample .selected{color:var(--purple)}
+.appt{padding:8px 12px;margin-top:9px;font-size:16px;line-height:1.25;letter-spacing:-.2px;font-weight:580;color:#115849;border-radius:3px 8px 8px 3px;background:#d9f1e9;border-left:4px solid #11846c}
+.appt time{font-size:14px;margin-top:2px;display:block;font-weight:480}
+.upcoming{gap:12px;margin-top:12px;font-size:16px;letter-spacing:-.18px;font-weight:600}
+.upcoming time{display:block;color:var(--green);font-size:15px;font-weight:550;margin-top:3px}
+.datebox{border:1px solid #c6d8d6;border-radius:7px;background:#fff;flex:none;width:48px;text-align:center;color:#176855;font-size:22px;line-height:1;padding:6px}
+.datebox small{display:block;font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.7px;margin-bottom:4px}
+dl{font-size:16px;letter-spacing:-.14px}
+dl div{display:grid;grid-template-columns:75px auto;align-items:center;min-height:42px}
+dl div+div{border-top:1px solid #e5e9ef}
+dt{font-size:14px;color:var(--muted);font-weight:550}
+dd{font-weight:540}
+.none{font-weight:400;color:var(--muted)}
+.foot{margin-top:25px;padding-top:22px;border-top:1px solid #cfd7e3;display:grid;grid-template-columns:265px 1fr;gap:15px;align-items:start}
+.foot h2{font-size:23px;letter-spacing:-.65px;font-weight:640;gap:10px}
+.foot h2 svg{color:#566581;width:24px;height:24px}
+.steps{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:18px;letter-spacing:-.25px;font-weight:590}
+.steps svg{width:29px;height:22px;color:#8290a7}
+.foot p{margin-top:9px;font-size:16.5px;color:var(--muted)}
+.foot .left p{font-size:15px}
+.demo{display:none}
+.enhanced .demo{display:inline-flex;align-items:center;justify-content:center;font:600 12px/1 -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:0;text-transform:none;color:#275e54;border:1px solid #b3d5c9;background:#fff;border-radius:6px;height:22px;padding:0 7px;margin:-3px 0;cursor:pointer}
+.demo:hover{background:#d9f1e9}
+.enhanced .days span{cursor:pointer;border-radius:8px}
+.enhanced .days span:not(.chosen):hover{background:#e8e4fa}
+.empty{font-size:16px;color:var(--muted);margin-top:20px}
+[hidden]{display:none!important}
+.scope{font-size:14px;color:#56657c;letter-spacing:.01px;text-align:center;margin-top:23px}
+time{font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+<defs>
+<symbol id="up" viewBox="0 0 16 83"><path d="M8 83V5M2 11l6-7 6 7"/></symbol>
+<symbol id="down" viewBox="0 0 16 83"><path d="M8 0v78m-6-6 6 7 6-7"/></symbol>
+<symbol id="right" viewBox="0 0 30 22"><path d="M1 11h26m-7-7 7 7-7 7"/></symbol>
+</defs>
+</svg>
+<main>
+<header>
+  <div class="brand flex"><b class="flex"><svg width="29" height="28" viewBox="0 0 30 28" stroke="none"><path fill="#9d8bec" d="M1 8 15 0l14 8-14 8Z"/><path fill="#6745cc" d="M1 11l14 8 14-8v5l-14 8-14-8Z"/><path fill="#352577" d="m1 18 14 8 14-8v3l-14 7L1 21Z"/></svg>GENESIS STUDIO+</b><span>Local architecture &nbsp; / &nbsp; First pass</span></div>
+  <h1>One host, three isolated workspaces</h1>
+  <p class="lead">Each workspace runs in its own process, compiles C with MIR 2, draws with DrawDo and owns a Datafriend store.</p>
+</header>
+<section class="host">
+  <div class="row system">
+    <h2><svg viewBox="0 0 32 32"><rect x="2.5" y="4" width="27" height="20" rx="3"/><path d="M3 10h26M7 7h.1M11 7h.1M16 24v4m-6 0h12"/></svg>Genesis host <span class="small">Persistent</span></h2>
+    <p>Keeps the window and GPU alive, routes input and swaps workspace processes.</p>
+  </div>
+  <div class="row relay">
+    <h2><svg viewBox="0 0 32 32"><rect x="11" y="2" width="10" height="8" rx="2"/><path d="M16 10v6M6 21v-5h20v5"/><rect x="2" y="21" width="8" height="8" rx="2"/><rect x="22" y="21" width="8" height="8" rx="2"/></svg>Local Littlebear relay</h2>
+    <p>Owners publish facts. The relay sends updates only to workspaces that follow them.</p>
+  </div>
+</section>
+<div class="cards">
+<section>
+  <div class="channel">
+    <div class="flow day"><svg aria-hidden="true"><use href="#up"/></svg>Selected day</div>
+  </div>
+  <div class="card">
+    <h3 class="flex"><svg viewBox="0 0 30 30"><rect x="2" y="3" width="26" height="24" rx="3"/><path d="M2 10h26M11 10v17M6 6.5h.1"/></svg>Desktop<span class="small">01</span></h3>
+    <div class="sample">
+      <div class="label">December <span class="selected">Selected day</span></div>
+      <div class="days"><span><small>Thu</small>17</span><span><small>Fri</small>18</span><span class="chosen"><small>Sat</small>19</span><span><small>Sun</small>20</span><span><small>Mon</small>21</span></div>
+    </div>
+    <dl><div><dt>Owns</dt><dd>Layout and <span class="day">selected day</span></dd></div><div><dt>Follows</dt><dd class="none">No other workspace</dd></div></dl>
+  </div>
+</section>
+<section>
+  <div class="channel">
+    <div class="flow day"><svg aria-hidden="true"><use href="#down"/></svg>Selected day</div>
+    <div class="flow event"><svg aria-hidden="true"><use href="#up"/></svg>Events</div>
+  </div>
+  <div class="card">
+    <h3 class="flex"><svg viewBox="0 0 30 30"><rect x="3" y="5" width="24" height="22" rx="3"/><path d="M3 12h24M9 2v6m12-6v6M9 17h2m5 0h2m-9 5h2"/></svg>Calendar<span class="small">02</span></h3>
+    <div class="sample">
+      <div class="label"><span class="selected" id="day" aria-live="polite">Saturday, Dec 19</span><button class="demo" type="button">Move +1 hour</button></div>
+      <div class="appt">Design review<time id="source">10:00 – 10:30 AM</time></div>
+      <div class="empty" hidden>No events on this day</div>
+    </div>
+    <dl><div><dt>Owns</dt><dd class="event">Calendar events</dd></div><div><dt>Follows</dt><dd class="day">Desktop for the selected day</dd></div></dl>
+  </div>
+</section>
+<section>
+  <div class="channel">
+    <div class="flow event"><svg aria-hidden="true"><use href="#down"/></svg>Events</div>
+  </div>
+  <div class="card">
+    <h3 class="flex"><svg viewBox="0 0 30 30"><rect x="3" y="3" width="10" height="13" rx="2"/><rect x="17" y="3" width="10" height="8" rx="2"/><rect x="3" y="20" width="10" height="7" rx="2"/><rect x="17" y="15" width="10" height="12" rx="2"/></svg>Dashboard<span class="small">03</span></h3>
+    <div class="sample">
+      <div class="label">Up next <span>Read-only copy</span></div>
+      <div class="upcoming flex"><div class="datebox"><small>Dec</small>19</div><div>Design review<time id="copy" aria-live="polite">10:00 AM · 30 min</time></div></div>
+    </div>
+    <dl><div><dt>Owns</dt><dd>Panel layout</dd></div><div><dt>Follows</dt><dd class="event">Calendar for events</dd></div></dl>
+  </div>
+</section>
+</div>
+<footer class="foot">
+  <div class="left"><h2 class="flex"><svg viewBox="0 0 24 24"><path d="M20 10a8.5 8.5 0 0 0-15-3L3 10m0-6v6h6m-5 4a8.5 8.5 0 0 0 15 3l2-3m0 6v-6h-6"/></svg>Calendar reload</h2><p>Desktop and Dashboard stay live.</p></div>
+  <div>
+    <div class="steps"><span>Compile a replacement</span><svg><use href="#right"/></svg><span>Restore Calendar’s state</span><svg><use href="#right"/></svg><span>Swap after a valid frame</span></div>
+    <p>Only one process can publish as Calendar at a time. If the replacement fails, the old process keeps running.</p>
+  </div>
+</footer>
+<p class="scope">Each follower keeps a local replica of the owner’s shared facts. The arrows show the facts each view uses.</p>
+</main>
+<script>
+const button = document.querySelector('.demo');
+const days = Array.from(document.querySelectorAll('.days span'));
+const names = ['Thursday', 'Friday', 'Saturday', 'Sunday', 'Monday'];
+function selectDay(i) {
+  days.forEach((el, j) => {
+    el.classList.toggle('chosen', i === j);
+    el.setAttribute('aria-pressed', String(i === j));
+  });
+  document.getElementById('day').textContent = names[i] + ', Dec ' + (17+i);
+  document.querySelector('.appt').hidden = button.hidden = i !== 2;
+  document.querySelector('.empty').hidden = i === 2;
+}
+days.forEach((el, i) => {
+  el.setAttribute('role', 'button');
+  el.setAttribute('aria-label', 'Select December ' + (17+i));
+  el.tabIndex = 0;
+  el.addEventListener('click', () => selectDay(i));
+  el.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      selectDay(i);
+    }
+  });
+});
+selectDay(2);
+let moved = false;
+button.addEventListener('click', () => {
+  moved = !moved;
+  document.getElementById('source').textContent = moved ? '11:00 – 11:30 AM' : '10:00 – 10:30 AM';
+  document.getElementById('copy').textContent = moved ? '11:00 AM · 30 min' : '10:00 AM · 30 min';
+  button.textContent = moved ? 'Undo move' : 'Move +1 hour';
+});
+document.body.classList.add('enhanced');
+</script>
+</body>
+</html>

@@ -321,6 +321,14 @@ the same attribute convention. The server receives ordinary shared facts.
 | `DF_TRANSIENT \| id` | No | No |
 | `DF_PRESENCE \| id` | No | Live only, by opt-in |
 
+The encoded value limit follows the attribute's distribution, even when
+the store is offline. `DF_LOCAL` and `DF_TRANSIENT` accept up to
+`DF_LOCAL_VALUE_MAX` (16 MiB minus one byte). Shared, presence and
+unscoped attributes keep `DF_PUBLISHED_VALUE_MAX` (65,527 bytes).
+Subtract five bytes for the type tag and length of text or binary data.
+The presence image limit below also applies. Upgrade all readers before
+writing larger local values. Older builds reject those records on open.
+
 Multi-namespace databases support all four combinations. Standalone scoped
 stores reserve both bits set. Include `spaces.h` to declare a `df_space`
 with lifetime and distribution and bind typed attributes to it. Each pair

@@ -261,6 +261,9 @@ static inline df_box *df_fact_box(df_store *s, df_bytes b) {
 static inline uint32_t df_storage(const df_store *s, uint64_t key) {
   return s->scoped ? (uint32_t)key & DF_SCOPE_MASK : DF_SHARED;
 }
+static inline size_t df_value_limit(uint32_t storage) {
+  return storage == DF_LOCAL || storage == DF_TRANSIENT ? DF_LOCAL_VALUE_MAX : DF_PUBLISHED_VALUE_MAX;
+}
 static inline bool df_fail(df_store *s, const char *message) {
   s->error = message;
   return false;
@@ -298,7 +301,7 @@ bool df_view_encode(df_store *, df_view *, df_writer *);
 bool df_subscribe(df_store *, df_bytes, uint64_t *);
 bool df_subscribe_direct(df_store *, df_query_spec, uint64_t *);
 bool df_query_template(df_store *, df_query_spec, df_writer *);
-bool df_encode_value(df_writer *, df_value);
+bool df_encode_value(df_writer *, df_value, size_t limit);
 void df_notify(df_store *, df_bytes);
 df_watch *df_watch_register(df_store *, df_watch *, df_closure);
 void df_query_release(df_store *, df_query *);

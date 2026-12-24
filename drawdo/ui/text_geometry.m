@@ -1,10 +1,11 @@
 #import <AppKit/AppKit.h>
 #include "text_geometry.h"
+#include "font_apple.h"
 
 // Match text_apple.m. Keep TextKit objects local to the query and the
 // UTF-16 boundary here, so callers only deal in offsets into their text.
-static NSTextStorage *shape(const ui_text_layout *line) {
-  if (!line || !line->text || !line->length || !(line->font > 0 && line->scale > 0 && line->width > 0))
+static NSTextStorage *shape(const ui_styled_text_layout *line) {
+  if (!line || !line->text || !line->length || !(line->font.size > 0 && line->scale > 0 && line->width > 0))
     return nil;
   NSString *s = [[NSString alloc] initWithBytes:line->text length:line->length encoding:NSUTF8StringEncoding];
   if (!s) return nil;
@@ -12,10 +13,9 @@ static NSTextStorage *shape(const ui_text_layout *line) {
   CGFloat height = floor(line->height * scale) / scale;
   NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
   style.lineBreakMode = height > 0 ? NSLineBreakByWordWrapping : NSLineBreakByTruncatingTail;
-  NSTextStorage *storage = [[NSTextStorage alloc] initWithString:s attributes:@{
-    NSFontAttributeName : [NSFont systemFontOfSize:line->font],
-    NSParagraphStyleAttributeName : style
-  }];
+  NSDictionary *attrs = text_font_attributes(line->font, style);
+  if (!attrs) return nil;
+  NSTextStorage *storage = [[NSTextStorage alloc] initWithString:s attributes:attrs];
   NSLayoutManager *layout = [NSLayoutManager new];
   NSTextContainer *box = [[NSTextContainer alloc]
       initWithSize:NSMakeSize(fmax(1, floor(line->width * scale)) / scale, height > 0 ? height : CGFLOAT_MAX)];
@@ -36,7 +36,7 @@ static unsigned bytes(NSString *s, NSUInteger index) {
 static ui_text_range rangeOfBytes(NSString *s, NSRange range) {
   return (ui_text_range){bytes(s,range.location),bytes(s,NSMaxRange(range))};
 }
-static NSUInteger character(const ui_text_layout *line, NSString *s, unsigned offset) {
+static NSUInteger character(const ui_styled_text_layout *line, NSString *s, unsigned offset) {
   if (!offset) return 0;
   if (offset >= line->length) return s.length;
   while (offset && (line->text[offset] & 0xc0) == 0x80) --offset;
@@ -44,7 +44,7 @@ static NSUInteger character(const ui_text_layout *line, NSString *s, unsigned of
   return [s rangeOfComposedCharacterSequenceAtIndex:i].location;
 }
 
-bool ui_get_text_hit(const ui_text_layout *line, float x, float y, ui_text_hit *hit) {
+bool ui_get_styled_text_hit(const ui_styled_text_layout *line, float x, float y, ui_text_hit *hit) {
   @autoreleasepool {
     NSTextStorage *storage = shape(line);
     NSLayoutManager *layout = storage.layoutManagers.firstObject;
@@ -65,7 +65,7 @@ bool ui_get_text_hit(const ui_text_layout *line, float x, float y, ui_text_hit *
   }
 }
 
-bool ui_get_text_caret(const ui_text_layout *line, unsigned offset, ui_rect *caret) {
+bool ui_get_styled_text_caret(const ui_styled_text_layout *line, unsigned offset, ui_rect *caret) {
   @autoreleasepool {
     NSTextStorage *storage = shape(line);
     NSLayoutManager *layout = storage.layoutManagers.firstObject;
@@ -95,7 +95,7 @@ bool ui_get_text_caret(const ui_text_layout *line, unsigned offset, ui_rect *car
   }
 }
 
-unsigned ui_get_text_rects(const ui_text_layout *line, unsigned start, unsigned end,
+unsigned ui_get_styled_text_rects(const ui_styled_text_layout *line, unsigned start, unsigned end,
                            ui_rect *rects, unsigned capacity) {
   @autoreleasepool {
     if (end <= start) return 0;
@@ -119,4 +119,23 @@ unsigned ui_get_text_rects(const ui_text_layout *line, unsigned start, unsigned 
         }];
     return count;
   }
+}
+
+static ui_styled_text_layout systemLayout(const ui_text_layout *line) {
+  if (!line) return (ui_styled_text_layout){0};
+  return (ui_styled_text_layout){line->text, line->length, {.size = line->font},
+                                 line->scale, line->width, line->height};
+}
+bool ui_get_text_hit(const ui_text_layout *line, float x, float y, ui_text_hit *hit) {
+  ui_styled_text_layout styled = systemLayout(line);
+  return ui_get_styled_text_hit(&styled, x, y, hit);
+}
+bool ui_get_text_caret(const ui_text_layout *line, unsigned offset, ui_rect *caret) {
+  ui_styled_text_layout styled = systemLayout(line);
+  return ui_get_styled_text_caret(&styled, offset, caret);
+}
+unsigned ui_get_text_rects(const ui_text_layout *line, unsigned start, unsigned end,
+                           ui_rect *rects, unsigned capacity) {
+  ui_styled_text_layout styled = systemLayout(line);
+  return ui_get_styled_text_rects(&styled, start, end, rects, capacity);
 }

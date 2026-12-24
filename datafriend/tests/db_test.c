@@ -107,6 +107,54 @@ static void local_batches(void) {
   CHECK(df_store_close(s, &err) == DF_OK);
   clean(path);
 }
+static void large_values(void) {
+  char path[] = "/tmp/datafriend-values-XXXXXX";
+  CHECK(mkdtemp(path));
+  df_options opts = {path, "values", DF_BUFFERED, 1 << 26};
+  df_buffer err = {0};
+  df_edit e = {0};
+  df_slice encoded, payload;
+  const uint32_t local = DF_LOCAL | 1, temp = DF_TRANSIENT | 2;
+  const size_t max = DF_LOCAL_VALUE_MAX - 5, published = DF_PUBLISHED_VALUE_MAX - 5;
+  uint8_t *data = calloc(max + 1, 1);
+  CHECK(data);
+  data[max - 1] = 93;
+
+  /* The high bits are ordinary attribute IDs in an unscoped store. */
+  df_store *s = df_store_open(&opts, &err);
+  CHECK(s && df_edit_set(&e, 1, local, df_bytes_value(data, published + 1)));
+  CHECK(df_edit_apply(s, &e) == DF_ERROR && df_store_get(s, 1, local, &encoded) == DF_ABSENT);
+  CHECK(df_store_close(s, &err) == DF_OK);
+
+  s = df_store_open_scoped(&opts, &err);
+  CHECK(s && df_edit_set(&e, 1, local, df_bytes_value(data, max)));
+  CHECK(df_edit_set(&e, 1, temp, df_string((char *)data, 432000)));
+  CHECK(df_edit_apply(s, &e) == DF_OK && df_revision(s) == 0);
+  df_match m = {df_id(1), temp, df_const(df_string((char *)data, 432000)), true};
+  df_view *view = df_query_once(s, (df_query_spec){&m, 1, false});
+  CHECK(view && df_view_size(view) == 1);
+  df_view_release(view);
+  CHECK(!df_edit_set(&e, 1, local, df_bytes_value(data, max + 1)));
+  CHECK(df_edit_apply(s, &e) == DF_ERROR);
+  CHECK(df_edit_set(&e, 1, 1, df_bytes_value(data, published)) && df_edit_apply(s, &e) == DF_OK);
+  uint32_t attrs[] = {1, DF_PRESENCE | 1};
+  for (unsigned i = 0; i < 2; ++i) {
+    CHECK(df_edit_unset(&e, 1, local));
+    CHECK(!df_edit_set(&e, 1, attrs[i], df_bytes_value(data, published + 1)));
+    CHECK(df_edit_apply(s, &e) == DF_ERROR && df_revision(s) == 1);
+  }
+  CHECK(df_store_close(s, &err) == DF_OK);
+  s = df_store_open(&opts, &err);
+  CHECK(s && df_store_get(s, 1, temp, &encoded) == DF_ABSENT);
+  CHECK(df_store_get(s, 1, local, &encoded) == DF_OK && df_value_bytes(encoded, &payload) == DF_OK);
+  CHECK(payload.size == max && !memcmp(payload.data, data, max));
+  CHECK(df_edit_retract(&e, 1, local, df_bytes_value(data, max)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_store_get(s, 1, local, &encoded) == DF_ABSENT);
+  df_edit_free(&e);
+  free(data);
+  CHECK(df_store_close(s, &err) == DF_OK);
+  clean(path);
+}
 static void scoped_facts(void) {
   char path[] = "/tmp/datafriend-scopes-XXXXXX";
   CHECK(mkdtemp(path));
@@ -582,6 +630,7 @@ int main(void) {
   propagation();
   ranges();
   moving_ranges();
+  large_values();
   scoped_facts();
   local_batches();
   char path[] = "/tmp/datafriend-db-XXXXXX";

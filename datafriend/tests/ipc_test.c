@@ -107,6 +107,13 @@ static void local_namespaces(df_database *db, df_store *s) {
   CHECK(!w && !df_store_watch_count(a) && !df_store_watch_count(b));
   df_edit_free(&e);
 }
+static const uint8_t large[432000] = {17, [431999] = 93};
+static void check_large(df_view *view) {
+  df_slice encoded, payload;
+  CHECK(df_view_get(view, 1, DF_LOCAL | 2, &encoded) == DF_OK);
+  CHECK(df_value_bytes(encoded, &payload) == DF_OK && payload.size == sizeof large);
+  CHECK(!memcmp(payload.data, large, sizeof large));
+}
 static void writer(int fd, int sync) {
   df_store *s = connect_store(fd, "calendar");
   df_buffer err = {0};
@@ -165,6 +172,7 @@ static void writer(int fd, int sync) {
   uint8_t big[49152] = {0};
   big[sizeof big - 1] = 93;
   CHECK(df_edit_set(&e, 2, 1, df_bytes_value(big, sizeof big)));
+  CHECK(df_edit_set(&e, 1, DF_LOCAL | 2, df_bytes_value(large, sizeof large)));
   CHECK(df_edit_set(&e, 1, 1, df_string_z("changed")));
   CHECK(df_edit_set(&e, 1, 2, df_int(45)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(c.calls == 2 && number(range->result, 1, 2) == 46);
@@ -205,7 +213,10 @@ static void reader(int fd, int sync) {
   wait_peer(sync);
   CHECK(!strcmp(df_view_text_z(all->result, 1, 1), "initial"));
   CHECK(df_store_poll(other) == DF_OK);
-  CHECK(df_view_size(all->result) == 1 && !strcmp(df_view_text_z(all->result, 1, 1), "final"));
+  check_large(all->result);
+  CHECK(df_view_get(all->result, 1, DF_LOCAL | 2, &a) == DF_OK);
+  CHECK(df_store_get(other, 1, DF_LOCAL | 2, &b) == DF_OK && a.data == b.data);
+  CHECK(df_view_size(all->result) == 2 && !strcmp(df_view_text_z(all->result, 1, 1), "final"));
   CHECK(!strcmp(df_view_text_z(old, 1, 1), "initial"));
   df_edit e = {0};
   CHECK(df_edit_unset(&e, 1, 1) && df_edit_apply(other, &e) == DF_ERROR);
@@ -249,6 +260,7 @@ static void restricted(int fd, int sync) {
   df_edit_free(&e);
   df_watch *watch = df_watch_query(s, (df_query_spec){.all = true}, (df_closure){0});
   CHECK(watch && !strcmp(df_view_text_z(watch->result, 1, 1), "final"));
+  check_large(watch->result);
   e = (df_edit){0};
   CHECK(df_edit_set(&e, 1, 2, df_int(72)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(number(watch->result, 1, 2) == 72);
@@ -377,7 +389,7 @@ int main(void) {
   CHECK(!strcmp(df_store_text_z(a, 1, 1), "final") && !strcmp(df_store_text_z(b, 1, 1), "desktop"));
   /* Repeated overwrites must reuse space in the bounded arena. */
   for (unsigned i = 0; i < 100; ++i) {
-    uint8_t block[49152] = {0};
+    uint8_t block[98304] = {0};
     block[0] = i;
     CHECK(df_edit_set(&e, 2, DF_TRANSIENT | 1, df_bytes_value(block, sizeof block)));
     CHECK(df_edit_apply(b, &e) == DF_OK);

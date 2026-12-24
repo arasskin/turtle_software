@@ -4,8 +4,10 @@ set_target_properties(drawdo_ui PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(drawdo_ui PRIVATE -Wall -Wextra -Werror -pedantic-errors)
 # Selection geometry only needs TextKit. It also works in a CPU-only build.
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-  target_sources(drawdo_ui PRIVATE text_geometry.m)
-  set_source_files_properties(text_geometry.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_sources(drawdo_ui PRIVATE text_geometry.m font_apple.m)
+  target_compile_definitions(drawdo_ui PRIVATE DRAWDO_NATIVE_FONTS)
+  target_link_libraries(drawdo_ui PUBLIC "-framework CoreText")
+  set_source_files_properties(text_geometry.m font_apple.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   target_link_libraries(drawdo_ui PUBLIC "-framework Cocoa")
 endif()
 

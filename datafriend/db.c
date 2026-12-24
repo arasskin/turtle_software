@@ -3,9 +3,9 @@
 #include "store.h"
 #include <math.h>
 
-bool df_encode_value(df_writer *w, df_value v) {
+bool df_encode_value(df_writer *w, df_value v, size_t limit) {
   size_t start = w->size;
-  if ((v.size && !v.data) || v.size > 65527)
+  if ((v.size && !v.data) || v.size > limit)
     return false;
   if (!v.tag)
     df_append(w, v.data, v.size);
@@ -19,6 +19,8 @@ bool df_encode_value(df_writer *w, df_value v) {
       break;
     case 2:
     case 5:
+      if (limit - v.size < 5)
+        return false;
       df_blob(w, df_span(v.data, v.size));
       break;
     case 4: {
@@ -41,7 +43,7 @@ bool df_encode_value(df_writer *w, df_value v) {
       return false;
     }
   }
-  return !w->failed && w->size - start <= 65527;
+  return !w->failed && w->size - start <= limit;
 }
 df_store *df_store_open(const df_options *o, df_buffer *error) {
   if (!o || !o->directory) {

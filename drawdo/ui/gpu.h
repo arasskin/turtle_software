@@ -41,4 +41,7 @@ bool ui_text_scaled(ui_label *, const char *, float font, float layout_scale, fl
 void ui_draw_label(ui_canvas, ui_label, float x, float y, uint32_t tint);
 /* Call inside the display pass. The caller opens and closes that pass. */
 bool ui_render_to_screen(ui_scene *, float pixel_width, float pixel_height, float scale);
+
+#include "font.h"
+bool ui_text_styled(ui_label *, const char *, ui_font, float scale, float width, float height);
 #endif

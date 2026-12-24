@@ -1,4 +1,7 @@
 #include "gpu.h"
+#ifdef DRAWDO_NATIVE_FONTS
+#include "font_apple.h"
+#endif
 #include "raster.h"
 #include "text_cache.h"
 #include "sokol/sokol_gfx.h"
@@ -140,21 +143,26 @@ bool ui_text_face(ui_label *out, const char *text, float size, float scale, floa
                   float max_height, bool alternate) {
   return ui_text_scaled(out, text, size, scale, max_width, max_height, alternate, scale);
 }
-bool ui_text_scaled(ui_label *out, const char *text, float size, float scale, float max_width,
-                    float max_height, bool alternate, float target_scale) {
+static bool label(ui_label *out, const char *text, ui_font font, float scale, float max_width,
+                  float max_height, bool alternate, float target_scale, cache_font key) {
   if (!(scale > 0 && max_width > 0 && target_scale > 0))
     return false;
   float ratio = fminf(1, target_scale / scale);
-  float pixels = size * scale;
+  float pixels = key.style ? font.size : font.size * scale;
   int width = (int)(max_width * scale);
   int height = (int)(max_height * scale);
-  cache_resource *r = cache_find(&cache, text, alternate ? -pixels : pixels, ratio, width, height);
+  cache_resource *r = cache_find_font(&cache, key, text, alternate ? -pixels : pixels, ratio, width, height);
   if (!r) {
     text_bitmap b;
+#ifdef DRAWDO_NATIVE_FONTS
+    if (key.style) {
+      if (!text_raster_styled(text, font, scale, width, height, &b)) return false;
+    } else
+#endif
     if (!text_raster_render(text, pixels, width, height, alternate, ratio, &b))
       return false;
     text_compact(&b);
-    r = cache_insert(&cache, text, alternate ? -pixels : pixels, ratio, width, height, b.size,
+    r = cache_insert_font(&cache, key, text, alternate ? -pixels : pixels, ratio, width, height, b.size,
                      build, &b);
     free(b.pixels);
     if (!r)
@@ -164,6 +172,22 @@ bool ui_text_scaled(ui_label *out, const char *text, float size, float scale, fl
       (ui_label){r->view, r->width / scale, r->height / scale, r->content_width / scale, r->color};
   return true;
 }
+bool ui_text_scaled(ui_label *out, const char *text, float size, float scale, float max_width,
+                    float max_height, bool alternate, float target_scale) {
+  return label(out, text, (ui_font){.size = size}, scale, max_width, max_height,
+               alternate, target_scale, (cache_font){0});
+}
+#ifdef DRAWDO_NATIVE_FONTS
+bool ui_text_styled(ui_label *out, const char *text, ui_font font, float scale, float width, float height) {
+  if (!out || !text || !text_font_normalize(&font) ||
+      !(scale > 0 && scale <= 64 && width > 0 && height >= 0 &&
+        width * scale < (float)INT_MAX && height * scale < (float)INT_MAX)) return false;
+  // Normalized weight is nonzero, so styled labels never alias legacy ones.
+  uint64_t style = ((uint64_t)font.face << 32) | (font.family << 16) |
+                   ((unsigned)font.italic << 12) | font.weight;
+  return label(out, text, font, scale, width, height, false, scale, (cache_font){style, scale});
+}
+#endif
 static void encode(const ui_scene *s, float w, float h, float scale, sg_buffer vertices, int offset,
                    sg_pipeline shapes, sg_pipeline sprites) {
   for (size_t i = 0; i < s->length; ++i) {

@@ -13,7 +13,7 @@
 /* One outstanding request per Unix stream. Replies never contain value bytes.
  * Poll and edit are publication boundaries. Changes between them coalesce. */
 enum { OPEN = 1, WATCH, DROP, GET, NEXT, POLL, EDIT, FLUSH, NAMES };
-enum { LIMIT = 64 * 1024 * 1024, CLASSES = 17 };
+enum { LIMIT = 64 * 1024 * 1024, CLASSES = 25 };
 typedef struct df_subscription {
   struct df_subscription *next;
   df_query *query;
@@ -83,11 +83,11 @@ static unsigned size_class(size_t n) {
  * has released it. Even opaque values have one trailing byte for text. */
 df_box *df_host_box(df_store *s, df_bytes value) {
   host *h = s->host;
-  if (value.size > 65527)
+  if (value.size > DF_LOCAL_VALUE_MAX)
     return NULL;
   unsigned i = size_class(value.size);
   size_t n = (size_t)1 << i;
-  if (!h->free[i] && h->size - h->used < n)
+  if (i >= CLASSES || (!h->free[i] && h->size - h->used < n))
     return NULL;
   shared_box *b = calloc(1, sizeof(*b));
   if (!b)
@@ -846,7 +846,7 @@ static df_box *borrow(df_store *s, df_reader *r) {
     return NULL;
   if (!s->client->base) {
     df_bytes data = df_read_blob(r);
-    df_box *copy = !r->failed && data.size <= 65527 ? df_box_new(data) : NULL;
+    df_box *copy = !r->failed && data.size <= DF_LOCAL_VALUE_MAX ? df_box_new(data) : NULL;
     if (!copy)
       r->failed = true;
     return copy;
@@ -855,7 +855,7 @@ static df_box *borrow(df_store *s, df_reader *r) {
   uint32_t size = df_read32(r);
   uint64_t hash = df_read64(r);
   client *c = s->client;
-  if (r->failed || size > 65527 || offset >= c->size || size >= c->size - offset) {
+  if (r->failed || size > DF_LOCAL_VALUE_MAX || offset >= c->size || size >= c->size - offset) {
     r->failed = true;
     return NULL;
   }

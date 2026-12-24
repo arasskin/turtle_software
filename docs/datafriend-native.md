@@ -125,11 +125,12 @@ length followed by those bytes. Hashes are **XXH64, seed 0**, combined by XOR.
 | AELMDB value / fact envelope | `u64(fact_fingerprint) + value_bytes` |
 
 Any nonzero uint32 attribute is valid in writes and queries. Semantic names and
-application versions are local to each application. Each encoded value may contain at most
-**65,527 bytes**, plus the eight-byte fingerprint prefix. That prefix is local
-envelope metadata: a future server driver supplies it separately from value bytes
-when writing LittleBear. Fact imports validate keys and fingerprints before
-publishing changes. Whole-entity import/export helpers remain document utilities;
+application versions are local to each application. Shared, presence and
+unscoped values have a **65,527 byte** encoded limit. Scoped local and
+transient values allow **16,777,215 bytes**. Persistent records add an
+eight-byte fingerprint prefix to the encoded value. The 65,535-byte
+limit for a replicated record includes this prefix. Fact imports validate
+keys and fingerprints before publishing changes. Whole-entity import/export helpers remain document utilities;
 ordinary edits do not encode or decode whole entities. The v4 disk codec upgrades known v3 numeric stores in place by updating metadata;
 physical fact bytes are unchanged. Other storage formats remain rejected.
 
