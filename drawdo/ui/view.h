@@ -6,9 +6,9 @@
 
 /* For single-subject views. The query binds the entity, so the reader only
  * supplies the attribute. For multi-entity views use df_view_get directly. */
-static inline df_slice view_value(df_view *view, uint32_t attribute) {
+static inline df_value view_value(df_view *view, uint32_t attribute) {
   uint64_t key;
-  df_slice value = {0};
+  df_value value = {0};
   if (view && df_view_at(view, 0, &key))
     df_view_get(view, (uint32_t)(key >> 32), attribute, &value);
   return value;
@@ -29,7 +29,7 @@ static inline bool view_bool(df_view *view, uint32_t attribute) {
 }
 /* Borrowed until the next mutation or release of the view. */
 static inline const char *view_text(df_view *view, uint32_t attribute) {
-  df_slice text;
-  return df_value_text(view_value(view, attribute), &text) == DF_OK ? (const char *)text.data : "";
+  const char *text = df_value_text_z(view_value(view, attribute));
+  return text ? text : "";
 }
 #endif

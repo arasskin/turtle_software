@@ -4,6 +4,22 @@ The flat unordered packed-EA result map remains the production representation.
 Entity ordering stays a separate cached UI representation. Network reconciliation
 uses the existing AELMDB and Littlebear indexes, not the UI views.
 
+## Namespaces, stores and scopes
+
+A Littlebear channel addresses a published namespace. A Datafriend store
+is a local handle to that namespace. The scope of each attribute determines
+which facts in the store reach the relay.
+
+| Attribute scope | Delivery for a published namespace |
+| --- | --- |
+| `DF_SHARED` | Persistent records participate in reconciliation and the fingerprint. |
+| `DF_PRESENCE` | Optional live image on the same channel, outside reconciliation. |
+| `DF_LOCAL` | Persistent on the client only. |
+| `DF_TRANSIENT` | In memory on the client only. |
+
+Opening a query on a store does not start a network subscription. The host
+attaches the store to a channel separately.
+
 ## Supported native client
 
 `df_network` owns nonblocking TCP framing, multiplexed channels,
@@ -42,7 +58,7 @@ request, restart, signing, reconciliation and apply counters are exposed directl
 Network disconnection never rolls back a successful local edit.
 
 Connected owners now send committed edit batches with the resulting full
-namespace fingerprint in one signed message with no success reply. Owners do not
+fingerprint of the namespace’s durable published records in one signed message with no success reply. Owners do not
 wait before queuing subsequent edits. `settled()` describes local output and
 reconciliation state; it does not confirm remote delivery. Matching batches are forwarded
 directly to subscribers, which check the fingerprint before committing and

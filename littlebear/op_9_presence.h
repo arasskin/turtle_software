@@ -5,8 +5,9 @@
 #include "subscriber_delivery.h"
 #include "request_lifetime.h"
 
-/* Complete volatile image. Authorize on the same channel as durable writes.
- * Never enter the namespace directory or advance a record revision. */
+/* One complete image for the presence scope of the channel's namespace.
+ * Authorize as for durable writes. Presence creates no directory entry
+ * and never advances the record revision. */
 static inline bool lb_presence_begin(lb_task *t, channel *ch, const lb_request *request,
                                      lb_subscribers *subscribers) {
   if (!ch || request->payload.size < 4 || request->payload.size > 65536 ||

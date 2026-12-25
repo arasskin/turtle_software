@@ -330,10 +330,12 @@ The presence image limit below also applies. Upgrade all readers before
 writing larger local values. Older builds reject those records on open.
 
 Multi-namespace databases support all four combinations. Standalone scoped
-stores reserve both bits set. Include `spaces.h` to declare a `df_space`
-with lifetime and distribution and bind typed attributes to it. Each pair
-maps to a single scope within a store. The full ID is the query
-key. All classes can participate in a single watch and a single atomic edit.
+stores reserve both bits set. Include `scopes.h` to declare a `df_scope`
+with lifetime and distribution and bind typed attributes to it. Existing
+`spaces.h` and `df_space` callers remain compatible. A store is a handle
+to one namespace. All four attribute scopes share that namespace's entity IDs
+and can participate in a single watch and a single atomic edit. The full
+attribute ID, including the scope bits, is the query key.
 The local table shares a transaction with the shared facts, but has no role
 in reconciliation, fingerprints or the network journal. `df_revision` tracks
 shared commits in a scoped store. Use a watch for local changes. Transient

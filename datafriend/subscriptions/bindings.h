@@ -30,7 +30,7 @@ static inline df_watch *subWatch(df_store *s,unsigned field,int kind,df_closure 
 // Borrowed until the next edit.
 static inline Subscription subRead(df_view *v,unsigned id) {
   Subscription b={0};
-  df_slice raw;
+  df_value raw;
   b.name=df_view_text_z(v,id,SUB_CALLBACK);
   if (!b.name) b.name="";
   if (df_view_get(v,id,SUB_QUERY,&raw)==DF_OK) df_value_entity(raw,&b.query);

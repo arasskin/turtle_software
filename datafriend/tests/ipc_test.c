@@ -1,6 +1,7 @@
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "datafriend/ipc.h"
+#include "datafriend/borrow.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -20,7 +21,7 @@ static void wait_peer(int fd) {
   CHECK(read(fd, &b, 1) == 1);
 }
 static int64_t number(df_view *v, unsigned e, unsigned a) {
-  df_slice value;
+  df_value value;
   int64_t n;
   CHECK(df_view_get(v, e, a, &value) == DF_OK && df_value_int(value, &n) == DF_OK);
   return n;
@@ -109,7 +110,7 @@ static void local_namespaces(df_database *db, df_store *s) {
 }
 static const uint8_t large[432000] = {17, [431999] = 93};
 static void check_large(df_view *view) {
-  df_slice encoded, payload;
+  df_value encoded; df_slice payload;
   CHECK(df_view_get(view, 1, DF_LOCAL | 2, &encoded) == DF_OK);
   CHECK(df_value_bytes(encoded, &payload) == DF_OK && payload.size == sizeof large);
   CHECK(!memcmp(payload.data, large, sizeof large));
@@ -177,7 +178,7 @@ static void writer(int fd, int sync) {
   CHECK(df_edit_set(&e, 1, 2, df_int(45)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(c.calls == 2 && number(range->result, 1, 2) == 46);
   CHECK(number(pull->result, 1, 2) == 46);
-  df_slice bytes, payload;
+  df_value bytes; df_slice payload;
   CHECK(df_store_get(s, 2, 1, &bytes) == DF_OK && df_value_bytes(bytes, &payload) == DF_OK);
   CHECK(payload.size == sizeof big && payload.data[sizeof big - 1] == 93);
   CHECK(df_edit_set(&e, 1, 1, df_string_z("final")));
@@ -205,17 +206,17 @@ static void reader(int fd, int sync) {
   CHECK(all && df_view_size(all->result) == 2);
   df_view *old = df_query_once(other, (df_query_spec){.all = true});
   CHECK(old);
-  df_slice a, b;
+  df_value a, b;
   CHECK(df_view_get(old, 1, 1, &a) == DF_OK && df_view_get(all->result, 1, 1, &b) == DF_OK &&
-        a.data == b.data);
-  CHECK(df_store_get(other, 1, 1, &b) == DF_OK && a.data == b.data);
+        df_borrow_encoded(a).data == df_borrow_encoded(b).data);
+  CHECK(df_store_get(other, 1, 1, &b) == DF_OK && df_borrow_encoded(a).data == df_borrow_encoded(b).data);
   signal_peer(sync);
   wait_peer(sync);
   CHECK(!strcmp(df_view_text_z(all->result, 1, 1), "initial"));
   CHECK(df_store_poll(other) == DF_OK);
   check_large(all->result);
   CHECK(df_view_get(all->result, 1, DF_LOCAL | 2, &a) == DF_OK);
-  CHECK(df_store_get(other, 1, DF_LOCAL | 2, &b) == DF_OK && a.data == b.data);
+  CHECK(df_store_get(other, 1, DF_LOCAL | 2, &b) == DF_OK && df_borrow_encoded(a).data == df_borrow_encoded(b).data);
   CHECK(df_view_size(all->result) == 2 && !strcmp(df_view_text_z(all->result, 1, 1), "final"));
   CHECK(!strcmp(df_view_text_z(old, 1, 1), "initial"));
   df_edit e = {0};
@@ -294,7 +295,7 @@ static void restricted(int fd, int sync) {
   pos = 0;
   CHECK(df_namespaces_poll(w) == DF_ERROR && !df_namespaces_next(w, &pos));
   df_namespaces_remove(&w);
-  df_slice value;
+  df_value value;
   CHECK(df_store_get(s, 1, 1, &value) != DF_OK && df_store_poll(s) == DF_ERROR);
   CHECK(df_edit_unset(&e, 1, 1) && df_edit_apply(s, &e) == DF_ERROR);
   df_edit_free(&e);

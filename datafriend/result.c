@@ -35,7 +35,7 @@ size_t df_view_size(void *p) { return ((df_view *)p)->facts.size; }
 void *df_view_empty(const uint8_t *name, size_t size) {
   if (size > 1024 || (!name && size))
     return NULL;
-  df_scope *s = calloc(1, sizeof(*s) + size + 1);
+  df_namespace_info *s = calloc(1, sizeof(*s) + size + 1);
   if (!s)
     return NULL;
   s->refs = 1;
@@ -43,11 +43,11 @@ void *df_view_empty(const uint8_t *name, size_t size) {
   if (size)
     memcpy(s->name, name, size);
   df_view *v = df_view_new(s);
-  df_scope_release(s);
+  df_namespace_info_release(s);
   return v;
 }
 void df_view_namespace(void *p, const uint8_t **bytes, size_t *size) {
-  df_scope *s = ((df_view *)p)->scope;
+  df_namespace_info *s = ((df_view *)p)->scope;
   *bytes = (const uint8_t *)s->name;
   *size = s->name_size;
 }
@@ -67,7 +67,7 @@ void df_box_keep(void *p) { df_retain(p); }
 void df_box_drop(void *p) { df_release(p); }
 void df_box_value(void *p, const uint8_t **bytes, size_t *size, uint64_t *hash) {
   df_box *v = p;
-  *bytes = v->data;
+  *bytes = df_box_data(v);
   *size = v->size;
   *hash = v->hash;
 }
@@ -113,7 +113,7 @@ int df_result_value(void *p, uint32_t entity, uint32_t attribute, df_buffer *out
   df_box *v = df_view_box(p, df_pair_key(entity, attribute));
   if (!v)
     return 1;
-  out->data = v->data;
+  out->data = df_box_data(v);
   out->size = v->size;
   return 0;
 }

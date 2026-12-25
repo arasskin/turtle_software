@@ -106,7 +106,7 @@ static df_writer update(fixture *f, uint32_t id, const char *text) {
   return w;
 }
 static bool has(fixture *f, unsigned id) {
-  df_slice value;
+  df_value value;
   return df_store_get(f->replica, id, DF_ATTR_TITLE, &value) == DF_OK;
 }
 static size_t pending(fixture *f) {
@@ -223,7 +223,7 @@ static void busy_channel_is_fair(void) {
     df_writer_free(&w);
   }
   df_network_pump(f.n, 12);
-  df_slice value;
+  df_value value;
   CHECK(df_store_get(second, 1, DF_ATTR_TITLE, &value) == DF_OK);
   CHECK(pending(&f) > 0 && pending(&f) < 20);
   df_network_pump(f.n, 1500);
@@ -357,7 +357,7 @@ static void presence_lifecycle(void) {
   n->retry = ticks + 1000000;
   CHECK(df_network_prepare(n).timeout_us==0);
   df_network_pump(n,1000);
-  df_slice raw;
+  df_value raw;
   CHECK(!c->presence_at && df_store_get(s,42,cursor,&raw)==DF_ABSENT);
   CHECK(df_store_get(s,42,DF_LOCAL|3,&raw)==DF_OK && df_store_get(s,42,DF_TRANSIENT|3,&raw)==DF_OK);
   CHECK(df_test_transaction_id(s)==tx && df_revision(s)==0);

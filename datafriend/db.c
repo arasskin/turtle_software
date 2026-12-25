@@ -1,50 +1,188 @@
 #define _POSIX_C_SOURCE 200809L
 #include <time.h>
+#include "borrow.h"
 #include "store.h"
 #include <math.h>
 
-bool df_encode_value(df_writer *w, df_value v, size_t limit) {
-  size_t start = w->size;
-  if ((v.size && !v.data) || v.size > limit)
-    return false;
-  if (!v.tag)
-    df_append(w, v.data, v.size);
-  else {
-    df_u8(w, v.tag);
-    switch (v.tag) {
-    case 1:
-      if (v.bits > 1)
-        return false;
-      df_u8(w, (uint8_t)v.bits);
-      break;
-    case 2:
-    case 5:
-      if (limit - v.size < 5)
-        return false;
-      df_blob(w, df_span(v.data, v.size));
-      break;
-    case 4: {
-      double d;
-      memcpy(&d, &v.bits, 8);
-      if (!isfinite(d))
-        return false;
-      if (d == 0)
-        v.bits = 0;
-      df_u64(w, v.bits);
-      break;
+/* The low byte selects an inline scalar, a caller span or a borrowed box.
+ * No consumer outside Datafriend needs to know how a value is backed. */
+enum { ENCODED = 0, BOX_VALUE = df_reference + 1, INVALID_VALUE = 255 };
+static df_value scalar(uint64_t kind, uint64_t bits) {
+  return (df_value){kind, bits};
+}
+df_value df_box_ref(const df_box *box) { return scalar(BOX_VALUE, (uintptr_t)box); }
+static df_value span_value(unsigned kind, const void *bytes, size_t size) {
+  if (size > UINT32_MAX || (size && !bytes))
+    return scalar(INVALID_VALUE, 0);
+  return scalar(kind | ((uint64_t)size << 8), (uintptr_t)bytes);
+}
+df_value df_int(int64_t n) { return scalar(df_integer_value, (uint64_t)n); }
+df_value df_bool(bool n) { return scalar(df_boolean, n); }
+df_value df_entity(uint32_t n) { return scalar(df_reference, n); }
+df_value df_real(double n) {
+  uint64_t bits = 0;
+  if (n != 0) memcpy(&bits, &n, sizeof bits);
+  return scalar(df_number, bits);
+}
+df_value df_string(const char *s, size_t n) { return span_value(df_text_value, s, n); }
+df_value df_bytes_value(const void *p, size_t n) { return span_value(df_binary, p, n); }
+df_value df_encoded(const void *p, size_t n) { return span_value(ENCODED, p, n); }
+
+static unsigned kind_of(df_value v) { return (uint8_t)v._opaque0; }
+#ifdef DATAFRIEND_EXTERNAL_VALUES
+static const df_external_box *external_value(df_value v) {
+  if (kind_of(v) != BOX_VALUE) return NULL;
+  const df_box *box = (const df_box *)(uintptr_t)v._opaque1;
+  return box->data ? NULL : (const df_external_box *)box;
+}
+#endif
+static df_bytes span_of(df_value v) {
+  if (kind_of(v) == BOX_VALUE)
+    return df_box_bytes((const df_box *)(uintptr_t)v._opaque1);
+  return df_span((const void *)(uintptr_t)v._opaque1, (size_t)(v._opaque0 >> 8));
+}
+
+/* Constructors and decoded values share the same validation. A raw value
+ * can still be copied verbatim even if its type is unknown to this library. */
+typedef struct {
+  unsigned tag;
+  uint64_t bits;
+  df_bytes payload;
+} decoded_value;
+df_slice df_borrow_encoded(df_value v) {
+  if (kind_of(v) != BOX_VALUE && kind_of(v) != ENCODED) return (df_slice){0};
+  df_bytes bytes = span_of(v);
+  return (df_slice){bytes.data, bytes.size};
+}
+static decoded_value decode_value(df_value v) {
+  unsigned tag = kind_of(v);
+  uint64_t bits = v._opaque1;
+  df_bytes payload = {0};
+  if (tag == BOX_VALUE || tag == ENCODED) {
+    df_reader r = {span_of(v), false};
+    tag = df_read8(&r);
+    switch (tag) {
+    case df_boolean: bits = df_read8(&r); break;
+    case df_text_value:
+    case df_binary: payload = df_read_blob(&r); break;
+    case df_integer_value:
+    case df_number:
+    case df_reference: bits = df_read64(&r); break;
+    default: return (decoded_value){0};
     }
-    case 6:
-      if (v.bits > UINT32_MAX)
-        return false; /* fall through */
-    case 3:
-      df_u64(w, v.bits);
-      break;
-    default:
+    if (!df_end(&r)) return (decoded_value){0};
+  } else if (tag == df_text_value || tag == df_binary) {
+    payload = span_of(v);
+  }
+  if ((tag == df_boolean && bits > 1) || (tag == df_reference && bits > UINT32_MAX) ||
+      tag > df_reference)
+    return (decoded_value){0};
+  if (tag == df_number) {
+    double d;
+    memcpy(&d, &bits, sizeof d);
+    if (!isfinite(d)) return (decoded_value){0};
+  }
+  return (decoded_value){tag, bits, payload};
+}
+/* Scalar probes and sizing never request contiguous storage. A validated
+ * external text/blob has a five-byte header and its payload lives elsewhere. */
+static decoded_value describe_value(df_value v) {
+#ifdef DATAFRIEND_EXTERNAL_VALUES
+  const df_external_box *ext = external_value(v);
+  if (ext) return (decoded_value){ext->type, 0, {NULL, ext->box.size - 5}};
+#endif
+  return decode_value(v);
+}
+uint8_t df_value_type(df_value v) { return (uint8_t)describe_value(v).tag; }
+size_t df_size(df_value v) { return describe_value(v).payload.size; }
+df_status df_read(df_value v, size_t offset, void *destination, size_t length) {
+  decoded_value d = describe_value(v);
+  if ((d.tag != df_text_value && d.tag != df_binary) || offset > d.payload.size ||
+      length > d.payload.size - offset || (length && !destination)) return DF_ERROR;
+  if (!length) return DF_OK;
+#ifdef DATAFRIEND_EXTERNAL_VALUES
+  if (!d.payload.data)
+    return df_external_read(external_value(v)->handle, offset + 5, destination, length) ? DF_OK : DF_ERROR;
+#endif
+  memmove(destination, d.payload.data + offset, length);
+  return DF_OK;
+}
+df_status df_value_int(df_value v, int64_t *out) {
+  decoded_value d = describe_value(v);
+  if (!out || (d.tag != df_integer_value && d.tag != df_reference)) return DF_ERROR;
+  memcpy(out, &d.bits, sizeof *out);
+  return DF_OK;
+}
+df_status df_value_entity(df_value v, uint32_t *out) {
+  decoded_value d = describe_value(v);
+  if (!out || d.tag != df_reference) return DF_ERROR;
+  *out = (uint32_t)d.bits;
+  return DF_OK;
+}
+df_status df_value_bool(df_value v, bool *out) {
+  decoded_value d = describe_value(v);
+  if (!out || d.tag != df_boolean) return DF_ERROR;
+  *out = d.bits != 0;
+  return DF_OK;
+}
+df_status df_value_real(df_value v, double *out) {
+  decoded_value d = describe_value(v);
+  if (!out || d.tag != df_number) return DF_ERROR;
+  memcpy(out, &d.bits, sizeof *out);
+  return DF_OK;
+}
+const char *df_value_text_z(df_value v) {
+  if (kind_of(v) != BOX_VALUE) return NULL;
+  decoded_value d = decode_value(v);
+  return d.tag == df_text_value ? (const char *)d.payload.data : NULL;
+}
+bool df_text_without_nul(df_value v) {
+  decoded_value d = decode_value(v);
+  return d.tag == df_text_value && d.payload.data && !memchr(d.payload.data, 0, d.payload.size);
+}
+static df_status payload_slice(df_value v, unsigned tag, df_slice *out) {
+  decoded_value d = decode_value(v);
+  if (!out || d.tag != tag) return DF_ERROR;
+  *out = (df_slice){d.payload.data, d.payload.size};
+  return DF_OK;
+}
+df_status df_value_text(df_value v, df_slice *out) { return payload_slice(v, df_text_value, out); }
+df_status df_value_bytes(df_value v, df_slice *out) { return payload_slice(v, df_binary, out); }
+
+bool df_encode_value(df_writer *w, df_value v, size_t limit) {
+#ifdef DATAFRIEND_EXTERNAL_VALUES
+  const df_external_box *ext = external_value(v);
+  if (ext) {
+    size_t size = ext->box.size;
+    if (size > limit || size > SIZE_MAX - w->size || !df_reserve(w, w->size + size) ||
+        !df_external_read(ext->handle, 0, w->data + w->size, size))
       return false;
+    w->size += size;
+    return true;
+  }
+#endif
+  if (kind_of(v) == BOX_VALUE || kind_of(v) == ENCODED) {
+    df_bytes raw = span_of(v);
+    if (raw.size > limit) return false;
+    df_append(w, raw.data, raw.size);
+  } else {
+    decoded_value d = decode_value(v);
+    if (!d.tag) return false;
+    df_u8(w, d.tag);
+    if (d.tag == df_text_value || d.tag == df_binary) {
+      if (limit < 5 || d.payload.size > limit - 5) return false;
+      df_blob(w, d.payload);
+    } else if (d.tag == df_boolean) {
+      if (limit < 2) return false;
+      df_u8(w, (uint8_t)d.bits);
+    } else {
+      if (limit < 9) return false;
+      df_u64(w, d.bits);
     }
   }
-  return !w->failed && w->size - start <= limit;
+  return !w->failed;
 }
+
 df_store *df_store_open(const df_options *o, df_buffer *error) {
   if (!o || !o->directory) {
     *error = (df_buffer){0};
@@ -67,8 +205,9 @@ df_status df_store_close(df_store *s, df_buffer *error) {
 bool df_store_is_scoped(const df_store *s) { return s && s->scoped; }
 size_t df_store_watch_count(const df_store *s) { return s ? s->watches.size : 0; }
 const char *df_store_error(const df_store *s) { return s && s->error ? s->error : ""; }
-df_status df_store_get(df_store *s, uint32_t entity, uint32_t attribute, df_slice *out) {
-  *out = (df_slice){0};
+df_status df_store_get(df_store *s, uint32_t entity, uint32_t attribute, df_value *out) {
+  if (!out) return DF_ERROR;
+  *out = (df_value){0};
   if (!s || !df_healthy(s) || !attribute)
     return DF_ERROR;
 #ifdef DATAFRIEND_IPC
@@ -78,81 +217,27 @@ df_status df_store_get(df_store *s, uint32_t entity, uint32_t attribute, df_slic
   df_box *b = df_current(s, df_pair_key(entity, attribute));
   if (!b)
     return DF_ABSENT;
-  *out = (df_slice){b->data, b->size};
+  *out = df_box_ref(b);
   return DF_OK;
 }
-df_status df_view_get(df_view *v, uint32_t entity, uint32_t attribute, df_slice *out) {
-  *out = (df_slice){0};
+df_status df_view_get(df_view *v, uint32_t entity, uint32_t attribute, df_value *out) {
+  if (!out) return DF_ERROR;
+  *out = (df_value){0};
   if (!v || v->scope->poisoned || !attribute)
     return DF_ERROR;
   df_box *b = df_view_box(v, df_pair_key(entity, attribute));
   if (!b)
     return DF_ABSENT;
-  *out = (df_slice){b->data, b->size};
-  return DF_OK;
-}
-df_status df_value_int(df_slice b, int64_t *out) {
-  if (!b.data || b.size != 9 || (b.data[0] != 3 && b.data[0] != 6))
-    return DF_ERROR;
-  uint64_t n = df_integer(df_span(b.data + 1, 8));
-  memcpy(out, &n, 8);
-  return DF_OK;
-}
-df_status df_value_bool(df_slice b, bool *out) {
-  if (!b.data || b.size != 2 || b.data[0] != 1 || b.data[1] > 1)
-    return DF_ERROR;
-  *out = b.data[1] != 0;
-  return DF_OK;
-}
-df_status df_value_text(df_slice b, df_slice *out) {
-  if (!b.data || b.size < 5 || b.data[0] != 2)
-    return DF_ERROR;
-  df_reader r = {df_span(b.data + 1, 4), false};
-  if (df_read32(&r) != b.size - 5)
-    return DF_ERROR;
-  *out = (df_slice){b.data + 5, b.size - 5};
+  *out = df_box_ref(b);
   return DF_OK;
 }
 const char *df_view_text_z(df_view *v, uint32_t entity, uint32_t attribute) {
-  df_slice b, text;
-  if (df_view_get(v, entity, attribute, &b) != DF_OK || df_value_text(b, &text) != DF_OK)
-    return NULL;
-  return (const char *)text.data;
+  df_value b;
+  return df_view_get(v, entity, attribute, &b) == DF_OK ? df_value_text_z(b) : NULL;
 }
 const char *df_store_text_z(df_store *s, uint32_t entity, uint32_t attribute) {
-  df_slice b, text;
-  if (df_store_get(s, entity, attribute, &b) != DF_OK || df_value_text(b, &text) != DF_OK)
-    return NULL;
-  return (const char *)text.data;
-}
-df_status df_value_real(df_slice b, double *out) {
-  if (!b.data || b.size != 9 || b.data[0] != 4)
-    return DF_ERROR;
-  uint64_t n = df_integer(df_span(b.data + 1, 8));
-  double value;
-  memcpy(&value, &n, 8);
-  if (!isfinite(value))
-    return DF_ERROR;
-  *out = value;
-  return DF_OK;
-}
-df_status df_value_entity(df_slice b, uint32_t *out) {
-  if (!b.data || b.size != 9 || b.data[0] != 6)
-    return DF_ERROR;
-  uint64_t n = df_integer(df_span(b.data + 1, 8));
-  if (n > UINT32_MAX)
-    return DF_ERROR;
-  *out = (uint32_t)n;
-  return DF_OK;
-}
-df_status df_value_bytes(df_slice b, df_slice *out) {
-  if (!b.data || b.size < 5 || b.data[0] != 5)
-    return DF_ERROR;
-  df_reader r = {df_span(b.data + 1, 4), false};
-  if (df_read32(&r) != b.size - 5)
-    return DF_ERROR;
-  *out = (df_slice){b.data + 5, b.size - 5};
-  return DF_OK;
+  df_value b;
+  return df_store_get(s, entity, attribute, &b) == DF_OK ? df_value_text_z(b) : NULL;
 }
 void df_store_set_budget(df_store *s, df_budget *budget) {
   if (s && !s->notifying)

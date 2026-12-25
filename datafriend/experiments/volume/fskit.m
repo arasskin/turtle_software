@@ -1,6 +1,7 @@
 // Direct invocation of macOS 27 FSKit handlers on one serialized test thread.
 // The mounted passthrough test is separate. No module registration or signing here.
 #import <FSKit/FSKit.h>
+#include "datafriend/borrow.h"
 #include "sample.h"
 static NSError *failure(int code) {
   return [NSError errorWithDomain:NSPOSIXErrorDomain code:code userInfo:nil];
@@ -15,7 +16,7 @@ typedef struct {
 } Grant;
 enum { REVISION = DF_LOCAL | 17 };
 static int64_t revision(df_store *s) {
-  df_slice v;
+  df_value v;
   int64_t n;
   assert(df_store_get(s, 1, REVISION, &v) == DF_OK && df_value_int(v, &n) == DF_OK);
   return n;
@@ -104,7 +105,7 @@ static int publish(Grant *grant, NSData *draft) {
 - (NSData *)contents:(FSItem *)item {
   if (item == self.source && self.draft)
     return self.draft;
-  df_slice raw, text;
+  df_value raw; df_slice text;
   if (item == self.source && df_store_get(self.grant->store, 42, SOURCE, &raw) == DF_OK &&
       df_value_text(raw, &text) == DF_OK)
     return [NSData dataWithBytes:text.data length:text.size];

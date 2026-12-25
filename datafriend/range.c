@@ -57,20 +57,17 @@ static int compare(const void *a, const void *b) {
 }
 static bool bound(entry *e, df_value v, uint32_t id) {
   e->id = id;
-  e->real = v.tag == 4;
-  if (e->real) {
-    memcpy(&e->value.d, &v.bits, 8);
-    return isfinite(e->value.d);
-  }
-  memcpy(&e->value.i, &v.bits, 8);
-  return v.tag == 3;
+  uint8_t type = df_value_type(v);
+  e->real = type == df_number;
+  return e->real ? df_value_real(v, &e->value.d) == DF_OK
+                 : type == df_integer_value && df_value_int(v, &e->value.i) == DF_OK;
 }
 static bool decode(entry *e, uint32_t id, df_box *box) {
   if (!box || box->size != 9)
     return false;
-  df_slice v = {box->data, box->size};
+  df_value v = df_box_ref(box);
   e->id = id;
-  e->real = v.data[0] == 4;
+  e->real = box->data[0] == df_number;
   return e->real ? df_value_real(v, &e->value.d) == DF_OK : df_value_int(v, &e->value.i) == DF_OK;
 }
 static bool lookup(const df_index *idx, uint32_t id, entry *e) {

@@ -38,7 +38,7 @@ static inline ui_text_selection ui_get_text_selection(df_store *s, unsigned row)
   v.clicks = ui_button_number(s,row,UI_TEXT_CLICKS);
   v.originStart = ui_button_number(s,row,UI_TEXT_ORIGIN_START);
   v.originEnd = ui_button_number(s,row,UI_TEXT_ORIGIN_END);
-  df_slice b;
+  df_value b;
   if (df_store_get(s,row,UI_TEXT_TIME,&b)==DF_OK) df_value_real(b,&v.time);
   if (df_store_get(s,row,UI_TEXT_X,&b)==DF_OK) df_value_real(b,&v.x);
   if (df_store_get(s,row,UI_TEXT_Y,&b)==DF_OK) df_value_real(b,&v.y);

@@ -443,9 +443,8 @@ int main(void) {
   push(&x, fast);
   pull(&x, follower);
   require(converged(fast, follower), "journal overflow convergence");
-  df_slice local = {0};
-  require(df_store_get(follower, 1, DF_LOCAL | 1, &local) == DF_OK && local.size == 9 &&
-              !memcmp(local.data, "my layout", 9),
+  df_value local = {0};
+  require(df_store_get(follower, 1, DF_LOCAL | 1, &local) == DF_OK && equal(wire_bytes(local), LIT("my layout")),
           "pull replaced replica layout");
   lb_buffer_free(&empty);
   lb_buffer_free(&bad);

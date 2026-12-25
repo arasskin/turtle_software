@@ -6,7 +6,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "attributes.h"
 #include "../../littlebear/codec.h"
-#include "datafriend/db.h"
+#include "datafriend/borrow.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -237,12 +237,16 @@ static inline void edit_store(df_store *db, const fact *add, size_t n, const fac
   require(df_edit_apply(db, &e) == DF_OK, "apply edit");
   df_edit_free(&e);
 }
+static inline bytes wire_bytes(df_value v) {
+  df_slice s = df_borrow_encoded(v);
+  return lb_bytes_make(s.data, s.size);
+}
 static inline bool has_value(df_view *v, uint32_t e, uint32_t a, bytes expected) {
-  df_slice b;
-  return df_view_get(v, e, a, &b) == DF_OK && equal(lb_bytes_make(b.data, b.size), expected);
+  df_value b;
+  return df_view_get(v, e, a, &b) == DF_OK && equal(wire_bytes(b), expected);
 }
 static inline bool absent(df_view *v, uint32_t e, uint32_t a) {
-  df_slice b;
+  df_value b;
   return df_view_get(v, e, a, &b) == DF_ABSENT;
 }
 #endif

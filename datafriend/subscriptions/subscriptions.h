@@ -95,8 +95,8 @@ static bool subOpen(Subscriptions *r,df_store *s,unsigned kindField,int kind,Sub
   r->definitions=subWatch(s,kindField,kind,(df_closure){0});
   return r->queries && r->definitions;
 }
-static df_slice subGet(Subscriptions *r,unsigned id,unsigned field) {
-  df_slice b={0};
+static df_value subGet(Subscriptions *r,unsigned id,unsigned field) {
+  df_value b={0};
   df_store_get(r->store,id,field,&b);
   return b;
 }

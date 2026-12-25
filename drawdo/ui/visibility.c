@@ -21,7 +21,7 @@ bool ui_linked_entities(df_view *view, uint32_t predecessor, df_entities *out) {
     goto done;
   for (size_t i = 0; i < out->count; i++) {
     uint32_t id = out->data[i], prev;
-    df_slice link;
+    df_value link;
     if (!id || df_view_get(view, id, predecessor, &link) != DF_OK ||
         df_value_entity(link, &prev) != DF_OK || ct_map_get(&next, prev))
       continue;

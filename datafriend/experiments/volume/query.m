@@ -1,7 +1,7 @@
 // Read the literal subset of a df_match initializer. No compiler, preprocessor,
 // function calls or name resolution outside this allowlist.
 #import <Foundation/Foundation.h>
-#include "datafriend/db.h"
+#include "datafriend/borrow.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -106,7 +106,9 @@ static bool clause(Parser *q, df_match *m) {
   return take(q, "}");
 }
 static bool sameSubject(df_match_term a, df_match_term b) {
-  return a.variable == b.variable && (a.variable >= 0 || a.value.bits == b.value.bits);
+  uint32_t x, y;
+  return a.variable == b.variable && (a.variable >= 0 ||
+      (df_value_entity(a.value, &x) == DF_OK && df_value_entity(b.value, &y) == DF_OK && x == y));
 }
 static int runQuery(df_store *s, char *input) {
   Parser q = {.p = input};
@@ -149,7 +151,7 @@ static int runQuery(df_store *s, char *input) {
     uint64_t k;
     df_view_at(v, i, &k);
     unsigned e = k >> 32, a = (unsigned)k;
-    df_slice raw, text;
+    df_value raw; df_slice text;
     int64_t number;
     id value = nil;
     NSString *name = a == SOURCE      ? @"source"

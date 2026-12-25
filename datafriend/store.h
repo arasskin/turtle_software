@@ -19,7 +19,30 @@ typedef struct df_box {
 #ifdef DATAFRIEND_IPC
 void df_shared_release(df_box *);
 #endif
-static inline df_bytes df_box_bytes(const df_box *v) { return df_span(v->data, v->size); }
+/* References stay local to this runtime. Only the codec crosses IPC. */
+df_value df_box_ref(const df_box *box);
+#ifdef DATAFRIEND_EXTERNAL_VALUES
+/* A replica can own a reference to immutable encoded text or binary data
+ * outside its address space. NULL data distinguishes it from a mapped box.
+ * Only interfaces requiring a contiguous pointer populate the cache. */
+typedef struct df_external_box {
+  df_box box;
+  uint32_t handle;
+  uint8_t type;
+  uint8_t *cache;
+} df_external_box;
+bool df_external_read(uint32_t handle, size_t offset, void *out, size_t count);
+void df_external_drop(uint32_t handle);
+bool df_external_equal(const df_box *a, const df_box *b);
+uint8_t *df_external_data(const df_box *v);
+#endif
+static inline uint8_t *df_box_data(const df_box *v) {
+#ifdef DATAFRIEND_EXTERNAL_VALUES
+  if (!v->data) return df_external_data(v);
+#endif
+  return (uint8_t *)v->data;
+}
+static inline df_bytes df_box_bytes(const df_box *v) { return df_span(df_box_data(v), v->size); }
 static inline df_box *df_box_new(df_bytes bytes) {
   /* The sentinel is private to the in-memory box. Keep the encoded size and hash intact. */
   bool text = bytes.size && bytes.data[0] == 2;
@@ -49,6 +72,15 @@ static inline void df_release(df_box *v) {
   if (!v || --v->refs)
     return;
 #ifdef DATAFRIEND_IPC
+#ifdef DATAFRIEND_EXTERNAL_VALUES
+  if (!v->data) {
+    df_external_box *external = (df_external_box *)v;
+    df_external_drop(external->handle);
+    free(external->cache);
+    free(external);
+    return;
+  }
+#endif
   if (v->data != (uint8_t *)(v + 1)) {
     df_shared_release(v);
     return;
@@ -57,7 +89,12 @@ static inline void df_release(df_box *v) {
   free(v);
 }
 static inline bool df_box_equal(const df_box *a, const df_box *b) {
-  return a == b || (a && b && a->hash == b->hash && df_equal(df_box_bytes(a), df_box_bytes(b)));
+  if (a == b) return true;
+  if (!a || !b || a->hash != b->hash || a->size != b->size) return false;
+#ifdef DATAFRIEND_EXTERNAL_VALUES
+  if (!a->data || !b->data) return df_external_equal(a, b);
+#endif
+  return df_equal(df_box_bytes(a), df_box_bytes(b));
 }
 static inline void df_boxes_clear(ct_map *m) {
   for (size_t i = 0; i < m->size; ++i)
@@ -68,15 +105,15 @@ static inline void df_boxes_free(ct_map *m) {
   df_boxes_clear(m);
   ct_map_free(m);
 }
-typedef struct df_scope {
+typedef struct df_namespace_info {
   size_t refs;
   bool poisoned;
   size_t name_size;
   char name[];
-} df_scope;
+} df_namespace_info;
 struct df_view {
   size_t refs;
-  df_scope *scope;
+  df_namespace_info *scope;
   struct df_query *source; /* Weak, cleared when the last subscription goes away. */
   df_entities *ordered; /* Only range results own an ordered list of IDs. */
   ct_map facts, entities, attributes;
@@ -167,7 +204,7 @@ struct df_store {
   MDB_txn *local_tx; /* Held only during an explicit local batch. */
   ct_map transient; /* Committed boxes to recover if a transaction rolls back. */
   int lock, mode, fd;
-  df_scope *scope;
+  df_namespace_info *scope;
   ct_map columns; /* uint32 attribute -> df_column*, allocated on first fact. */
   ct_map groups, views, general_routes, fixed_routes, predicate_routes;
   ct_map predicate_attributes; /* uint32 attribute -> ct_map* of route counts. */
@@ -245,7 +282,7 @@ void df_host_membership(df_query *);
 bool df_client_subscribe(df_query *);
 void df_client_unsubscribe(df_query *);
 df_status df_client_edit(df_store *, df_edit *, const uint64_t *, size_t);
-df_status df_client_get(df_store *, uint64_t, df_slice *);
+df_status df_client_get(df_store *, uint64_t, df_value *);
 bool df_client_flush(df_store *);
 bool df_client_counter(df_store *);
 #endif
@@ -290,11 +327,11 @@ static inline void df_changes_clear(df_view *v) {
   ct_map_clear(&v->attributes);
   v->reset = v->membership = false;
 }
-static inline void df_scope_release(df_scope *s) {
+static inline void df_namespace_info_release(df_namespace_info *s) {
   if (s && !--s->refs)
     free(s);
 }
-df_view *df_view_new(df_scope *);
+df_view *df_view_new(df_namespace_info *);
 void df_view_retain(df_view *);
 void df_view_release(df_view *);
 bool df_view_encode(df_store *, df_view *, df_writer *);

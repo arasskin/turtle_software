@@ -3,7 +3,7 @@
 /* Application-owned attribute ID; keep stable across client versions. */
 enum { CANVAS_DOCUMENT_STATE = 35 };
 #include "janet.h"
-#include "datafriend/db.h"
+#include "datafriend/borrow.h"
 #include "datafriend/network.h"
 #include <limits.h>
 #include <math.h>
@@ -118,7 +118,7 @@ static Janet records(int32_t argc, Janet *argv) {
     }
     JanetArray *result = janet_array((int32_t)ids.count);
     for (size_t i = 0; i < ids.count; ++i) {
-        df_slice encoded, text;
+        df_value encoded; df_slice text;
         if (df_view_get(view, ids.data[i], CANVAS_DOCUMENT_STATE, &encoded) != DF_OK ||
             df_value_text(encoded, &text) != DF_OK || text.size > INT32_MAX) {
             df_entities_free(&ids); janet_panic("invalid persisted canvas record");

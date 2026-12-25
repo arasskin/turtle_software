@@ -186,7 +186,7 @@ typedef struct {
 } bindings;
 static bool bind_term(bindings *b, df_match_term t, bytes val) {
   if (t.variable < 0)
-    return equal(lb_bytes_make(t.value.data, t.value.size), val);
+    return equal(wire_bytes(t.value), val);
   bytes *slot = &b->values[t.variable];
   if (!slot->data)
     *slot = val;
@@ -1205,9 +1205,9 @@ void identity_and_persistence(void) {
   db = open_options(d, DF_ASYNC, 1 << 24, "icare", false);
   require(df_edit_create(&edit, db) == 7 && df_edit_apply(db, &edit) == DF_OK,
           "allocator/import persisted");
-  df_slice value = {0};
+  df_value value = {0};
   require(df_store_get(db, 1, DF_ATTR_TITLE, &value) == DF_OK &&
-              equal(lb_bytes_make(value.data, value.size), LIT("two")),
+              equal(wire_bytes(value), LIT("two")),
           "async edit persisted");
   require(df_edit_set(&edit, UINT32_MAX, DF_ATTR_TITLE, raw(LIT("last"))) &&
               df_edit_apply(db, &edit) == DF_OK,
@@ -1250,10 +1250,10 @@ void direct_reads(void) {
   df_free(out.data);
   df_entities ids = {0};
   ordered(result, &ids, DF_ATTR_ORDER, DF_ATTR_PART, (uint32_t[]){2, 3, 1}, 3);
-  df_slice borrowed = {0};
-  require(df_view_get(result, 1, DF_ATTR_BLOB, &borrowed) == DF_OK && borrowed.size == 3,
+  df_value borrowed = {0};
+  require(df_view_get(result, 1, DF_ATTR_BLOB, &borrowed) == DF_OK && df_borrow_encoded(borrowed).size == 3,
           "borrowed value");
-  require(!df_result_value(result, 1, DF_ATTR_BLOB, &out) && out.data == borrowed.data,
+  require(!df_result_value(result, 1, DF_ATTR_BLOB, &out) && out.data == df_borrow_encoded(borrowed).data,
           "borrowed bytes copied");
   uint8_t kept[3];
   memcpy(kept, out.data, 3);

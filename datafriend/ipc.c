@@ -870,7 +870,7 @@ static df_box *borrow(df_store *s, df_reader *r) {
   ++c->refs;
   return &b->box;
 }
-df_status df_client_get(df_store *s, uint64_t key, df_slice *out) {
+df_status df_client_get(df_store *s, uint64_t key, df_value *out) {
   uint8_t k[8];
   df_store64(k, key);
   df_writer reply = {0};
@@ -885,7 +885,7 @@ df_status df_client_get(df_store *s, uint64_t key, df_slice *out) {
       broken(s);
     } else {
       if (b) {
-        *out = (df_slice){b->data, b->size};
+        *out = df_box_ref(b);
         status = DF_OK;
       } else {
         ct_map_erase(&s->transient, key);

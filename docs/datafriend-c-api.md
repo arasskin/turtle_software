@@ -55,12 +55,34 @@ NaN/infinity are rejected and negative zero is normalized. Constructors borrow
 input; appending a value to an edit copies it. Constants in a query are copied
 before subscription returns.
 
-`df_store_get` and `df_view_get` return a borrowed `df_slice` and `DF_OK`,
-`DF_ABSENT` or `DF_ERROR`. Decode it using `df_value_int`, `df_value_bool`,
-`df_value_real`, `df_value_entity`, `df_value_text` or `df_value_bytes`.
-Borrowed values expire at mutation or release. Copy them if needed beyond that
-point. Errors from native store operations are available through
-`df_store_error`; open/close retain owned error buffers for use after store release.
+`df_store_get`, `df_view_get` and `df_get_field` write a borrowed `df_value`
+on success and return `DF_OK`, `DF_ABSENT` or `DF_ERROR`. Use the same value
+as an edit argument or a query constant. A read from a store or live view
+expires when its owner changes or is released. A snapshot keeps its values
+alive until release. Copying the handle does not extend its lifetime.
+
+```c
+df_value title;
+if (df_store_get(store, 1, DF_ATTR_TITLE, &title) == DF_OK)
+    df_edit_set(&edit, 2, DF_ATTR_TITLE, title);
+```
+
+`df_value_type` returns the field type, or zero for an unrecognized or invalid
+encoding. Use `df_value_int`, `df_value_bool`, `df_value_real` and
+`df_value_entity` for scalars. For text and binary values, `df_size(v)` counts
+payload bytes. `df_read(v, offset, destination, length)` copies that range
+without a header or terminator. An invalid range returns `DF_ERROR` without
+changing the destination. A zero-length read at the end is valid. For stored
+text, `df_value_text_z` also provides a borrowed C string.
+
+Rebuild clients against the new headers. The on-disk and wire formats are
+unchanged. `df_slice` still describes raw buffers. Trusted in-process adapters
+can include `datafriend/borrow.h` for direct spans. Older C sources that use
+slice getters can define `DATAFRIEND_LEGACY_SLICES` before including the SDK.
+Keep handles within the runtime that produced them.
+
+Use `df_store_error` for native store errors. Open and close operations return
+owned error buffers that remain available after store release.
 
 ## Multiple namespaces in one directory
 

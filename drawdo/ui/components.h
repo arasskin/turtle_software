@@ -96,7 +96,7 @@ static inline void ui_set_button_spec(df_edit *e, const ui_button_fields *f, uin
 }
 
 static inline int64_t ui_button_number(df_store *s, uint32_t id, uint32_t attr) {
-  df_slice raw;
+  df_value raw;
   int64_t n = 0;
   return df_store_get(s, id, attr, &raw) == DF_OK && df_value_int(raw, &n) == DF_OK ? n : 0;
 }
@@ -105,7 +105,7 @@ static inline int64_t ui_button_number(df_store *s, uint32_t id, uint32_t attr) 
  * their component ID. A disabled or incomplete button cannot activate. */
 static inline uint32_t ui_button_action(df_store *s, const ui_button_fields *f, uint32_t id) {
   if (!id) return 0;
-  df_slice raw;
+  df_value raw;
   bool enabled = false;
   int64_t op;
   df_status status = df_store_get(s, id, f->action, &raw);
@@ -197,19 +197,19 @@ static inline void ui_set_activated(df_edit *e, uint32_t id, int64_t serial) {
 }
 
 static inline int64_t ui_read_int(df_view *v, uint32_t id, uint32_t field) {
-  df_slice raw;
+  df_value raw;
   int64_t n = 0;
   return df_view_get(v,id,field,&raw)==DF_OK && df_value_int(raw,&n)==DF_OK ? n : 0;
 }
 static inline bool ui_read_bool(df_view *v, uint32_t id, uint32_t field) {
-  df_slice raw;
+  df_value raw;
   bool b = false;
   return df_view_get(v,id,field,&raw)==DF_OK && df_value_bool(raw,&b)==DF_OK && b;
 }
 static inline ui_rect ui_bounds(df_view *v, uint32_t id) {
   double a[4];
   for (unsigned i=0; i<4; ++i) {
-    df_slice raw;
+    df_value raw;
     if (df_view_get(v,id,ui_components.x+i,&raw)!=DF_OK || df_value_real(raw,&a[i])!=DF_OK)
       return (ui_rect){0};
   }
@@ -365,7 +365,7 @@ static inline void ui_set_input_text(df_edit *e, uint32_t id, const char *text) 
   df_edit_set(e,id,UI_INPUT_TEXT,df_string_z(text ? text : ""));
 }
 static inline double ui_read_real(df_view *v, uint32_t id, uint32_t field) {
-  df_slice raw;
+  df_value raw;
   double value;
   return df_view_get(v,id,field,&raw)==DF_OK && df_value_real(raw,&value)==DF_OK &&
          isfinite(value) ? value : 0;

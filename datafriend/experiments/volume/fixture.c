@@ -1,4 +1,4 @@
-#include "datafriend/db.h"
+#include "datafriend/borrow.h"
 #include <node_api.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,7 +54,7 @@ static napi_value facts(napi_env env, napi_callback_info info) {
     if (!attr)
       continue;
     char path[64], buf[40];
-    df_slice raw, value;
+    df_value raw; df_slice value;
     snprintf(path, sizeof path, "/%u/%s", e, attr);
     CHECK(df_view_get(v, e, a, &raw) == DF_OK);
     if (a == POINTER_X) {

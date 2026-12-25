@@ -1,6 +1,7 @@
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "ui/text_selection.h"
+#include "datafriend/borrow.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,7 +43,7 @@ static void check_selection(df_store *s) {
   ui_set_copy_request(&e, 1, &copy, 7, text, strlen(text));
   free(text);
   assert(df_edit_apply(s, &e) == DF_OK);
-  df_slice raw, bytes;
+  df_value raw; df_slice bytes;
   assert(df_store_get(s, 1, copy.payload, &raw) == DF_OK && df_value_bytes(raw, &bytes) == DF_OK);
   assert(bytes.size == strlen(expected) && !memcmp(bytes.data, expected, bytes.size));
   assert(ui_button_number(s, 1, copy.request) == 42 && ui_button_number(s, 1, copy.serial) == 7);

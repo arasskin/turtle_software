@@ -56,7 +56,7 @@ static void seed(df_store *store, int value) {
 }
 
 static int64_t read_value(df_saved_query *q) {
-  df_slice raw;
+  df_value raw;
   int64_t result;
   CHECK(df_saved_query_result(q) && !df_saved_query_error(q));
   CHECK(df_view_get(df_saved_query_result(q), ROW, VALUE, &raw) == DF_OK);
@@ -96,7 +96,7 @@ static void isolation(df_store *a, df_store *b) {
   apply(a, &e);
   CHECK(df_queries_sync(right) && df_queries_sync(left));
   CHECK(na && !nb && read_value(x) == 18 && read_value(y) == 42);
-  df_slice raw;
+  df_value raw;
   int64_t old;
   CHECK(df_view_get(snapshot, ROW, VALUE, &raw) == DF_OK && df_value_int(raw, &old) == DF_OK &&
         old == 17);

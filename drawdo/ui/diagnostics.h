@@ -34,7 +34,7 @@ static inline unsigned ui_trace_row(int64_t sequence) {
   return UI_TRACE_FIRST+(unsigned)(((uint64_t)sequence+UI_TRACE_MAX-64u)%UI_TRACE_MAX);
 }
 static inline int64_t ui_trace_number(df_store *s,unsigned a,int64_t fallback) {
-  df_slice b;
+  df_value b;
   int64_t n;
   return df_store_get(s,0,a,&b)==DF_OK && df_value_int(b,&n)==DF_OK?n:fallback;
 }
@@ -72,7 +72,7 @@ static inline void ui_trace_set_limit(df_store *s,df_edit *e,int64_t n) {
   if (head>0) df_edit_set(e,0,UI_TRACE_COUNT,df_int(count));
 }
 static inline bool ui_trace_enabled(df_store *s) {
-  df_slice b;
+  df_value b;
   bool on=false;
   return df_store_get(s,0,UI_TRACE_ENABLED,&b)==DF_OK &&
          df_value_bool(b,&on)==DF_OK && on;

@@ -121,13 +121,13 @@ static void reject(void) {
 }
 
 static void expect(df_view *view, unsigned id, unsigned attr, int64_t value) {
-  df_slice bytes;
+  df_value bytes;
   int64_t n;
   assert((view ? df_view_get(view, id, attr, &bytes) : df_store_get(s, id, attr, &bytes)) == DF_OK);
   assert(df_value_int(bytes, &n) == DF_OK && n == value);
 }
 static void absent(unsigned id, unsigned attr) {
-  df_slice bytes;
+  df_value bytes;
   assert(df_store_get(s, id, attr, &bytes) == DF_ABSENT);
 }
 static unsigned reactions;

@@ -20,7 +20,7 @@ static df_watch *source(df_store *store, uint32_t a) {
   return df_watch_query(store, (df_query_spec){&column, 1, false}, (df_closure){0});
 }
 static double position(df_view *view, uint32_t id, uint32_t a) {
-  df_slice v;
+  df_value v;
   double n;
   CHECK(df_view_get(view, id, a, &v) == DF_OK && df_value_real(v, &n) == DF_OK);
   return n;
@@ -171,7 +171,7 @@ static void component_test(df_store *s) {
   const uint32_t a = DF_TRANSIENT | 100;
   ui_component_fields f = {a, a+1, a+2, a+3, a+4, a+5, a+6, a+7, a+8};
   df_edit e = {0};
-  df_slice raw;
+  df_value raw;
   ui_place_component(&e, &f, 101, (ui_rect){12, 8, 44, 44}, true, "Run");
   CHECK(df_edit_apply(s, &e) == DF_OK && df_store_get(s, 101, f.x, &raw) == DF_OK);
   ui_place_component(&e, &f, 101, (ui_rect){0}, false, NULL);

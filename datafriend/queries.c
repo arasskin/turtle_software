@@ -1,4 +1,5 @@
 #include "common.h"
+#include "borrow.h"
 #include "queries.h"
 
 // The catalog is Datafriend's projection of query.size. Only demanded queries
@@ -55,13 +56,13 @@ struct df_queries {
 
 static unsigned linkAt(df_view *v, unsigned id, unsigned a) {
   unsigned ref = 0;
-  df_slice s;
+  df_value s;
   if (v && df_view_get(v, id, a, &s) == DF_OK)
     df_value_entity(s, &ref);
   return ref;
 }
 static int numberAt(df_view *v, unsigned id, unsigned a) {
-  df_slice s;
+  df_value s;
   int64_t n;
   return df_view_get(v, id, a, &s) == DF_OK && df_value_int(s, &n) == DF_OK && n >= 0 &&
                  n <= 2147483647
@@ -69,7 +70,7 @@ static int numberAt(df_view *v, unsigned id, unsigned a) {
              : -1;
 }
 static unsigned codeAt(df_view *v, unsigned id) {
-  df_slice s;
+  df_value s;
   int64_t n;
   if (df_view_get(v, id, DF_SAVED_FIELD_CODE, &s) != DF_OK || df_value_int(s, &n) != DF_OK ||
       n <= 0 || n >= 3221225472LL || !df_view_text_z(v, id, DF_SAVED_FIELD_TITLE) ||
@@ -78,11 +79,11 @@ static unsigned codeAt(df_view *v, unsigned id) {
   return (unsigned)n;
 }
 static bool boolAt(df_view *v, unsigned id, unsigned a, bool *out) {
-  df_slice s;
+  df_value s;
   return v && df_view_get(v, id, a, &s) == DF_OK && df_value_bool(s, out) == DF_OK;
 }
 static bool hasRule(df_queries *lib, unsigned id) {
-  df_slice raw;
+  df_value raw;
   return id && df_view_get(lib->catalog->result, id, DF_SAVED_QUERY_SIZE, &raw) == DF_OK;
 }
 static Rule *ruleFor(df_queries *lib, unsigned id) {
@@ -197,7 +198,7 @@ static const char *readTerms(Rule *q, df_view *sizes, df_view *members, Term *ou
     if (!df_view_at(members, j, &k) || (unsigned)k != DF_SAVED_CLAUSE_QUERY)
       continue;
     unsigned id = k >> 32;
-    df_slice raw, literal;
+    df_value raw, literal;
     bool var = df_view_get(members, id, DF_SAVED_VALUE_VAR, &raw) == DF_OK;
     bool fixed = df_view_get(members, id, DF_SAVED_LITERAL, &literal) == DF_OK;
     if (!var && !fixed) {
@@ -229,7 +230,7 @@ static const char *readTerms(Rule *q, df_view *sizes, df_view *members, Term *ou
     t->attr = (unsigned)code;
     t->subject = numberAt(v, id, DF_SAVED_SUBJECT_VAR);
     t->variable = var ? numberAt(v, id, DF_SAVED_VALUE_VAR) : -1;
-    t->literal = fixed ? literal : (df_slice){0};
+    t->literal = fixed ? df_borrow_encoded(literal) : (df_slice){0};
     if (t->subject < 0 || t->subject >= 64 || (var && (t->variable < 0 || t->variable >= 64)))
       error = "Invalid variable";
     if (!boolAt(v, id, DF_SAVED_PROJECTED, &t->project)) {
@@ -406,7 +407,7 @@ static bool syncTypes(df_queries *lib) {
     uint64_t k = 0;
     if (!df_view_at(v, i, &k))
       continue;
-    df_slice s;
+    df_value s;
     int64_t code;
     if (df_view_get(v, k >> 32, DF_SAVED_FIELD_CODE, &s) != DF_OK ||
         df_value_int(s, &code) != DF_OK || code <= 0 || code >= 3221225472LL)

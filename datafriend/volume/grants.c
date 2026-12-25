@@ -1,4 +1,5 @@
 #include "grants.h"
+#include "datafriend/borrow.h"
 enum {
   SESSION = DF_LOCAL | 1,
   NAME = DF_LOCAL | 2,
@@ -37,7 +38,7 @@ static uint32_t find(const df_permissions *p, uint32_t session, const char *name
     if ((uint32_t)k != SESSION)
       continue;
     uint32_t id = k >> 32;
-    df_slice raw, text;
+    df_value raw; df_slice text;
     int64_t owner;
     if (df_view_get(v, id, SESSION, &raw) == DF_OK && df_value_int(raw, &owner) == DF_OK &&
         owner == session && df_view_get(v, id, NAME, &raw) == DF_OK &&
@@ -55,7 +56,7 @@ df_access df_permission(const df_permissions *p, uint32_t session, const char *n
     return p && p->read_by_default && find(p, session, "") && p->read_by_default(name)
                ? DF_ACCESS_READ
                : DF_ACCESS_NONE;
-  df_slice raw;
+  df_value raw;
   bool yes;
   if (df_view_get(p->rows->result, id, READ_GRANT, &raw) != DF_OK ||
       df_value_bool(raw, &yes) != DF_OK || !yes)

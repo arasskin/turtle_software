@@ -1,5 +1,5 @@
 #include "store.h"
-df_view *df_view_new(df_scope *scope) {
+df_view *df_view_new(df_namespace_info *scope) {
   df_view *v = calloc(1, sizeof(*v));
   if (v) {
     v->refs = 1;
@@ -23,7 +23,7 @@ void df_view_release(df_view *v) {
   df_boxes_free(&v->facts);
   ct_map_free(&v->entities);
   ct_map_free(&v->attributes);
-  df_scope_release(v->scope);
+  df_namespace_info_release(v->scope);
   free(v);
 }
 bool df_view_encode(df_store *s, df_view *v, df_writer *w) {
@@ -101,7 +101,11 @@ bool df_index_fact(df_store *s, uint64_t key, df_box *next) {
   }
   if (!next)
     return true;
-  df_values *v = df_values_find(c, df_box_bytes(next), next->hash);
+  /* Index an immutable box without requesting a contiguous payload. */
+  ct_pair *bucket = ct_map_get(&c->values, next->hash);
+  df_values *v = bucket ? (df_values *)bucket->value : NULL;
+  while (v && !df_box_equal(v->value, next))
+    v = v->next;
   if (!v) {
     v = calloc(1, sizeof(*v));
     if (!v)

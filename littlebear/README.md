@@ -5,6 +5,13 @@ public subscribers receive fact batches and reconcile against the cache when
 their full fingerprints disagree. A missing namespace preserves a
 subscriber's last known state, while an existing empty namespace clears it.
 
+A **namespace** is the identity a channel publishes or follows. A Datafriend
+**store** is a local handle to a namespace. **Scope** describes an attribute's
+lifetime and distribution. The client sends persistent published facts as
+records and can send transient published facts as presence on the same channel.
+Local facts stay on the client. Littlebear routes records and presence without
+interpreting the application's attribute declarations.
+
 One Linux io_uring loop drives TCP, optional WebSocket connections, and file I/O. Namespaces share persistent
 connections; the server starts subscriber reconciliation after updates. Record
 IDs and fingerprints are separate 8-byte values. The target is one CPU, roughly
@@ -15,7 +22,7 @@ IDs and fingerprints are separate 8-byte values. The target is one CPU, roughly
 `server.c` is the entry point. It directly imports WebSocket framing and all nine
 operation files. It owns the listeners, the transport gate, envelope/version
 validation, channel binding, dispatch, and io_uring scheduling.
-Each operation owns its authorization, namespace policy, resumable work, and
+Each operation owns its authorization, namespace access rules, resumable work, and
 completion behavior. Server switches only route calls and supply their arguments.
 
 | Wire ID | Operation file | Decisions owned here |

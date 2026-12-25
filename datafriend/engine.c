@@ -280,7 +280,7 @@ void df_free(void *p) { free(p); }
 uint32_t df_api_version(void) { return 2; }
 df_store *df_new_store(const uint8_t *name, size_t namesize, int mode, df_buffer *out) {
   df_store *s = calloc(1, sizeof(*s));
-  df_scope *scope = calloc(1, sizeof(*scope) + namesize + 1);
+  df_namespace_info *scope = calloc(1, sizeof(*scope) + namesize + 1);
   if (!s || !scope) {
     free(s);
     free(scope);
@@ -491,7 +491,7 @@ static void destroy_store(df_store *s) {
   if (s->client)
     df_client_close(s);
 #endif
-  df_scope_release(s->scope);
+  df_namespace_info_release(s->scope);
 #ifdef DATAFRIEND_TESTING
   pthread_mutex_destroy(&s->test_mutex);
 #endif
@@ -801,7 +801,7 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
       counter = (p.key >> 32) + 1;
   }
   if (presence_bytes > 65536 - 4) {
-    df_fail(s, "presence namespace exceeds 64 KiB");
+    df_fail(s, "presence image exceeds 64 KiB");
     goto done;
   }
   if (transient_adds &&

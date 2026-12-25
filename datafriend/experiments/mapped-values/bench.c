@@ -8,6 +8,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "store.h"
+#include "borrow.h"
 
 extern void *lab_base(MDB_env *);
 #ifdef MAPPED
@@ -82,8 +83,9 @@ static void check(df_store *s, df_view *v) {
       ct_pair p = col->entities.items[j];
       uint64_t k = df_pair_key(p.key, a);
       df_box *box = (df_box *)p.value;
-      df_slice slice;
-      assert(df_view_get(v, p.key, a, &slice) == DF_OK);
+      df_value value_ref;
+      assert(df_view_get(v, p.key, a, &value_ref) == DF_OK);
+      df_slice slice = df_borrow_encoded(value_ref);
       assert(slice.size == box->size && !memcmp(slice.data, box->data, box->size));
       ++seen;
       if ((a & DF_SCOPE_MASK) == DF_TRANSIENT)
@@ -365,8 +367,9 @@ static void bench(size_t payload) {
     size_t moves = lab_moved;
     double a = us();
     for (unsigned i = 0; i < READS; ++i) {
-      df_slice slice;
-      assert(df_view_get(v, ids[i], 1, &slice) == DF_OK);
+      df_value value_ref;
+      assert(df_view_get(v, ids[i], 1, &value_ref) == DF_OK);
+      df_slice slice = df_borrow_encoded(value_ref);
       sum += slice.data[slice.size - 1];
     }
     double b = us();

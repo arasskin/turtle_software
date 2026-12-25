@@ -19,52 +19,31 @@ typedef struct df_options {
   df_durability durability;
   size_t map_bytes; /* Zero selects 1 GiB of virtual address space. */
 } df_options;
-/* Bytes/text in values are borrowed. Edit builders copy them on append. Tag 0
- * is already encoded bytes, preserving opaque application codecs. */
+typedef enum {
+  df_boolean = 1, df_text_value, df_integer_value, df_number, df_binary, df_reference
+} df_field_type;
+/* One opaque value for reads, query constants and edits. Treat the words as
+ * private. Copying this handle does not extend the lifetime of borrowed data.
+ * Constructors borrow caller bytes. Edits copy them on append. Store and view
+ * reads borrow immutable values until mutation or release of their owner. */
 typedef struct df_value {
-  uint8_t tag;
-  uint64_t bits;
-  const void *data;
-  size_t size;
+  uint64_t _opaque0, _opaque1;
 } df_value;
-static inline df_value df_int(int64_t n) {
-  df_value v = {3, (uint64_t)n, NULL, 0};
-  return v;
-}
-static inline df_value df_bool(bool n) {
-  df_value v = {1, n, NULL, 0};
-  return v;
-}
-static inline df_value df_entity(uint32_t n) {
-  df_value v = {6, n, NULL, 0};
-  return v;
-}
-static inline df_value df_string(const char *s, size_t n) {
-  df_value v = {2, 0, s, n};
-  return v;
-}
+DF_API df_value df_int(int64_t n);
+DF_API df_value df_bool(bool n);
+DF_API df_value df_entity(uint32_t n);
+DF_API df_value df_real(double n);
+DF_API df_value df_string(const char *s, size_t n);
 static inline df_value df_string_z(const char *s) { return df_string(s, strlen(s)); }
-static inline df_value df_encoded(const void *p, size_t n) {
-  df_value v = {0, 0, p, n};
-  return v;
-}
-static inline df_value df_bytes_value(const void *p, size_t n) {
-  df_value v = {5, 0, p, n};
-  return v;
-}
-static inline df_value df_real(double n) {
-  df_value v = {4, 0, NULL, 0};
-  if (n == 0)
-    n = 0;
-  memcpy(&v.bits, &n, 8);
-  return v;
-}
+DF_API df_value df_bytes_value(const void *p, size_t n);
+/* Preserve an existing wire encoding, including arbitrary application codecs. */
+DF_API df_value df_encoded(const void *p, size_t n);
 typedef struct df_match_term {
   int variable;
   df_value value;
 } df_match_term;
 static inline df_match_term df_var(int n) {
-  df_match_term t = {n, {0, 0, NULL, 0}};
+  df_match_term t = {n, {0, 0}};
   return t;
 }
 static inline df_match_term df_const(df_value v) {
@@ -86,6 +65,7 @@ typedef struct df_query_spec {
   size_t count;
   bool all;
 } df_query_spec;
+/* A raw byte span for caller buffers and codecs, never a fact handle. */
 typedef struct df_slice {
   const uint8_t *data;
   size_t size;
@@ -163,7 +143,7 @@ DF_API df_status df_local_batch_begin(df_store *store);
 DF_API df_status df_local_batch_end(df_store *store);
 DF_API size_t df_store_watch_count(const df_store *store);
 DF_API const char *df_store_error(const df_store *store);
-DF_API df_status df_store_get(df_store *store, uint32_t entity, uint32_t attribute, df_slice *out);
+DF_API df_status df_store_get(df_store *store, uint32_t entity, uint32_t attribute, df_value *out);
 DF_API bool df_edit_set(df_edit *edit, uint32_t entity, uint32_t attribute, df_value value);
 DF_API bool df_edit_unset(df_edit *edit, uint32_t entity, uint32_t attribute);
 DF_API bool df_edit_retract(df_edit *edit, uint32_t entity, uint32_t attribute, df_value expected);
@@ -237,18 +217,24 @@ DF_API void df_watch_remove(df_store *store, df_watch **watch);
 DF_API df_view *df_query_once(df_store *store, df_query_spec query);
 DF_API void df_view_retain(df_view *view);
 DF_API void df_view_release(df_view *view);
-DF_API df_status df_view_get(df_view *view, uint32_t entity, uint32_t attribute, df_slice *out);
+DF_API df_status df_view_get(df_view *view, uint32_t entity, uint32_t attribute, df_value *out);
+/* Type is zero for unknown or malformed encodings. Size and read operate on
+ * the text/binary payload, without the wire header or a trailing sentinel.
+ * A read either copies the entire range or leaves the destination untouched. */
+DF_API uint8_t df_value_type(df_value value);
+DF_API size_t df_size(df_value value);
+DF_API df_status df_read(df_value value, size_t offset, void *destination, size_t length);
 /* Borrowed, NUL-terminated text, valid until mutation/release. NULL for missing
- * or invalid text. Use df_value_text for length-aware reads (embedded NULs).
+ * or invalid text. Use df_size and df_read for embedded NULs.
  * Only store/view values have a sentinel, never assume one on arbitrary slices. */
+DF_API const char *df_value_text_z(df_value value);
+DF_API bool df_text_without_nul(df_value value);
 DF_API const char *df_view_text_z(df_view *view, uint32_t entity, uint32_t attribute);
 DF_API const char *df_store_text_z(df_store *store, uint32_t entity, uint32_t attribute);
-DF_API df_status df_value_int(df_slice encoded, int64_t *out);
-DF_API df_status df_value_bool(df_slice encoded, bool *out);
-DF_API df_status df_value_real(df_slice encoded, double *out);
-DF_API df_status df_value_entity(df_slice encoded, uint32_t *out);
-DF_API df_status df_value_bytes(df_slice encoded, df_slice *out);
-DF_API df_status df_value_text(df_slice encoded, df_slice *out);
+DF_API df_status df_value_int(df_value value, int64_t *out);
+DF_API df_status df_value_bool(df_value value, bool *out);
+DF_API df_status df_value_real(df_value value, double *out);
+DF_API df_status df_value_entity(df_value value, uint32_t *out);
 /* Borrowed reads expire at mutation/release. Keep scratch across enumerations;
  * returned ids are owned by this scratch, valid until its next use/free. */
 typedef struct df_entities {
@@ -284,5 +270,8 @@ DF_API df_status df_view_entities(df_view *view, uint32_t order, uint32_t second
 DF_API void df_entities_free(df_entities *entities);
 #ifdef __cplusplus
 }
+#endif
+#ifdef DATAFRIEND_LEGACY_SLICES
+#include "legacy.h"
 #endif
 #endif

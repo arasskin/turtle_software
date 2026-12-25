@@ -1,7 +1,7 @@
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "attributes.h"
-#include "datafriend/db.h"
+#include "datafriend/borrow.h"
 #include "datafriend/network.h"
 #include <stdio.h>
 #include <math.h>
@@ -24,7 +24,7 @@ static void clean(const char *path) {
   rmdir(path);
 }
 static int64_t number(df_store *s, uint32_t id, uint32_t a) {
-  df_slice b;
+  df_value b;
   int64_t n;
   CHECK(df_store_get(s, id, a, &b) == DF_OK);
   CHECK(df_value_int(b, &n) == DF_OK);
@@ -52,6 +52,68 @@ static void count(void *p, df_view *v) {
   CHECK(df_edit_apply(c->s, &e) == DF_OK);
   CHECK(number(c->s, 1, a) == 999);
   df_edit_free(&e);
+}
+static void opaque_values(void) {
+  int64_t n;
+  uint32_t id;
+  bool flag;
+  double real;
+  CHECK(df_value_int(df_int(-17), &n) == DF_OK && n == -17);
+  CHECK(df_value_bool(df_bool(true), &flag) == DF_OK && flag);
+  CHECK(df_value_entity(df_entity(UINT32_MAX), &id) == DF_OK && id == UINT32_MAX);
+  CHECK(df_value_real(df_real(-0.0), &real) == DF_OK && real == 0 && !signbit(real));
+  CHECK(!df_value_type(df_real(INFINITY)) && !df_value_type(df_real(NAN)));
+  CHECK(df_read(df_int(0), 0, NULL, 0) == DF_ERROR);
+  CHECK(df_read(df_bytes_value(NULL, 0), 0, NULL, 0) == DF_OK);
+  const uint8_t bad[] = {df_binary, 0, 0, 0, 2, 42};
+  CHECK(!df_value_type(df_encoded(bad, sizeof bad)));
+  CHECK(df_read(df_encoded(bad, sizeof bad), 0, NULL, 0) == DF_ERROR);
+  const char bytes[] = {'a', 0, 'b'};
+  df_value text = df_string(bytes, sizeof bytes);
+  CHECK(df_value_type(text) == df_text_value && !df_text_without_nul(text));
+  CHECK(df_size(text) == 3 && df_read(text, 3, NULL, 0) == DF_OK);
+  char buf[3] = {0};
+  CHECK(df_read(text, 1, buf, 2) == DF_OK && buf[0] == 0 && buf[1] == 'b');
+  CHECK(df_read(text, 2, buf, 2) == DF_ERROR);
+  CHECK(df_read(text, SIZE_MAX, buf, 1) == DF_ERROR);
+  CHECK(df_read(text, 1, buf, SIZE_MAX) == DF_ERROR);
+  CHECK(df_read(text, 0, NULL, 1) == DF_ERROR && buf[0] == 0 && buf[1] == 'b');
+
+  char path[] = "/tmp/datafriend-values-XXXXXX";
+  CHECK(mkdtemp(path));
+  df_options opts = {path, "values", DF_BUFFERED, 1 << 24};
+  df_buffer err = {0};
+  df_store *s = df_store_open(&opts, &err);
+  df_edit e = {0};
+  CHECK(s && df_edit_set(&e, 1, 1, df_bytes_value(bytes, sizeof bytes)));
+  CHECK(df_edit_apply(s, &e) == DF_OK);
+  df_value value;
+  CHECK(df_store_get(s, 1, 1, &value) == DF_OK && df_value_type(value) == df_binary);
+  df_match m = {df_id(1), 1, df_const(value), true};
+  df_view *snapshot = df_query_once(s, (df_query_spec){&m, 1, false});
+  CHECK(snapshot && df_view_size(snapshot) == 1);
+  CHECK(df_edit_set(&e, 2, 1, value) && df_edit_retract(&e, 1, 1, value));
+  CHECK(df_edit_apply(s, &e) == DF_OK && df_store_get(s, 1, 1, &value) == DF_ABSENT);
+  CHECK(df_view_get(snapshot, 1, 1, &value) == DF_OK);
+  CHECK(df_edit_set(&e, 3, 1, value));
+  df_view_release(snapshot);
+  CHECK(df_edit_apply(s, &e) == DF_OK);
+  for (unsigned row = 2; row <= 3; ++row) {
+    CHECK(df_store_get(s, row, 1, &value) == DF_OK && df_size(value) == sizeof bytes);
+    CHECK(df_read(value, 0, buf, sizeof buf) == DF_OK && !memcmp(bytes, buf, sizeof buf));
+  }
+  /* Unknown codecs must survive forwarding without typed interpretation. */
+  const uint8_t custom[] = {91, 0, 2, 8};
+  CHECK(df_edit_set(&e, 1, 1, df_encoded(custom, sizeof custom)));
+  CHECK(df_edit_apply(s, &e) == DF_OK && df_store_get(s, 1, 1, &value) == DF_OK);
+  CHECK(!df_value_type(value) && df_read(value, 0, buf, 1) == DF_ERROR);
+  CHECK(df_edit_set(&e, 2, 1, value) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_store_get(s, 2, 1, &value) == DF_OK);
+  df_slice wire = df_borrow_encoded(value);
+  CHECK(wire.size == sizeof custom && !memcmp(wire.data, custom, sizeof custom));
+  df_edit_free(&e);
+  CHECK(df_store_close(s, &err) == DF_OK);
+  clean(path);
 }
 static void local_batches(void) {
   char path[] = "/tmp/datafriend-batches-XXXXXX";
@@ -113,10 +175,10 @@ static void large_values(void) {
   df_options opts = {path, "values", DF_BUFFERED, 1 << 26};
   df_buffer err = {0};
   df_edit e = {0};
-  df_slice encoded, payload;
+  df_value encoded; df_slice payload;
   const uint32_t local = DF_LOCAL | 1, temp = DF_TRANSIENT | 2;
   const size_t max = DF_LOCAL_VALUE_MAX - 5, published = DF_PUBLISHED_VALUE_MAX - 5;
-  uint8_t *data = calloc(max + 1, 1);
+  uint8_t *data = calloc(1u << 24, 1);
   CHECK(data);
   data[max - 1] = 93;
 
@@ -134,6 +196,8 @@ static void large_values(void) {
   df_view *view = df_query_once(s, (df_query_spec){&m, 1, false});
   CHECK(view && df_view_size(view) == 1);
   df_view_release(view);
+  CHECK(!df_edit_set(&e, 1, local, df_bytes_value(data, 1u << 24)));
+  CHECK(df_edit_apply(s, &e) == DF_ERROR);
   CHECK(!df_edit_set(&e, 1, local, df_bytes_value(data, max + 1)));
   CHECK(df_edit_apply(s, &e) == DF_ERROR);
   CHECK(df_edit_set(&e, 1, 1, df_bytes_value(data, published)) && df_edit_apply(s, &e) == DF_OK);
@@ -191,7 +255,7 @@ static void scoped_facts(void) {
   df_watch_remove(s, &w);
   CHECK(df_store_close(s, &err) == DF_OK);
   s = df_store_open(&opts, &err);
-  df_slice v;
+  df_value v;
   CHECK(s && number(s, 0, width) == 420 && df_store_get(s, 0, scroll, &v) == DF_ABSENT);
   CHECK(df_edit_set(&e, 0, scroll, df_int(2)) && df_edit_delete(&e, 0));
   CHECK(df_edit_apply(s, &e) == DF_OK && df_store_get(s, 0, width, &v) == DF_ABSENT &&
@@ -585,7 +649,7 @@ static void namespaces(void) {
   df_free(err.data);
   df_network_close(network);
   CHECK(df_database_close(db, &err) == DF_OK);
-  df_slice value;
+  df_value value;
   CHECK(df_view_get(snapshot, 1, temp, &value) == DF_OK);
   df_view_release(snapshot);
   df_options o = {path, "calendar", DF_BUFFERED, 1 << 24};
@@ -626,6 +690,7 @@ static void namespaces(void) {
   clean(path);
 }
 int main(void) {
+  opaque_values();
   namespaces();
   propagation();
   ranges();
@@ -660,10 +725,10 @@ int main(void) {
   c.mutate = true;
   CHECK(df_edit_apply(s, &e) == DF_OK && c.calls == 3 && !c.remove && c.added);
   CHECK(number(s, 1, DF_ATTR_ORDER) == 999);
-  df_slice b, t;
+  df_value b; df_slice t;
   CHECK(df_store_get(s, 1, DF_ATTR_TITLE, &b) == DF_OK);
   CHECK(df_value_text(b, &t) == DF_OK && t.size == 5 && !memcmp(t.data, "first", 5));
-  CHECK(b.size == 10 && t.data[5] == 0);
+  CHECK(df_borrow_encoded(b).size == 10 && t.data[5] == 0);
   CHECK(df_store_text_z(s, 1, DF_ATTR_TITLE) == (const char *)t.data);
   CHECK(df_view_text_z(w->result, 1, DF_ATTR_TITLE) == (const char *)t.data);
   CHECK(!df_view_text_z(w->result, 1, DF_ATTR_ORDER));
@@ -710,7 +775,7 @@ int main(void) {
   CHECK(!strcmp(df_view_text_z(w->result, 1, DF_ATTR_TITLE), ""));
   CHECK(df_edit_set(&e, 1, DF_ATTR_TITLE, df_string("a\0b", 3)));
   CHECK(df_edit_apply(s, &e) == DF_OK);
-  CHECK(df_view_get(w->result, 1, DF_ATTR_TITLE, &b) == DF_OK && b.size == 8);
+  CHECK(df_view_get(w->result, 1, DF_ATTR_TITLE, &b) == DF_OK && df_borrow_encoded(b).size == 8);
   CHECK(df_value_text(b, &t) == DF_OK && t.size == 3 && !memcmp(t.data, "a\0b", 4));
   CHECK(df_edit_set(&e, 1, DF_ATTR_TITLE, df_string_z("restored")));
   CHECK(df_edit_apply(s, &e) == DF_OK);
