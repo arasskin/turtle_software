@@ -12,7 +12,7 @@ typedef struct df_store df_store;
 typedef struct df_view df_view;
 typedef struct df_watch df_watch;
 typedef struct df_index df_index;
-typedef enum df_status { DF_OK = 0, DF_ABSENT = 1, DF_ERROR = -1 } df_status;
+typedef enum df_status { DF_OK = 0, DF_ABSENT = 1, DF_UNKNOWN = 2, DF_ERROR = -1 } df_status;
 typedef enum df_durability { DF_BUFFERED = 0, DF_SYNC = 1, DF_ASYNC = 2 } df_durability;
 typedef struct df_options {
   const char *directory, *namespace_name;
@@ -24,11 +24,45 @@ typedef enum {
 } df_field_type;
 /* One opaque value for reads, query constants and edits. Treat the words as
  * private. Copying this handle does not extend the lifetime of borrowed data.
- * Constructors borrow caller bytes. Edits copy them on append. Store and view
- * reads borrow immutable values until mutation or release of their owner. */
+ * Constructors borrow caller bytes. Edits copy caller spans and retain
+ * immutable sets on append. The caller can release an owner immediately.
+ * Store and view reads expire at mutation or release of their owner. */
 typedef struct df_value {
   uint64_t _opaque0, _opaque1;
 } df_value;
+typedef df_value df_borrowed_value;
+/* A single owner. Copying the struct does not retain it. Borrow while it
+ * lives, release once, and use df_value_retain for an independent owner.
+ * Zero-initialized, failed and released owners yield invalid borrows.
+ * Invalid values propagate through set operations and fail the entire edit. */
+typedef struct df_owned_value {
+  df_borrowed_value _value;
+} df_owned_value;
+DF_API df_owned_value df_value_retain(df_borrowed_value value);
+DF_API df_borrowed_value df_borrow(const df_owned_value *owner);
+DF_API void df_value_release(df_owned_value *owner);
+DF_API bool df_value_valid(df_borrowed_value value);
+
+/* DF_ABSENT yields the empty value. Setting it removes a fact. A scalar
+ * is a singleton. Multiple members must be all integers or all references.
+ * df_value_type returns the member type. Scalar readers require one member.
+ * The iterator borrows its input and visits members in ascending order. */
+typedef struct df_iterator {
+  df_borrowed_value value;
+  size_t position;
+} df_iterator;
+DF_API df_borrowed_value df_empty(void);
+DF_API bool df_is_empty(df_borrowed_value value);
+DF_API size_t df_value_count(df_borrowed_value value);
+DF_API bool df_contains(df_borrowed_value value, df_borrowed_value member);
+DF_API bool df_equal_values(df_borrowed_value a, df_borrowed_value b);
+DF_API df_iterator df_each(df_borrowed_value value);
+DF_API bool df_next(df_iterator *it, df_borrowed_value *member);
+DF_API df_owned_value df_add(df_borrowed_value value, df_borrowed_value member);
+DF_API df_owned_value df_remove(df_borrowed_value value, df_borrowed_value member);
+DF_API df_owned_value df_union(df_borrowed_value a, df_borrowed_value b);
+DF_API df_owned_value df_intersection(df_borrowed_value a, df_borrowed_value b);
+DF_API df_owned_value df_difference(df_borrowed_value a, df_borrowed_value b);
 DF_API df_value df_int(int64_t n);
 DF_API df_value df_bool(bool n);
 DF_API df_value df_entity(uint32_t n);
@@ -38,26 +72,28 @@ static inline df_value df_string_z(const char *s) { return df_string(s, strlen(s
 DF_API df_value df_bytes_value(const void *p, size_t n);
 /* Preserve an existing wire encoding, including arbitrary application codecs. */
 DF_API df_value df_encoded(const void *p, size_t n);
-typedef struct df_match_term {
-  int variable;
-  df_value value;
-} df_match_term;
-static inline df_match_term df_var(int n) {
-  df_match_term t = {n, {0, 0}};
-  return t;
+/* Query positions accept ordinary values as constants. Only df_var
+ * introduces a binding. Its private in-memory tag has no wire encoding. */
+static inline df_value df_var(int n) {
+  df_value v = {63, (uint64_t)n};
+  return v;
 }
-static inline df_match_term df_const(df_value v) {
-  df_match_term t = {-1, v};
-  return t;
+/* 0..63 for a variable, -1 for a constant, -2 for an invalid variable. */
+static inline int df_var_index(df_value term) {
+  if (term._opaque0 != df_var(0)._opaque0) return -1;
+  return term._opaque1 < 64 ? (int)term._opaque1 : -2;
 }
-static inline df_match_term df_id(uint32_t n) { return df_const(df_entity(n)); }
-/* A pull projects a fact if present, without filtering matches. Its value
- * must be a fresh variable, usable as the subject of further pulls only. */
+/* Required clauses match individual members. A scalar constant tests
+ * membership, a multi-member constant tests exact set equality. A projected
+ * clause returns the union of members from successful bindings per pair.
+ * A pull returns the complete value if present, without filtering matches.
+ * Its fresh output variable can be the subject of further pulls, which follow
+ * every reference in that value. */
 #define DF_PULL 2
 typedef struct df_match {
-  df_match_term entity;
+  df_value entity;
   uint32_t attribute; /* Application-owned nonzero ID; no enum registration required. */
-  df_match_term value;
+  df_value value;
   uint8_t project; /* false: match, true: match and return, DF_PULL: return if present */
 } df_match;
 typedef struct df_query_spec {
@@ -120,13 +156,28 @@ DF_API df_status df_database_close(df_database *database, df_buffer *error);
 /* Opt in once per database. Plain opens preserve the full 32-bit ID space
  * until conversion. Scoped stores retain this setting on subsequent opens.
  * 00 shared, 01 local (durable), 10 transient (memory only), 11 presence (multi-namespace databases only). */
+/* Schema attributes are fixed, persistent and local. Their subject is the
+ * complete attribute ID. Missing policy fields default to persistent/local
+ * on declared attributes. Undeclared keys retain the legacy wire layout. */
+#define DF_ATTRIBUTE_LIFETIME UINT32_C(0x7fffeff1)
+#define DF_ATTRIBUTE_DISTRIBUTION UINT32_C(0x7fffeff2)
+#define DF_ATTRIBUTE_TYPE UINT32_C(0x7fffeff3)
+#define DF_ATTRIBUTE_CARDINALITY UINT32_C(0x7fffeff4)
+/* Read-only in scoped stores. Each integer packs an output entity in the
+ * upper 32 bits and an attribute in the lower 32 bits. */
+#define DF_OUTPUTS UINT32_C(0x7fffeff5)
+typedef enum { df_one = 1, df_many } df_cardinality;
+typedef enum { df_persistent = 1, df_transient } df_lifetime;
+typedef enum { df_local = 1, df_published } df_distribution;
 #define DF_SHARED UINT32_C(0)
 #define DF_LOCAL UINT32_C(0x40000000)
 #define DF_TRANSIENT UINT32_C(0x80000000)
 #define DF_PRESENCE UINT32_C(0xc0000000)
 #define DF_SCOPE_MASK UINT32_C(0xc0000000)
 /* Limits on encoded values. Text and binary payloads use five bytes for framing.
- * Unscoped stores always use the published limit, regardless of attribute bits. */
+ * Unscoped stores always use the published limit, regardless of attribute bits.
+ * In member mode persistent df_many sets use the local limit for the logical
+ * value. Each individual published record remains within the published limit. */
 #define DF_PUBLISHED_VALUE_MAX 65527u
 #define DF_LOCAL_VALUE_MAX ((1u << 24) - 1u) /* one trailing byte in a 16 MiB arena slot */
 DF_API df_store *df_store_open_scoped(const df_options *options, df_buffer *error);
@@ -143,6 +194,18 @@ DF_API df_status df_local_batch_begin(df_store *store);
 DF_API df_status df_local_batch_end(df_store *store);
 DF_API size_t df_store_watch_count(const df_store *store);
 DF_API const char *df_store_error(const df_store *store);
+/* The borrowed, live view of all active watch projections in this namespace.
+ * df_view_get returns DF_UNKNOWN when coverage is insufficient or conflicting.
+ * A filtered member projection alone cannot establish whole-set coverage.
+ * A retained view becomes empty on store close. Individual query results keep
+ * their original membership and DF_ABSENT semantics. */
+DF_API df_view *df_store_view(df_store *store);
+/* Opt in to local reads of covered keys through df_store_get and text helpers.
+ * Unknown keys fall through. An explicit fresh read always bypasses the view.
+ * A poll or edit may advance watched values. Removing a watch can invalidate a
+ * borrowed value, just like mutating its result. */
+DF_API df_status df_store_prefer_view(df_store *store, bool enable);
+DF_API df_status df_store_get_fresh(df_store *store, uint32_t entity, uint32_t attribute, df_value *out);
 DF_API df_status df_store_get(df_store *store, uint32_t entity, uint32_t attribute, df_value *out);
 DF_API bool df_edit_set(df_edit *edit, uint32_t entity, uint32_t attribute, df_value value);
 DF_API bool df_edit_unset(df_edit *edit, uint32_t entity, uint32_t attribute);
@@ -150,6 +213,23 @@ DF_API bool df_edit_retract(df_edit *edit, uint32_t entity, uint32_t attribute, 
 DF_API bool df_edit_delete(df_edit *edit, uint32_t entity);
 DF_API uint32_t df_edit_create(df_edit *edit, df_store *store);
 DF_API df_status df_edit_apply(df_store *store, df_edit *edit);
+
+/* One execution of a producer entity in a scoped store. The edit owns all
+ * temporary storage. Apply once per handle, then commit the edit as usual.
+ * Omitted outputs are withdrawn. An empty execution releases all outputs.
+ * Multiple producers can contribute disjoint attributes of the same entity.
+ * A df_many output is the entire set, including when it has one member.
+ * A producer cannot claim an existing ordinary set. Release the output before
+ * editing it independently. To share members, use separate contribution rows. */
+typedef struct df_producer {
+  df_store *_store;
+  df_edit *_edit;
+  size_t _slot, _token;
+} df_producer;
+DF_API df_producer df_producer_begin(df_store *store, df_edit *edit, uint32_t entity);
+DF_API bool df_producer_set(df_producer producer, uint32_t entity, uint32_t attribute,
+                            df_value value);
+DF_API bool df_producer_apply(df_producer producer);
 
 /* Optional, bounded observation of ONE local commit. Supply the live views to
  * observe before applying. Read output only on DF_OK. No values are retained.

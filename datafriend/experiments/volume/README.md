@@ -115,7 +115,7 @@ the fixture CLI. It accepts a declaration or a comma-separated clause list.
 ```sh
 build/volume/query <<'EOF'
 df_match rows[] = {
-  {df_var(0), DF_LOCAL | TITLE, df_const(df_string_z("Layout\n")), false},
+  {df_var(0), DF_LOCAL | TITLE, df_string_z("Layout\n"), false},
   {df_var(0), DF_LOCAL | SOURCE, df_var(1), true},
 };
 EOF
@@ -125,7 +125,7 @@ Expected output is `[{"attribute":"source","entity":42,"value":"int x = 1;\n"}]`
 Each invocation creates and disposes of its own sample store. `query.m`
 parses a bounded subset of literals, calls `df_query_once` and returns
 projected facts. It never compiles or executes submitted text. It accepts
-`df_id`, `df_var`, `df_const` with `df_int`, `df_entity` or `df_string_z`,
+`df_var`, `df_int`, `df_entity` or `df_string_z`,
 and three named attributes. Input is limited to 16 KiB and the engine's
 32 clauses including injected permissions. Strings support escaped
 newline, tab, backslash and double quote. It has no arbitrary C expressions,

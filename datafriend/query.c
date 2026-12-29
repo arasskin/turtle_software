@@ -36,95 +36,215 @@ bool df_view_encode(df_store *s, df_view *v, df_writer *w) {
   }
   return df_memory(s, !w->failed);
 }
+#include "radix_edit.h"
+void df_indexes_free(df_store *s) {
+  df_directory_release(&s->columns);
+}
 df_values *df_values_find(df_column *c, df_bytes bytes, uint64_t hash) {
-  ct_pair *p = ct_map_get(&c->values, hash);
-  for (df_values *v = p ? (df_values *)p->value : NULL; v; v = v->next)
+  for (df_values *v = df_tree_get(&c->values, hash); v; v = v->next)
     if (df_equal(df_box_bytes(v->value), bytes))
       return v;
   return NULL;
 }
-void df_indexes_free(df_store *s) {
-  for (size_t a = 0; a < s->columns.size; ++a) {
-    df_column *c = (df_column *)s->columns.items[a].value;
-    for (size_t i = 0; i < c->values.size; ++i) {
-      df_values *v = (df_values *)c->values.items[i].value;
-      while (v) {
-        df_values *next = v->next;
-        df_release(v->value);
-        ct_map_free(&v->ids);
-        free(v);
-        v = next;
-      }
+/* The forward and reverse indexes each own one reference to a box.
+ * A mapped host also owns the corresponding arena descriptor. */
+static bool group_init(df_values *v, df_mapping *m, df_box *box) {
+  v->refs = 1;
+  v->ids.mapping = m;
+  if (m) {
+    df_index_group *g = record_new(m, sizeof(*g), v, &v->offset);
+    if (!g) return false;
+    g->value = m->writer->value(m, box, true);
+    if (!g->value) {
+      m->writer->release(m, g);
+      return false;
     }
-    ct_map_free(&c->values);
-    df_boxes_free(&c->entities);
-    free(c);
   }
-  ct_map_free(&s->columns);
+  v->value = df_retain(box);
+  return true;
+}
+static void group_link(df_mapping *m, df_slot *bucket, df_values *prev, df_values *v) {
+  if (prev) {
+    prev->next = v;
+    values_update(prev);
+  } else {
+    bucket->link = leaf_link(m, DF_VALUES_TREE, v);
+  }
+}
+/* Equal hashes still require full box equality. Clone only the visited
+ * prefix of a shared collision chain, retaining the untouched suffix. */
+static bool update_group(df_column *c, uint32_t id, df_box *box, bool add) {
+  df_mapping *m = c->values.mapping;
+  df_slot *bucket = tree_write(&c->values, box->hash, NULL, DF_VALUES_TREE);
+  if (!bucket)
+    return false;
+  df_values *first = df_leaf(&c->values, bucket);
+  df_values *prev = NULL, *v = first;
+  while (v) {
+    if (v->refs > 1) {
+      df_values *copy = malloc(sizeof(*copy));
+      if (!copy)
+        return false;
+      *copy = *v;
+      if (!group_init(copy, m, v->value)) {
+        free(copy);
+        return false;
+      }
+      node_hold(m, copy->ids.root);
+      if (copy->next)
+        ++copy->next->refs;
+      --v->refs;
+      v = copy;
+      values_update(v);
+      group_link(m, bucket, prev, v);
+      if (!prev) first = v;
+    }
+    if (df_box_equal(v->value, box))
+      break;
+    prev = v;
+    v = v->next;
+  }
+  if (!v) {
+    if (!add || !(v = calloc(1, sizeof(*v))) || !group_init(v, m, box)) {
+      free(v);
+      if (!bucket->link)
+        tree_erase(&c->values, box->hash);
+      return false;
+    }
+    v->single = id;
+    v->next = first;
+    group_link(m, bucket, NULL, v);
+  } else if (add) {
+    static char member;
+    if (!v->ids.size && !tree_write(&v->ids, v->single, &member, DF_IDS_TREE))
+      return false;
+    if (!tree_write(&v->ids, id, &member, DF_IDS_TREE))
+      return false;
+  } else if (v->ids.size) {
+    if (!tree_write(&v->ids, id, NULL, DF_IDS_TREE))
+      return false;
+    tree_erase(&v->ids, id);
+    if (v->ids.size == 1) {
+      df_cursor it = {0};
+      df_tree_next(&v->ids, &it);
+      v->single = (uint32_t)it.key;
+      node_drop(m, v->ids.root, DF_IDS_TREE);
+      v->ids = (df_tree){.mapping = m};
+    }
+  } else {
+    group_link(m, bucket, prev, v->next);
+    v->next = NULL;
+    values_drop(v);
+    if (!bucket->link)
+      tree_erase(&c->values, box->hash);
+    return true;
+  }
+  values_update(v);
+  return true;
+}
+/* Packed members use the same scalar bytes as standalone facts, including
+ * the original sign of integers. The span lives until the next advance. */
+typedef struct {
+  df_iterator it;
+  uint8_t bytes[9];
+} member_cursor;
+static bool member_next(member_cursor *m, df_bytes *out) {
+  df_value member;
+  int64_t bits;
+  if (!df_next(&m->it, &member) || df_value_int(member, &bits) != DF_OK) return false;
+  m->bytes[0] = df_value_type(member);
+  df_store64(m->bytes + 1, (uint64_t)bits);
+  *out = df_span(m->bytes, 9);
+  return true;
+}
+
+/* The forward index keeps one packed value. Keep its exact reverse lookup
+ * and add scalar postings for the members. Reuse existing group boxes and
+ * touch only the symmetric difference when replacing two sets. */
+static bool index_members(df_store *s, df_column *c, uint32_t id,
+                          df_value before, df_value after) {
+  df_member_diff diff = df_diff_members(before, after);
+  uint64_t key;
+  bool add;
+  while (df_next_member_change(&diff, &key, &add)) {
+    uint8_t data[9];
+    df_scalar_bytes(data, df_value_type(add ? after : before), key);
+    df_bytes bytes = df_span(data, sizeof(data));
+    df_values *group = df_values_find(c, bytes, df_hash(bytes));
+    df_box *box = group ? df_retain(group->value) :
+                  c->values.mapping ? df_fact_box(s, bytes) : df_box_new(bytes);
+    if (!box) return false;
+    bool ok = update_group(c, id, box, add);
+    df_release(box);
+    if (!ok) return false;
+  }
+  return true;
+}
+static bool index_groups(df_store *s, df_column *c, uint32_t id, df_box *old, df_box *next) {
+  /* Short encoded scalars cannot contain multiple members. */
+  if ((!old || old->size <= 9) && (!next || next->size <= 9))
+    return (!old || update_group(c, id, old, false)) &&
+           (!next || update_group(c, id, next, true));
+  df_value before = old ? df_box_ref(old) : df_empty();
+  df_value after = next ? df_box_ref(next) : df_empty();
+  if (df_value_count(before) < 2) before = df_empty();
+  if (df_value_count(after) < 2) after = df_empty();
+  return (!old || update_group(c, id, old, false)) &&
+         index_members(s, c, id, before, after) &&
+         (!next || update_group(c, id, next, true));
+}
+/* Install the forward leaf last. Even if a reverse path allocation fails,
+ * the forward index remains an exact source for a private retry. */
+static bool index_write(df_store *s, uint64_t key, df_box *next) {
+  uint32_t a = (uint32_t)key, id = (uint32_t)(key >> 32);
+  if (!next && !df_current(s, key))
+    return true;
+  df_column *c = column_write(s, a);
+  if (!c) return false;
+  df_mapping *m = c->entities.mapping;
+  df_slot *p = tree_write(&c->entities, id, NULL, DF_ENTITIES_TREE);
+  if (!p) return false;
+  df_box *old = df_leaf(&c->entities, p);
+  uintptr_t link = m && next ? m->writer->value(m, next, true) : (uintptr_t)next;
+  if ((next && !link) || !index_groups(s, c, id, old, next)) {
+    if (m && link) m->writer->value(m, next, false);
+    if (!old) tree_erase(&c->entities, id);
+    return false;
+  }
+  if (next) {
+    df_retain(next);
+    p->link = link;
+  } else {
+    tree_erase(&c->entities, id);
+  }
+  if (m && old) m->writer->value(m, old, false);
+  df_release(old);
+  column_update(c);
+  return true;
 }
 bool df_index_fact(df_store *s, uint64_t key, df_box *next) {
-  uint32_t a = (uint32_t)key, id = (uint32_t)(key >> 32);
-  ct_pair *entry = ct_map_get(&s->columns, a);
-  df_column *c = entry ? (df_column *)entry->value : NULL;
-  if (!c) {
-    if (!next)
-      return true;
-    c = calloc(1, sizeof(*c));
-    if (!c || !ct_map_put(&s->columns, a, (uintptr_t)c)) {
-      free(c);
-      return df_fail(s, "out of memory");
+  if (index_write(s, key, next)) return true;
+  df_mapping *m = s->columns.scope[0].mapping;
+  if (!m || !m->writer) return df_fail(s, "out of memory");
+
+  /* The arena is bounded. Move only this namespace to private storage.
+   * Already published roots stay immutable until the last loan returns. */
+  df_store local = {0};
+  DF_COLUMNS(s, col) {
+    df_column *c = col.value;
+    if (!c->entities.size && !df_column_ensure(&local, (uint32_t)col.key)) goto failed;
+    DF_TREE_EACH(&c->entities, fact) {
+      uint64_t current = df_pair_key((uint32_t)fact.key, (uint32_t)col.key);
+      if (!index_write(&local, current, fact.value)) goto failed;
     }
   }
-  ct_pair *p = ct_map_get(&c->entities, id);
-  if (p) {
-    df_box *old = (df_box *)p->value;
-    ct_pair *head = ct_map_get(&c->values, old->hash);
-    df_values *previous = NULL, *v = (df_values *)head->value;
-    while (!df_box_equal(v->value, old)) {
-      previous = v;
-      v = v->next;
-    }
-    ct_map_erase(&v->ids, id);
-    if (!v->ids.size) {
-      if (previous)
-        previous->next = v->next;
-      else
-        head->value = (uintptr_t)v->next;
-      df_release(v->value);
-      ct_map_free(&v->ids);
-      free(v);
-      if (!head->value)
-        ct_map_erase(&c->values, old->hash);
-    }
-    ct_map_erase(&c->entities, id);
-    df_release(old);
-  }
-  if (!next)
-    return true;
-  /* Index an immutable box without requesting a contiguous payload. */
-  ct_pair *bucket = ct_map_get(&c->values, next->hash);
-  df_values *v = bucket ? (df_values *)bucket->value : NULL;
-  while (v && !df_box_equal(v->value, next))
-    v = v->next;
-  if (!v) {
-    v = calloc(1, sizeof(*v));
-    if (!v)
-      return df_fail(s, "out of memory");
-    v->value = df_retain(next);
-    ct_pair *head = ct_map_get(&c->values, next->hash);
-    v->next = head ? (df_values *)head->value : NULL;
-    if (!ct_map_put(&c->values, next->hash, (uintptr_t)v)) {
-      df_release(v->value);
-      free(v);
-      return df_fail(s, "out of memory");
-    }
-  }
-  if (!df_memory(s, ct_map_put(&v->ids, id, 0)))
-    return false;
-  if (!df_memory(s, ct_map_put(&c->entities, id, (uintptr_t)next)))
-    return false;
-  df_retain(next);
+  if (!index_write(&local, key, next)) goto failed;
+  df_directory_release(&s->columns);
+  s->columns = local.columns;
   return true;
+failed:
+  df_directory_release(&local.columns);
+  return df_fail(s, "out of memory");
 }
 static bool term_equal(df_term a, df_term b) {
   return a.variable == b.variable && (a.variable >= 0 || df_equal(a.constant, b.constant));
@@ -186,6 +306,22 @@ static bool plan(df_store *s, df_query *q) {
     }
     q->entities[g].checks[q->entities[g].count++] = (uint8_t)i;
   }
+  /* Compute possible partial coverage before counting optional uses.
+   * A pull or independent projection of the same pair proves completeness. */
+  for (uint32_t i = 0; i < n; ++i) {
+    df_clause *c = q->clauses + i;
+    if (c->projected != 1 || (c->value.variable >= 0 && uses[c->value.variable] == 1)) continue;
+    uint32_t bit = UINT32_C(1) << i;
+    q->partial |= bit;
+    for (uint32_t j = 0; j < n; ++j) {
+      df_clause *other = q->clauses + j;
+      if (other->projected && other->attribute == c->attribute && term_equal(c->entity, other->entity) &&
+          (other->projected == DF_PULL || (other->value.variable >= 0 && uses[other->value.variable] == 1))) {
+        q->partial &= ~bit;
+        break;
+      }
+    }
+  }
   /* Pulls read from completed matches. They never seed a scan or
    * constrain a binding. Order paths here so clause order is immaterial. */
   if (pulls && !q->entity_count)
@@ -227,9 +363,9 @@ static bool plan(df_store *s, df_query *q) {
       g->checks[k] = at;
     }
   }
-  /* An entity/attribute has at most one value. Following references from
-   * a fixed entity therefore binds at most one subject per step, even when
-   * the other side of a join has no facts yet. Choose just one path to each variable. */
+  /* Choose one path to each subject reachable from a fixed entity.
+   * At evaluation time singleton edges can bind exact routes. A branching
+   * edge leaves its descendants to the ordinary join and attribute routes. */
   uint64_t subjects = 0;
   for (uint32_t i = 0; i < n; ++i)
     if (q->clauses[i].projected != DF_PULL && q->clauses[i].entity.variable >= 0)
@@ -314,7 +450,7 @@ static void prune_predicates(df_store *s, uint32_t attribute, ct_map *predicates
   }
 }
 enum { ROUTE_VALUE, ROUTE_PRESENCE, ROUTE_PULL };
-static bool register_route(df_store *s, df_query *q, uint32_t i, uint32_t id) {
+static bool register_route(df_store *s, df_query *q, uint32_t i, uint32_t id, bool branching) {
   df_clause *c = q->clauses + i;
   ct_map *map;
   uint64_t key;
@@ -326,7 +462,7 @@ static bool register_route(df_store *s, df_query *q, uint32_t i, uint32_t id) {
     value = p->value.constant;
     map = &s->predicate_routes;
     key = predicate_key(c->attribute, predicate, df_hash(value));
-  } else if (c->entity.variable < 0 || resolved_subject(q, c)) {
+  } else if (c->entity.variable < 0 || (resolved_subject(q, c) && !branching)) {
     if (c->entity.variable < 0 && !reference(c->entity.constant, &id))
       return df_fail(s, "invalid compiled entity reference");
     map = &s->fixed_routes;
@@ -344,6 +480,7 @@ static bool register_route(df_store *s, df_query *q, uint32_t i, uint32_t id) {
     route = calloc(1, sizeof(*route));
     if (!route)
       return df_fail(s, "out of memory");
+    route->general = map == &s->general_routes;
     route->key = key;
     route->attribute = c->attribute;
     route->predicate = predicate;
@@ -423,13 +560,8 @@ static void unregister_route(df_store *s, df_query *q, uint32_t index) {
   ct_map_erase(&r->groups, (uintptr_t)q);
   if (r->groups.size)
     return;
-  ct_map *map = r->predicate ? &s->predicate_routes : NULL;
-  if (!map) { /* General keys fit attr; fixed entity zero deliberately uses a separate map. */
-    map = &s->general_routes;
-    ct_pair *p = ct_map_get(map, r->key);
-    if (!p || (df_route *)p->value != r)
-      map = &s->fixed_routes;
-  }
+  ct_map *map = r->predicate ? &s->predicate_routes :
+                r->general ? &s->general_routes : &s->fixed_routes;
   ct_pair *head = ct_map_get(map, r->key);
   df_route *prev = NULL, *at = (df_route *)head->value;
   while (at != r) {
@@ -525,7 +657,7 @@ static bool subscribe(df_store *s, df_bytes packet, const df_clause *clauses, ui
     if (q->all && !df_memory(s, ct_map_put(&s->wildcard, (uintptr_t)q, 0)))
       goto fail;
     for (uint32_t i = 0; i < q->count; ++i)
-      if (!resolved_subject(q, &q->clauses[i]) && !register_route(s, q, i, 0))
+      if (!resolved_subject(q, &q->clauses[i]) && !register_route(s, q, i, 0, false))
         goto fail;
   }
   if (!df_memory(s, ct_map_reserve(&s->views, s->views.size + 1)))
@@ -577,11 +709,11 @@ static bool direct(df_store *s, df_query_spec spec, uint64_t *id, df_writer *sav
     projected |= m.project != 0;
     df_u32(&key, m.attribute);
     df_u8(&key, m.project);
-    df_match_term input[] = {m.entity, m.value};
+    df_value input[] = {m.entity, m.value};
     df_term *terms[] = {&clauses[i].entity, &clauses[i].value};
     for (unsigned j = 0; j < 2; ++j) {
-      int variable = input[j].variable;
-      if (variable < -1 || variable >= 64) {
+      int variable = df_var_index(input[j]);
+      if (variable < -1) {
         df_fail(s, "invalid variable");
         goto done;
       }
@@ -591,7 +723,7 @@ static bool direct(df_store *s, df_query_spec spec, uint64_t *id, df_writer *sav
         size_t length_at = key.size;
         df_u32(&key, 0);
         offsets[i][j] = key.size;
-        if (!df_encode_value(&key, input[j].value, df_value_limit(df_storage(s, m.attribute)))) {
+        if (!df_encode_value(&key, input[j], df_attribute_limit(s, m.attribute))) {
           df_fail(s, "invalid value or out of memory");
           goto done;
         }
@@ -734,6 +866,14 @@ void df_routes_reset(df_store *s) {
   }
   ct_map_clear(&s->affected);
 }
+static bool visit_predicate(df_store *s, uint64_t key, uint32_t pred, df_bytes bytes, uint64_t hash) {
+  uint32_t a = (uint32_t)key;
+  ct_pair *p = ct_map_get(&s->predicate_routes, predicate_key(a, pred, hash));
+  for (df_route *r = p ? (df_route *)p->value : NULL; r; r = r->next)
+    if (r->attribute == a && r->predicate == pred && df_equal(df_box_bytes(r->value), bytes) &&
+        !visit(s, &r->groups, key, false)) return false;
+  return true;
+}
 bool df_route_changes(df_store *s, const ct_map *changes, bool predicates_only) {
   if (!predicates_only && !visit(s, &s->wildcard, 0, false))
     return false;
@@ -760,11 +900,15 @@ bool df_route_changes(df_store *s, const ct_map *changes, bool predicates_only) 
       df_box *value = df_current(s, df_pair_key(e, pred));
       if (!value)
         continue;
-      p = ct_map_get(&s->predicate_routes, predicate_key(a, pred, value->hash));
-      for (df_route *r = p ? (df_route *)p->value : NULL; r; r = r->next)
-        if (r->attribute == a && r->predicate == pred && df_box_equal(r->value, value) &&
-            !visit(s, &r->groups, key, false))
-          return false;
+      if (!visit_predicate(s, key, pred, df_box_bytes(value), value->hash)) return false;
+      if (value->size <= 9) continue;
+      df_value set = df_box_ref(value);
+      if (df_value_count(set) > 1) {
+        member_cursor cursor = {.it = df_each(set)};
+        df_bytes bytes;
+        while (member_next(&cursor, &bytes))
+          if (!visit_predicate(s, key, pred, bytes, df_hash(bytes))) return false;
+      }
     }
   }
   return true;
@@ -777,7 +921,9 @@ typedef struct evaluator {
   bool bound_set[64];
   uint64_t matched_keys[32];
   df_box *matched_values[32];
-  ct_map seen;
+  df_value decoded[32]; /* Reuse validated packed sets across join witnesses. */
+  df_bytes matched_members[32];
+  ct_map seen, subsets;
   bool local, track, changed;
   uint32_t entity;
 } evaluator;
@@ -795,17 +941,25 @@ static bool resolve(evaluator *e, df_term t, df_bytes *out) {
  * of missing attributes too. Recovery repeats this against restored facts. */
 static bool resolve_references(evaluator *e, bool *eligible) {
   df_query *q = e->query;
+  uint64_t branching = 0;
   for (unsigned i = 0; i < q->step_count; ++i) {
     df_clause *c = q->clauses + q->steps[i];
     df_bytes subject;
     uint32_t id;
     df_box *box = NULL;
+    uint64_t target = UINT64_C(1) << c->value.variable;
+    if (c->entity.variable >= 0 && (branching & (UINT64_C(1) << c->entity.variable))) {
+      branching |= target;
+      continue;
+    }
     if (resolve(e, c->entity, &subject) && reference(subject, &id))
       box = df_current(e->store, df_pair_key(id, c->attribute));
     if (box && reference(df_box_bytes(box), &id)) {
       e->bound_set[c->value.variable] = true;
       e->bound[c->value.variable] = df_box_bytes(box);
-    } else
+    } else if (box && df_value_type(df_box_ref(box)) == df_reference)
+      branching |= target;
+    else
       *eligible = false;
   }
   for (uint32_t i = 0; i < q->count; ++i) {
@@ -813,13 +967,14 @@ static bool resolve_references(evaluator *e, bool *eligible) {
     if (!resolved_subject(q, c))
       continue;
     df_bytes value;
-    uint32_t id;
-    bool known = resolve(e, c->entity, &value) && reference(value, &id);
+    uint32_t id = 0;
+    bool general = (branching & (UINT64_C(1) << c->entity.variable)) != 0;
+    bool known = general || (resolve(e, c->entity, &value) && reference(value, &id));
     df_route *old = q->routes[i];
-    if (old && known && old->key == df_pair_key(id, c->attribute))
+    if (old && known && old->general == general && old->key == df_pair_key(id, c->attribute))
       continue;
     unregister_route(e->store, q, i);
-    if (known && !register_route(e->store, q, i, id))
+    if (known && !register_route(e->store, q, i, id, general))
       return false;
   }
   return true;
@@ -862,11 +1017,12 @@ static bool apply(evaluator *e, uint64_t key, df_box *value) {
       return false;
     df_retain(value);
   }
+  df_union_changed(e->store, e->out, key);
   e->changed = true;
   return true;
 }
 typedef struct access_path {
-  const ct_map *ids;
+  const df_tree *ids;
   size_t count;
   bool point;
   uint32_t entity;
@@ -890,19 +1046,20 @@ static access_path choose(evaluator *e, df_entity_group *g) {
   }
   for (unsigned j = 0; j < g->count; ++j) {
     df_clause *c = e->query->clauses + g->checks[j];
-    ct_pair *entry = ct_map_get(&e->store->columns, c->attribute);
-    if (!entry) {
+    df_column *column = df_column_get(e->store, c->attribute);
+    if (!column) {
       path.count = 0;
       return path;
     }
-    df_column *column = (df_column *)entry->value;
-    const ct_map *ids = &column->entities;
+    const df_tree *ids = &column->entities;
     if (resolve(e, c->value, &b)) {
       df_values *v = df_values_find(column, b, df_hash(b));
       if (!v) {
         path.count = 0;
         return path;
       }
+      if (!v->ids.size)
+        return (access_path){.count = 1, .point = true, .entity = v->single};
       ids = &v->ids;
     }
     if (ids->size < path.count) {
@@ -923,56 +1080,152 @@ static bool bind(evaluator *e, df_term term, df_bytes value, uint8_t added[64], 
   added[(*count)++] = (uint8_t)at;
   return true;
 }
+/* A match contributes one member to a projected pair. Accumulate witnesses
+ * until the join finishes, then compare the final subset with the live view
+ * once. An unconstrained projection or pull already covered the entire pair. */
+static bool project_match(evaluator *e, unsigned at) {
+  uint64_t key = e->matched_keys[at];
+  df_bytes bytes = e->matched_members[at];
+  if (ct_map_get(&e->seen, key)) return true;
+  if (!bytes.size) return apply(e, key, e->matched_values[at]);
+  ct_pair *p = ct_map_get(&e->subsets, key);
+  df_owned_value *set = p ? (df_owned_value *)p->value : NULL;
+  if (!set) {
+    set = malloc(sizeof(*set));
+    if (!set || !ct_map_put(&e->subsets, key, (uintptr_t)set)) {
+      free(set);
+      return df_fail(e->store, "out of memory");
+    }
+    *set = df_value_retain(df_empty());
+  }
+  /* Decode to an inline member so a singleton needs no owned byte copy. */
+  df_value member = df_encoded(bytes.data, bytes.size);
+  int64_t bits;
+  if (df_value_int(member, &bits) != DF_OK) return df_fail(e->store, "invalid member");
+  df_owned_value next = df_add(df_borrow(set), df_value_type(member) == df_reference
+                                                ? df_entity((uint32_t)bits) : df_int(bits));
+  if (!df_value_valid(df_borrow(&next))) return df_fail(e->store, "cannot project member");
+  df_value_release(set);
+  *set = next;
+  return true;
+}
+static bool apply_subsets(evaluator *e) {
+  for (size_t i = 0; i < e->subsets.size; ++i) {
+    ct_pair p = e->subsets.items[i];
+    if (ct_map_get(&e->seen, p.key)) continue;
+    df_value subset = df_borrow((df_owned_value *)p.value);
+    df_box *source = df_current(e->store, p.key);
+    if (df_value_count(subset) == df_value_count(df_box_ref(source))) {
+      if (!apply(e, p.key, source)) return false;
+      continue;
+    }
+    df_box *previous = df_view_box(e->out, p.key);
+    if (previous && df_equal_values(df_box_ref(previous), subset)) {
+      if (!apply(e, p.key, previous)) return false;
+      continue;
+    }
+    df_writer w = {0};
+    df_box *box = df_encode_value(&w, subset, DF_LOCAL_VALUE_MAX)
+                      ? df_fact_box(e->store, df_written(&w)) : NULL;
+    df_writer_free(&w);
+    if (!box) return df_fail(e->store, "cannot encode projected members");
+    bool ok = apply(e, p.key, box);
+    df_release(box);
+    if (!ok) return false;
+  }
+  return true;
+}
 static bool walk(evaluator *, uint32_t);
-static bool consider(evaluator *e, df_entity_group *g, uint32_t id, uint32_t remaining) {
-  uint8_t entity[9] = {6}, added[64];
+/* Scalar checks and independent projections stay on the straight-line
+ * path. Only an unbound variable shared with another clause fans out. */
+static bool checks(evaluator *e, df_entity_group *g, uint32_t id, unsigned start,
+                   uint32_t remaining) {
+  uint8_t added[64];
   unsigned count = 0;
-  df_store64(entity + 1, id);
-  bool matches = bind(e, g->entity, df_span(entity, 9), added, &count), ok = true;
-  for (unsigned j = 0; matches && j < g->count; ++j) {
+  bool ok = true;
+  for (unsigned j = start; j < g->count; ++j) {
     unsigned at = g->checks[j];
     df_clause *c = e->query->clauses + at;
     uint64_t key = df_pair_key(id, c->attribute);
-    df_box *value = df_current(e->store, key);
-    if (!value) {
-      matches = false;
-      break;
+    df_box *box = df_current(e->store, key);
+    if (!box) goto done;
+    bool constrained = c->value.variable < 0 || c->bind_value;
+    if (e->matched_values[at] != box) {
+      e->matched_values[at] = box;
+      if (constrained && box->size > 9) e->decoded[at] = df_box_ref(box);
     }
-    if (c->value.variable < 0 || c->bind_value)
-      matches = bind(e, c->value, df_box_bytes(value), added, &count);
     if (c->projected) {
       e->matched_keys[at] = key;
-      e->matched_values[at] = value;
+      e->matched_members[at] = (df_bytes){0};
     }
+    if (!constrained) continue;
+    df_value value = e->decoded[at];
+    if (box->size <= 9 || df_value_count(value) <= 1) {
+      if (!bind(e, c->value, df_box_bytes(box), added, &count)) goto done;
+      continue;
+    }
+    df_bytes bound;
+    if (resolve(e, c->value, &bound)) {
+      /* A set literal still requests equality with the complete value. */
+      if (df_equal(bound, df_box_bytes(box))) continue;
+      if (!df_contains(value, df_encoded(bound.data, bound.size))) goto done;
+      e->matched_members[at] = bound;
+      continue;
+    }
+    int var = c->value.variable;
+    member_cursor cursor = {.it = df_each(value)};
+    e->bound_set[var] = true;
+    while (ok && member_next(&cursor, &e->bound[var])) {
+      e->matched_members[at] = e->bound[var];
+      ok = checks(e, g, id, j + 1, remaining);
+    }
+    e->bound_set[var] = false;
+    goto done;
   }
-  if (matches)
-    ok = walk(e, remaining);
-  for (unsigned i = 0; i < count; ++i)
-    e->bound_set[added[i]] = false;
+  ok = walk(e, remaining);
+done:
+  for (unsigned i = 0; i < count; ++i) e->bound_set[added[i]] = false;
   return ok;
 }
-/* A missing or non-reference parent leaves just its descendants absent.
- * Clear each output on every match so siblings cannot inherit stale bindings. */
+static bool consider(evaluator *e, df_entity_group *g, uint32_t id, uint32_t remaining) {
+  uint8_t entity[9] = {df_reference}, added[64];
+  unsigned count = 0;
+  df_store64(entity + 1, id);
+  if (!bind(e, g->entity, df_span(entity, 9), added, &count)) return true;
+  bool ok = checks(e, g, id, 0, remaining);
+  if (count) e->bound_set[added[0]] = false;
+  return ok;
+}
+
+/* A pull never constrains the required match. Walk its descendants for each
+ * referenced entity independently, without multiplying sibling branches. */
+static bool pull_one(evaluator *e, const df_clause *c, uint32_t id) {
+  uint64_t key = df_pair_key(id, c->attribute);
+  df_box *box = df_current(e->store, key);
+  if (!box) return true;
+  if (!apply(e, key, box)) return false;
+  if (!c->bind_value) return true;
+  df_iterator it = df_each(df_box_ref(box));
+  df_value member;
+  while (df_next(&it, &member)) {
+    uint32_t child;
+    if (df_value_entity(member, &child) != DF_OK) continue;
+    for (unsigned i = 0; i < e->query->pull_count; ++i) {
+      df_clause *next = e->query->clauses + e->query->pulls[i];
+      if (next->entity.variable == c->value.variable && !pull_one(e, next, child)) return false;
+    }
+  }
+  return true;
+}
 static bool pull(evaluator *e) {
   df_query *q = e->query;
   for (unsigned i = 0; i < q->pull_count; ++i) {
     df_clause *c = q->clauses + q->pulls[i];
-    int to = c->value.variable;
-    e->bound_set[to] = false;
     df_bytes subject;
     uint32_t id;
-    if (!resolve(e, c->entity, &subject) || !reference(subject, &id))
-      continue;
-    uint64_t key = df_pair_key(id, c->attribute);
-    df_box *box = df_current(e->store, key);
-    if (!box)
-      continue;
-    if (!apply(e, key, box))
+    /* Only root pulls have an entity already bound by the required walk. */
+    if (resolve(e, c->entity, &subject) && reference(subject, &id) && !pull_one(e, c, id))
       return false;
-    if (c->bind_value) {
-      e->bound_set[to] = true;
-      e->bound[to] = df_box_bytes(box);
-    }
   }
   return true;
 }
@@ -980,7 +1233,7 @@ static bool walk(evaluator *e, uint32_t remaining) {
   if (!remaining) {
     for (uint32_t i = 0; i < e->query->count; ++i)
       if (e->query->clauses[i].projected == 1 &&
-          !apply(e, e->matched_keys[i], e->matched_values[i]))
+          !project_match(e, i))
         return false;
     return !e->query->pull_count || pull(e);
   }
@@ -1000,8 +1253,8 @@ static bool walk(evaluator *e, uint32_t remaining) {
   remaining &= ~(UINT32_C(1) << selected);
   if (best.point)
     return consider(e, g, best.entity, remaining);
-  for (size_t i = 0; i < best.ids->size; ++i)
-    if (!consider(e, g, (uint32_t)best.ids->items[i].key, remaining))
+  DF_TREE_EACH(best.ids, candidate)
+    if (!consider(e, g, (uint32_t)candidate.key, remaining))
       return false;
   return true;
 }
@@ -1023,6 +1276,7 @@ static bool prune(evaluator *e, uint64_t key) {
     return false;
   df_release((df_box *)p->value);
   ct_map_erase(&e->out->facts, key);
+  df_union_changed(e->store, e->out, key);
   e->changed = true;
   return true;
 }
@@ -1041,12 +1295,10 @@ bool df_evaluate(df_store *s, df_query *q, bool local, uint32_t id, bool track) 
       if (!df_memory(s, ct_map_put(&before, e.out->facts.items[i].key >> 32, 0)))
         goto done;
   if (q->all) {
-    for (size_t a = 0; a < s->columns.size; ++a) {
-      ct_pair column = s->columns.items[a];
-      ct_map *m = &((df_column *)column.value)->entities;
-      for (size_t i = 0; i < m->size; ++i)
-        if (!apply(&e, df_pair_key((uint32_t)m->items[i].key, (uint32_t)column.key),
-                   (df_box *)m->items[i].value))
+    DF_COLUMNS(s, column) {
+      df_tree *m = &((df_column *)column.value)->entities;
+      DF_TREE_EACH(m, fact)
+        if (!apply(&e, df_pair_key((uint32_t)fact.key, (uint32_t)column.key), fact.value))
           goto done;
     }
   } else {
@@ -1061,6 +1313,7 @@ bool df_evaluate(df_store *s, df_query *q, bool local, uint32_t id, bool track) 
         !walk(&e, q->entity_count == 32 ? UINT32_MAX : (UINT32_C(1) << q->entity_count) - 1))
       goto done;
   }
+  if (!apply_subsets(&e)) goto done;
   if (local) {
     for (unsigned i = 0; i < q->count; ++i)
       if (q->clauses[i].projected && !prune(&e, df_pair_key(id, q->clauses[i].attribute)))
@@ -1096,7 +1349,13 @@ bool df_evaluate(df_store *s, df_query *q, bool local, uint32_t id, bool track) 
   q->updated = track && (q->updated || e.changed);
   ok = true;
 done:
+  for (size_t i = 0; i < e.subsets.size; ++i) {
+    df_owned_value *set = (df_owned_value *)e.subsets.items[i].value;
+    df_value_release(set);
+    free(set);
+  }
+  ct_map_free(&e.subsets);
   ct_map_free(&e.seen);
   ct_map_free(&before);
-  return ok;
+  return ok && (!s->columns.scope[0].mapping || df_healthy(s));
 }

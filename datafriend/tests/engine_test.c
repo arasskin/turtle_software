@@ -184,10 +184,11 @@ typedef struct {
   bytes values[64];
   fact matched[4];
 } bindings;
-static bool bind_term(bindings *b, df_match_term t, bytes val) {
-  if (t.variable < 0)
-    return equal(wire_bytes(t.value), val);
-  bytes *slot = &b->values[t.variable];
+static bool bind_term(bindings *b, df_value t, bytes val) {
+  int variable = df_var_index(t);
+  if (variable < 0)
+    return equal(wire_bytes(t), val);
+  bytes *slot = &b->values[variable];
   if (!slot->data)
     *slot = val;
   return equal(*slot, val);
@@ -262,36 +263,36 @@ static void commit(scenario *t) {
 }
 static void incremental_queries(void) {
   query queries[] = {
-      {{{df_var(0), attr("kind"), df_const(raw(LIT("task"))), true},
+      {{{df_var(0), attr("kind"), raw(LIT("task")), true},
         {df_var(0), attr("title"), df_var(1), true},
         {df_var(0), attr("done"), df_var(2), true}},
        3},
-      {{{df_var(0), attr("done"), df_const(raw(LIT("false"))), false},
+      {{{df_var(0), attr("done"), raw(LIT("false")), false},
         {df_var(0), attr("title"), df_var(1), true}},
        2},
       {{{df_var(0), attr("a"), df_var(1), true}, {df_var(0), attr("b"), df_var(1), true}}, 2},
       {{{df_var(0), attr("owner"), df_var(0), false}, {df_var(0), attr("title"), df_var(1), true}},
        2},
-      {{{df_const(raw(entity_value(0))), attr("title"), df_var(1), true},
-        {df_const(raw(entity_value(0))), attr("done"), df_const(raw(LIT("false"))), false}},
+      {{{raw(entity_value(0)), attr("title"), df_var(1), true},
+        {raw(entity_value(0)), attr("done"), raw(LIT("false")), false}},
        2},
-      {{{df_const(raw(entity_value(UINT32_MAX))), attr("title"), df_var(1), true}}, 1},
+      {{{raw(entity_value(UINT32_MAX)), attr("title"), df_var(1), true}}, 1},
       {{{df_var(0), attr("title"), df_var(1), true}, {df_var(0), attr("title"), df_var(1), true}},
        2},
-      {{{df_var(0), attr("kind"), df_const(raw(LIT("task"))), true},
+      {{{df_var(0), attr("kind"), raw(LIT("task")), true},
         {df_var(0), attr("done"), df_var(1), false}},
        2},
       {{{df_var(0), attr("owner"), df_var(1), false},
-        {df_var(1), attr("name"), df_const(raw(LIT("Alex"))), false},
+        {df_var(1), attr("name"), raw(LIT("Alex")), false},
         {df_var(0), attr("title"), df_var(2), true}},
        3},
       {{{df_var(0), attr("title"), df_var(1), true},
-        {df_var(2), attr("name"), df_const(raw(LIT("Alex"))), false}},
+        {df_var(2), attr("name"), raw(LIT("Alex")), false}},
        2},
-      {{{df_const(raw(entity_value(0))), attr("title"), df_var(1), true},
-        {df_const(raw(entity_value(10))), attr("name"), df_const(raw(LIT("Alex"))), false}},
+      {{{raw(entity_value(0)), attr("title"), df_var(1), true},
+        {raw(entity_value(10)), attr("name"), raw(LIT("Alex")), false}},
        2},
-      {{{df_const(raw(entity_value(0))), attr("owner"), df_var(0), false},
+      {{{raw(entity_value(0)), attr("owner"), df_var(0), false},
         {df_var(0), attr("name"), df_var(1), true}},
        2},
   };
@@ -411,7 +412,7 @@ static void planned_queries(void) {
       {{{df_var(2), attr("title"), df_var(3), true},
         {df_var(1), attr("parent"), df_var(2), true},
         {df_var(0), attr("parent"), df_var(1), true},
-        {df_var(0), attr("title"), df_const(raw(LIT("0"))), true}},
+        {df_var(0), attr("title"), raw(LIT("0")), true}},
        4},
       {{{df_var(0), attr("parent"), df_var(1), true},
         {df_var(1), attr("parent"), df_var(2), true},
@@ -420,7 +421,7 @@ static void planned_queries(void) {
       {{{df_var(0), attr("group"), df_var(2), false},
         {df_var(1), attr("mirror"), df_var(2), true},
         {df_var(0), attr("title"), df_var(3), true},
-        {df_var(1), attr("kind"), df_const(raw(LIT("person"))), false}},
+        {df_var(1), attr("kind"), raw(LIT("person")), false}},
        4},
       {{{df_var(0), attr("self"), df_var(0), true},
         {df_var(0), attr("group"), df_var(1), true},
@@ -453,7 +454,7 @@ static void planned_queries(void) {
   for (uint32_t i = 0; i < 32; i++) {
     uint32_t a = field(i);
     require(df_edit_set(&t.edit, i, a, raw(LIT("v"))), "wide seed");
-    wide[i] = (df_match){df_id(i), a, df_var(i), i == 31};
+    wide[i] = (df_match){df_entity(i), a, df_var(i), i == 31};
   }
   commit(&t);
   df_watch *w = df_watch_query(t.db, (df_query_spec){wide, 32, false}, (df_closure){0});
@@ -501,10 +502,10 @@ void semantics_and_sharing(void) {
   df_free(error.data);
   df_match title[] = {{df_var(0), DF_ATTR_TITLE, df_var(1), true}};
   df_match color[] = {{df_var(0), DF_ATTR_COLOR, df_var(1), true}};
-  df_match incomplete[] = {{df_var(0), DF_ATTR_DONE, df_const(raw(LIT("false"))), true},
+  df_match incomplete[] = {{df_var(0), DF_ATTR_DONE, raw(LIT("false")), true},
                            {df_var(0), DF_ATTR_TITLE, df_var(1), true}};
   df_match joined[] = {{df_var(0), DF_ATTR_OWNER, df_var(1), false},
-                       {df_var(1), DF_ATTR_NAME, df_const(raw(LIT("Alex"))), false},
+                       {df_var(1), DF_ATTR_NAME, raw(LIT("Alex")), false},
                        {df_var(0), DF_ATTR_TITLE, df_var(2), true}};
   unsigned first_calls = 0, alias_calls = 0;
   df_watch *all = df_watch_query(db, (df_query_spec){NULL, 0, true}, (df_closure){0});
@@ -550,7 +551,7 @@ void semantics_and_sharing(void) {
               df_edit_apply(db, &edit) == DF_OK && df_revision(db) == revision,
           "no-op revision");
   require(first_calls == alias_calls, "alias callbacks diverged");
-  df_match filtered[] = {{df_var(0), DF_ATTR_TITLE, df_const(raw(LIT("new"))), true}};
+  df_match filtered[] = {{df_var(0), DF_ATTR_TITLE, raw(LIT("new")), true}};
   df_watch *filter = df_watch_query(db, (df_query_spec){filtered, 1, false}, (df_closure){0});
   require(filter && df_view_size(filter->result) == 1, "constant identity");
   facts before = contents(all->result);
@@ -611,8 +612,8 @@ void routing(void) {
   df_watch *rows[1000];
   unsigned changed = 0, alias_changed = 0;
   for (uint32_t id = 0; id < 1000; ++id) {
-    df_match q[] = {{df_id(id), DF_ATTR_TITLE, df_var(0), true},
-                    {df_id(id), DF_ATTR_DONE, df_const(raw(LIT("false"))), false}};
+    df_match q[] = {{df_entity(id), DF_ATTR_TITLE, df_var(0), true},
+                    {df_entity(id), DF_ATTR_DONE, raw(LIT("false")), false}};
     df_watch *w =
         df_watch_query(db, (df_query_spec){q, 2, false}, (df_closure){notified, &changed});
     require(w, "fixed watch");
@@ -622,8 +623,8 @@ void routing(void) {
             "fixed seed");
   }
   require(df_edit_apply(db, &edit) == DF_OK, "seed");
-  df_match q[] = {{df_id(1), DF_ATTR_TITLE, df_var(0), true},
-                  {df_id(1), DF_ATTR_DONE, df_const(raw(LIT("false"))), false}};
+  df_match q[] = {{df_entity(1), DF_ATTR_TITLE, df_var(0), true},
+                  {df_entity(1), DF_ATTR_DONE, raw(LIT("false")), false}};
   df_watch *alias =
       df_watch_query(db, (df_query_spec){q, 2, false}, (df_closure){notified, &alias_changed});
   require(alias && df_result_same(alias->result, rows[1]->result), "fixed alias");
@@ -655,8 +656,8 @@ void routing(void) {
   df_watch_remove(db, &alias);
   for (size_t i = 0; i < COUNT(rows); i++)
     df_watch_remove(db, &rows[i]);
-  df_match fixed_title[] = {{df_id(5), DF_ATTR_TITLE, df_var(0), true}},
-           fixed_done[] = {{df_id(6), DF_ATTR_DONE, df_var(0), true}};
+  df_match fixed_title[] = {{df_entity(5), DF_ATTR_TITLE, df_var(0), true}},
+           fixed_done[] = {{df_entity(6), DF_ATTR_DONE, df_var(0), true}};
   df_watch *t = df_watch_query(db, (df_query_spec){fixed_title, 1, false}, (df_closure){0}),
            *f = df_watch_query(db, (df_query_spec){fixed_done, 1, false}, (df_closure){0});
   require(t && f, "pair watches");
@@ -666,7 +667,7 @@ void routing(void) {
           "Cartesian product routing");
   df_watch_remove(db, &t);
   df_watch_remove(db, &f);
-  df_match join[] = {{df_id(1), DF_ATTR_OWNER, df_var(0), false},
+  df_match join[] = {{df_entity(1), DF_ATTR_OWNER, df_var(0), false},
                      {df_var(0), DF_ATTR_NAME, df_var(1), true}};
   df_watch *j = df_watch_query(db, (df_query_spec){join, 2, false}, (df_closure){0});
   require(j, "join");
@@ -717,8 +718,8 @@ void routing(void) {
    * a route. Moving one endpoint must keep the other clause subscribed. */
   df_match chain[] = {{df_var(63), DF_ATTR_NAME, df_var(1), true},
                       {df_var(0), DF_ATTR_OWNER, df_var(63), false},
-                      {df_id(1), DF_ATTR_OWNER, df_var(0), false},
-                      {df_id(1), DF_ATTR_NAME, df_var(2), true}};
+                      {df_entity(1), DF_ATTR_OWNER, df_var(0), false},
+                      {df_entity(1), DF_ATTR_NAME, df_var(2), true}};
   j = df_watch_query(db, (df_query_spec){chain, COUNT(chain), false}, (df_closure){0});
   require(j && !df_view_size(j->result), "unresolved multi-hop join");
   require(df_edit_set(&edit, 2000, DF_ATTR_OWNER, df_entity(1)) &&
@@ -737,8 +738,8 @@ void routing(void) {
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 0,
           "invalid reference must detach destination");
   df_watch_remove(db, &j);
-  df_match endpoints[] = {{df_id(0), DF_ATTR_TITLE, df_var(0), true},
-                          {df_id(UINT32_MAX), DF_ATTR_TITLE, df_var(1), true}};
+  df_match endpoints[] = {{df_entity(0), DF_ATTR_TITLE, df_var(0), true},
+                          {df_entity(UINT32_MAX), DF_ATTR_TITLE, df_var(1), true}};
   df_watch *ends = df_watch_query(db, (df_query_spec){endpoints, 2, false}, (df_closure){0});
   require(ends, "endpoints");
   require(df_edit_set(&edit, UINT32_MAX, DF_ATTR_TITLE, raw(LIT("last"))) &&
@@ -749,8 +750,8 @@ void routing(void) {
   // fields and the predicate change in the same transaction.
   df_watch *groups[64];
   for (uint32_t owner = 0; owner < 64; ++owner) {
-    df_match group[] = {{df_var(0), DF_ATTR_OWNER, df_const(df_entity(owner)), false},
-                        {df_var(0), DF_ATTR_DONE, df_const(raw(LIT("false"))), false},
+    df_match group[] = {{df_var(0), DF_ATTR_OWNER, df_entity(owner), false},
+                        {df_var(0), DF_ATTR_DONE, raw(LIT("false")), false},
                         {df_var(0), DF_ATTR_X, df_var(1), true}};
     df_watch *w = df_watch_query(db, (df_query_spec){group, 3, false}, (df_closure){0});
     require(w, "predicate watch");
@@ -790,7 +791,7 @@ void routing(void) {
     df_watch_remove(db, &groups[owner]);
 
   for (uint32_t owner = 0; owner < 3; ++owner) {
-    df_match join[] = {{df_var(0), DF_ATTR_OWNER, df_const(df_entity(owner)), false},
+    df_match join[] = {{df_var(0), DF_ATTR_OWNER, df_entity(owner), false},
                        {df_var(0), DF_ATTR_ID, df_var(1), false},
                        {df_var(0), DF_ATTR_X, df_var(2), true},
                        {df_var(1), DF_ATTR_TITLE, df_var(3), false}};
@@ -843,7 +844,7 @@ void routing(void) {
 static void pulls(void) {
   df_store *db = open_store(directory());
   df_edit e = {0};
-  df_match fields[] = {{df_var(0), DF_ATTR_OWNER, df_id(42), true},
+  df_match fields[] = {{df_var(0), DF_ATTR_OWNER, df_entity(42), true},
                        {df_var(1), DF_ATTR_TITLE, df_var(2), DF_PULL},
                        {df_var(0), DF_ATTR_ID, df_var(1), DF_PULL},
                        {df_var(0), DF_ATTR_X, df_var(3), DF_PULL},
@@ -890,7 +891,7 @@ static void pulls(void) {
           "non-reference prunes descendants only");
   require(df_edit_unset(&e, 1, DF_ATTR_OWNER) && df_edit_apply(db, &e) == DF_OK &&
               df_view_size(v) == 2, "remove parent");
-  df_match path[] = {{df_id(2), DF_ATTR_OWNER, df_var(0), false},
+  df_match path[] = {{df_entity(2), DF_ATTR_OWNER, df_var(0), false},
                      {df_var(0), DF_ATTR_TITLE, df_var(1), DF_PULL}};
   df_watch *details = df_watch_query(db, (df_query_spec){path, 2, false}, (df_closure){0});
   require(details && !df_view_size(details->result), "all pulled fields initially absent");
@@ -907,7 +908,7 @@ static void pulls(void) {
           "restore member");
   df_watch_remove(db, &w);
 
-  df_match local[] = {{df_var(0), DF_ATTR_OWNER, df_id(42), true},
+  df_match local[] = {{df_var(0), DF_ATTR_OWNER, df_entity(42), true},
                       {df_var(0), DF_ATTR_X, df_var(1), DF_PULL}};
   spec = (df_query_spec){local, 2, false};
   w = df_watch_query(db, spec, (df_closure){0});
@@ -950,7 +951,7 @@ void work_and_churn(void) {
   for (uint32_t id = 10000; id < 10010; ++id)
     require(df_edit_set(&edit, id, DF_ATTR_REGION, raw(LIT("common"))), "region seed");
   require(df_edit_apply(db, &edit) == DF_OK, "work commit");
-  df_match q[] = {{df_var(0), DF_ATTR_KIND, df_const(raw(LIT("task"))), true},
+  df_match q[] = {{df_var(0), DF_ATTR_KIND, raw(LIT("task")), true},
                   {df_var(0), DF_ATTR_TITLE, df_var(1), true},
                   {df_var(0), DF_ATTR_DONE, df_var(2), true},
                   {df_var(0), DF_ATTR_ID, df_var(3), true},
@@ -971,7 +972,7 @@ void work_and_churn(void) {
           "incremental work/sharing");
   df_match selective[] = {{df_var(0), DF_ATTR_TITLE, df_var(2), true},
                           {df_var(0), DF_ATTR_OWNER, df_var(1), false},
-                          {df_var(1), DF_ATTR_REGION, df_const(raw(LIT("rare"))), false}};
+                          {df_var(1), DF_ATTR_REGION, raw(LIT("rare")), false}};
   df_watch *select = df_watch_query(db, (df_query_spec){selective, 3, false}, (df_closure){0});
   require(select, "selective watch");
   require(df_edit_set(&edit, 10000, DF_ATTR_REGION, raw(LIT("rare"))) &&
@@ -1091,17 +1092,21 @@ void storage_and_failures(void) {
   for (size_t j = 0; j < exported.n; j++) {
     uint64_t key = exported.items[j].key;
     bytes value = exported.items[j].value;
-    uint8_t encoded[8];
-    for (unsigned i = 0; i < 8; ++i)
-      encoded[i] = (uint8_t)(key >> (56 - 8 * i));
-    MDB_val k = {8, encoded}, v = {0};
+    value = physical_record(scalar_id(key), lb_bytes_make(value.data + 8, value.size - 8));
+    lb_buffer encoded = {0};
+    lb_write_id(&encoded, scalar_id(key));
+    MDB_val k = {encoded.size, encoded.data}, v = {0};
     require(!mdb_get(tx, facts_db, &k, &v) && equal(lb_bytes_make(v.mv_data, v.mv_size), value),
             "physical record");
+    lb_buffer_free(&encoded);
     for (unsigned i = 0; i < 8; ++i)
       expected[i] ^= value.data[i];
   }
   require(!memcmp(total.mv_agg_hashes, expected, 8), "physical XOR");
   mdb_txn_abort(tx);
+#ifdef LB_MEMBER_IDS
+  codec(env, "datafriend/4;xor64;ea32;fact-v1");
+#else
   codec(env,
         "datafriend/"
         "3;xor64;ea32;fact-v1;6105b134821d2173f88730e7bb22129a95388014580dd34caf7ee8d7062ec667");
@@ -1121,6 +1126,7 @@ void storage_and_failures(void) {
   require(!mdb_env_create(&env) && !mdb_env_set_maxdbs(env, 2) && !mdb_env_open(env, d, 0, 0600),
           "codec reopen");
   codec(env, "datafriend/2;xor64;ea32;boxed;entity-v1");
+#endif
   mdb_env_close(env);
   df_options options = {d, "default", DF_BUFFERED, 0};
   df_buffer error = {0};
@@ -1381,7 +1387,7 @@ void numeric_attributes(void) {
   df_store *db = open_store(d), *replica = open_store(copy);
   const uint32_t flag = UINT32_C(0x80000001), rank = UINT32_MAX, link = UINT32_C(0x70000003);
   unsigned calls = 0;
-  df_match clauses[] = {{df_var(0), flag, df_const(df_bool(true)), false},
+  df_match clauses[] = {{df_var(0), flag, df_bool(true), false},
                         {df_var(0), rank, df_var(1), true}};
   df_watch *watch =
       df_watch_query(db, (df_query_spec){clauses, 2, false}, (df_closure){notified, &calls});
@@ -1407,7 +1413,7 @@ void numeric_attributes(void) {
           "unknown predicate invalidation");
   require(df_edit_set(&edit, 1, link, df_entity(2)) && df_edit_apply(db, &edit) == DF_OK,
           "unknown reference attribute");
-  df_match joined[] = {{df_id(1), link, df_var(0), false}, {df_var(0), rank, df_var(1), true}};
+  df_match joined[] = {{df_entity(1), link, df_var(0), false}, {df_var(0), rank, df_var(1), true}};
   df_watch *join = df_watch_query(db, (df_query_spec){joined, 2, false}, (df_closure){0});
   require(join && df_view_size(join->result) == 1, "join through unknown attribute");
   records before = export_records(db);

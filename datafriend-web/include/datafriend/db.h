@@ -58,23 +58,21 @@ static inline df_value df_real(double n) {
   memcpy(&v.bits, &n, 8);
   return v;
 }
-typedef struct df_match_term {
-  int variable;
-  df_value value;
-} df_match_term;
-static inline df_match_term df_var(int n) {
-  df_match_term t = {n, {0, 0, NULL, 0}};
-  return t;
+/* Query positions accept ordinary values as constants. Only df_var
+ * introduces a binding. Its private in-memory tag has no wire encoding. */
+static inline df_value df_var(int n) {
+  df_value v = {63, (uint64_t)n, NULL, 0};
+  return v;
 }
-static inline df_match_term df_const(df_value v) {
-  df_match_term t = {-1, v};
-  return t;
+/* 0..63 for a variable, -1 for a constant, -2 for an invalid variable. */
+static inline int df_var_index(df_value term) {
+  if (term.tag != df_var(0).tag) return -1;
+  return term.bits < 64 ? (int)term.bits : -2;
 }
-static inline df_match_term df_id(uint32_t n) { return df_const(df_entity(n)); }
 typedef struct df_match {
-  df_match_term entity;
+  df_value entity;
   uint32_t attribute;
-  df_match_term value;
+  df_value value;
   bool project;
 } df_match;
 typedef struct df_query_spec {

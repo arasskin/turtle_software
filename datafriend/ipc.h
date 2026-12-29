@@ -20,6 +20,10 @@ typedef enum { DF_ACCESS_NONE, DF_ACCESS_READ, DF_ACCESS_WRITE } df_access;
 typedef df_access (*df_authorize_fn)(void *context, const char *name, size_t length);
 DF_API df_status df_host_attach_restricted(df_database *, int fd, df_authorize_fn, void *context,
                                            df_buffer *error);
+/* Snapshot the current read/write interests on the database thread.
+ * Returns -1 on invalid input or insufficient space. Refresh after each pump. */
+struct pollfd;
+DF_API int df_host_descriptors(df_database *, struct pollfd *fds, int space);
 /* Nonblocking. Run on the database thread. Returns the number of live peers. */
 DF_API size_t df_host_pump(df_database *);
 DF_API df_store *df_store_connect(int fd, const char *name, df_buffer *error);

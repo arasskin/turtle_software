@@ -47,7 +47,7 @@ static bool receive_presence(network *n, channel *c, df_bytes payload) {
   for (uint32_t i = 0; i < count; ++i) {
     uint64_t id = df_read64(&r);
     df_bytes value = df_read_blob(&r);
-    if (r.failed || df_storage(s, id) != DF_PRESENCE || !(id & 0x3fffffff) ||
+    if (r.failed || df_storage(s, id) != DF_PRESENCE || !(uint32_t)id ||
         ct_map_get(&image, id))
       goto done;
     df_box *box = df_fact_box(s, value);

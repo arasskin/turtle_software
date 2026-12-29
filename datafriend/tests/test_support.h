@@ -205,6 +205,24 @@ static inline notifications import_records(df_store *db, records rec, unsigned o
   bytes result = invoke(db, &w, reject);
   return reject ? (notifications){0} : changes(result);
 }
+/* Physical scalar records use a zero member in the wide protocol. Logical
+ * import/export fixtures below remain keyed by just entity and attribute. */
+static inline lb_record_id scalar_id(uint64_t key) {
+#ifdef LB_MEMBER_IDS
+  return lb_pair(key, 0);
+#else
+  return key;
+#endif
+}
+static inline bytes physical_record(lb_record_id id, bytes value) {
+  lb_buffer w = {0}, input = {0};
+  lb_write_id(&input, id);
+  lb_append(&input, value.data, value.size);
+  lb_u64(&w, df_hash_bytes(input.data, input.size));
+  lb_buffer_free(&input);
+  lb_append(&w, value.data, value.size);
+  return packet(w);
+}
 static inline bytes fact_record(uint64_t key, bytes value) {
   lb_buffer w = {0};
   lb_u64(&w, df_hash_record(key, value.data, value.size));

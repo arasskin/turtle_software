@@ -23,6 +23,10 @@ typedef struct {
   int width, height;
 } ui_target;
 bool ui_render_to_texture(ui_target *, const ui_scene *, int width, int height, float scale);
+/* Repaint a half-open rectangle of backing pixels (top-left origin).
+ * Supply the complete scene. A new or resized target always paints in full. */
+typedef struct { int left, top, right, bottom; } ui_pixel_rect;
+bool ui_repaint_texture(ui_target *, const ui_scene *, int width, int height, float scale, ui_pixel_rect);
 void ui_draw_texture(ui_canvas, const ui_target *, ui_rect);
 void ui_destroy_texture(ui_target *);
 bool ui_gpu_open(void);

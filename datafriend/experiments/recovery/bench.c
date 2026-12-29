@@ -57,11 +57,9 @@ static void prepare(enum mode mode) {
   trial.mode = mode;
   if (mode != RADIX)
     return;
-  for (size_t a = 0; a < s->columns.size; a++) {
-    ct_pair p = s->columns.items[a];
-    ct_map *facts = &((df_column *)p.value)->entities;
-    for (size_t i = 0; i < facts->size; i++) {
-      ct_pair entry = facts->items[i];
+  DF_COLUMNS(s, p) {
+    df_tree *facts = &((df_column *)p.value)->entities;
+    DF_TREE_EACH(facts, entry) {
       update(&trial.root, swap_words(df_pair_key(entry.key, p.key)), (df_box *)entry.value);
     }
   }

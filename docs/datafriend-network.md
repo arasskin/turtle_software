@@ -4,18 +4,47 @@ The flat unordered packed-EA result map remains the production representation.
 Entity ordering stays a separate cached UI representation. Network reconciliation
 uses the existing AELMDB and Littlebear indexes, not the UI views.
 
-## Namespaces, stores and scopes
+## Member records
 
-A Littlebear channel addresses a published namespace. A Datafriend store
-is a local handle to that namespace. The scope of each attribute determines
-which facts in the store reach the relay.
+The optional native `DATAFRIEND_MEMBER_IDS` build uses Littlebear LBS8,
+LBR4 and a distinct Datafriend disk codec. Use a fresh directory and the
+matching Littlebear server build. Existing stores are left in their original
+format. The remaining LBS6 and LBS7 examples describe the default build.
 
-| Attribute scope | Delivery for a published namespace |
+A record address contains two big-endian 64-bit words. The first packs the
+entity and attribute. The second is zero for a scalar, the entity ID for a
+reference member or the integer bits with the sign bit flipped. This gives
+signed integers their usual ordering, including both endpoints. The local
+namespace prefix stays outside the wire address. The record fingerprint
+covers both words followed by the body.
+
+For a declared `df_many` attribute the body is a single type byte. A scalar
+body holds its encoded value. Every peer must declare matching cardinality
+and type before exchanging data, since zero is a valid member. A singleton
+keeps its member address. Removing the final member removes the fact.
+
+A 12-byte delta header precedes the records. A single addition takes 42
+bytes total and a deletion takes 29, excluding transport framing. The
+journal tracks up to 4,096 different physical addresses before falling back
+to reconciliation. The reconciliation limit of one million differences per
+side counts individual records. All fetch pages are staged before the store
+publishes a single edit. Local reads, queries and exports retain one logical
+value per entity and attribute. Rebuilding that value still costs time
+proportional to its size.
+
+## Channel names and attribute policy
+
+A Littlebear channel addresses a published namespace by name. Within its
+Datafriend store, lifetime and distribution are local facts on the attribute
+entity. Peers configure matching IDs and policies. Changing a policy preserves
+the attribute ID. Both forms of publication use this channel.
+
+| Attribute policy | Delivery on the channel |
 | --- | --- |
-| `DF_SHARED` | Persistent records participate in reconciliation and the fingerprint. |
-| `DF_PRESENCE` | Optional live image on the same channel, outside reconciliation. |
-| `DF_LOCAL` | Persistent on the client only. |
-| `DF_TRANSIENT` | In memory on the client only. |
+| Persistent, published | Persistent records participate in reconciliation and the fingerprint. |
+| Transient, published | Optional live image on the same channel, outside reconciliation. |
+| Persistent, local | Persistent on the client only. |
+| Transient, local | In memory on the client only. |
 
 Opening a query on a store does not start a network subscription. The host
 attaches the store to a channel separately.
@@ -362,7 +391,7 @@ drop images under pressure. No image enters the record cache.
 
 Datafriend encodes a big-endian uint32 count followed by that many
 (uint32 entity, uint32 presence attribute, length-prefixed value) tuples.
-Keys must be unique and within the presence scope. Count zero clears the
+Keys must be unique and within the presence namespace. Count zero clears the
 image. Active owners refresh once per second. Receivers expire the image
 after 3.5 seconds without an update. Late subscribers wait for a refresh.
 

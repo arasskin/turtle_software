@@ -70,8 +70,8 @@ static bool window(void *context, const char *name) {
 }
 static void local_namespaces(df_database *db, df_store *s) {
   char text[] = "offer";
-  df_match clauses[] = {{df_id(2), 1, df_const(df_string_z(text)), true},
-                        {df_id(2), 2, df_var(0), DF_PULL}};
+  df_match clauses[] = {{df_entity(2), 1, df_string_z(text), true},
+                        {df_entity(2), 2, df_var(0), DF_PULL}};
   unsigned count = 0;
   /* Invalid pulls must fail even when the name filter initially matches nothing. */
   CHECK(!df_watch_namespaces(s, (df_query_spec){clauses + 1, 1, false},
@@ -123,7 +123,7 @@ static void writer(int fd, int sync) {
   const char expected[] = "archive\0calendar\0desktop";
   CHECK(names.size == sizeof expected && !memcmp(names.data, expected, names.size));
   df_free(names.data);
-  df_match field = {df_id(1), 1, df_var(0), true};
+  df_match field = {df_entity(1), 1, df_var(0), true};
   df_query_spec q = {&field, 1, false};
   df_namespace_watch *group = df_watch_namespaces(s, q, (df_namespace_options){0});
   df_namespace_watch *again = df_watch_namespaces(s, q, (df_namespace_options){0});
@@ -154,13 +154,22 @@ static void writer(int fd, int sync) {
   wait_peer(sync);
   CHECK(df_edit_set(&e, 1, 1, df_string_z("fail")) && df_edit_apply(s, &e) == DF_ERROR);
   CHECK(strstr(df_store_error(s), "injected commit failure"));
+  df_producer producer = df_producer_begin(s, &e, 1);
+  CHECK(df_producer_set(producer, 1, 88, df_int(8)) &&
+        df_producer_set(producer, 1, 89, df_int(9)) && df_producer_apply(producer));
+  CHECK(df_edit_apply(s, &e) == DF_OK);
+  df_value outputs;
+  CHECK(df_store_get(s, 1, DF_OUTPUTS, &outputs) == DF_OK && df_value_count(outputs) == 2);
+  CHECK(df_producer_apply(df_producer_begin(s, &e, 1)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_store_get(s, 1, 88, &outputs) == DF_ABSENT &&
+        df_store_get(s, 1, 89, &outputs) == DF_ABSENT);
   CHECK(!strcmp(df_store_text_z(s, 1, 1), "initial"));
   uint32_t a = 1, b = 2;
   state c = {.s = s};
   df_watch *w = df_watch_entity(s, 1, &a, 1, (df_closure){callback, &c});
   c.other = df_watch_entity(s, 1, &b, 1, (df_closure){0});
   CHECK(w && c.other && c.calls == 1);
-  df_match fields[] = {{df_id(1), 1, df_var(0), true}, {df_id(1), 2, df_var(1), DF_PULL}};
+  df_match fields[] = {{df_entity(1), 1, df_var(0), true}, {df_entity(1), 2, df_var(1), DF_PULL}};
   df_watch *pull = df_watch_query(s, (df_query_spec){fields, 2, false}, (df_closure){0});
   CHECK(pull && number(pull->result, 1, 2) == 10);
   df_match match = {df_var(0), 2, df_var(1), true};
@@ -172,6 +181,9 @@ static void writer(int fd, int sync) {
   CHECK(df_edit_create(&e, s) == 2);
   uint8_t big[49152] = {0};
   big[sizeof big - 1] = 93;
+  df_owned_value tags = df_union(df_entity(0), df_entity(42));
+  CHECK(df_edit_set(&e, 2, DF_LOCAL | 3, df_borrow(&tags)));
+  df_value_release(&tags);
   CHECK(df_edit_set(&e, 2, 1, df_bytes_value(big, sizeof big)));
   CHECK(df_edit_set(&e, 1, DF_LOCAL | 2, df_bytes_value(large, sizeof large)));
   CHECK(df_edit_set(&e, 1, 1, df_string_z("changed")));
@@ -179,10 +191,35 @@ static void writer(int fd, int sync) {
   CHECK(c.calls == 2 && number(range->result, 1, 2) == 46);
   CHECK(number(pull->result, 1, 2) == 46);
   df_value bytes; df_slice payload;
+  CHECK(df_store_get(s, 2, DF_LOCAL | 3, &bytes) == DF_OK &&
+        df_value_count(bytes) == 2 && df_contains(bytes, df_entity(42)));
+  df_match member = {df_var(0), DF_LOCAL | 3, df_entity(42), true};
+  df_watch *partial = df_watch_query(s, (df_query_spec){&member, 1, false}, (df_closure){0});
+  CHECK(partial && df_view_get(partial->result, 2, DF_LOCAL | 3, &bytes) == DF_OK &&
+        df_equal_values(bytes, df_entity(42)));
+  CHECK(df_store_prefer_view(s, true) == DF_OK);
+  CHECK(df_view_get(df_store_view(s), 2, DF_LOCAL | 3, &bytes) == DF_UNKNOWN);
+  CHECK(df_store_get(s, 2, DF_LOCAL | 3, &bytes) == DF_OK && df_value_count(bytes) == 2);
+  uint32_t tags_attr = DF_LOCAL | 3;
+  df_watch *full = df_watch_entity(s, 2, &tags_attr, 1, (df_closure){0});
+  CHECK(full && df_view_get(df_store_view(s), 2, tags_attr, &bytes) == DF_OK &&
+        df_value_count(bytes) == 2);
+  df_watch_remove(s, &full);
+  CHECK(df_view_get(df_store_view(s), 2, tags_attr, &bytes) == DF_UNKNOWN);
   CHECK(df_store_get(s, 2, 1, &bytes) == DF_OK && df_value_bytes(bytes, &payload) == DF_OK);
   CHECK(payload.size == sizeof big && payload.data[sizeof big - 1] == 93);
+  CHECK(df_edit_set(&e, 2, tags_attr, df_entity(0)));
   CHECK(df_edit_set(&e, 1, 1, df_string_z("final")));
   CHECK(df_edit_apply_except(s, &e, &w->id, 1) == DF_OK && c.calls == 2);
+  CHECK(!df_view_size(partial->result));
+  tags = df_union(df_entity(9), df_entity(42));
+  CHECK(df_edit_set(&e, 2, tags_attr, df_borrow(&tags)));
+  df_value_release(&tags);
+  CHECK(df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_view_get(partial->result, 2, tags_attr, &bytes) == DF_OK &&
+        df_equal_values(bytes, df_entity(42)));
+  df_watch_remove(s, &partial);
+  CHECK(df_store_prefer_view(s, false) == DF_OK);
   CHECK(!strcmp(df_view_text_z(w->result, 1, 1), "final"));
   CHECK(!df_view_order_changed(w->result, 3, 4));
   CHECK(df_edit_retract(&e, 1, 2, df_int(46)) && df_edit_delete(&e, 2));
@@ -192,6 +229,16 @@ static void writer(int fd, int sync) {
   CHECK(df_store_flush(s) == DF_OK);
   signal_peer(sync);
   wait_peer(sync);
+  CHECK(df_edit_set(&e, 88, DF_ATTRIBUTE_CARDINALITY, df_int(df_many)) &&
+        df_edit_set(&e, 88, DF_ATTRIBUTE_TYPE, df_int(df_integer_value)));
+  producer = df_producer_begin(s, &e, 1);
+  CHECK(df_producer_set(producer, 1, 88, df_int(8)) && df_producer_apply(producer) &&
+        df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_edit_set(&e, 1, 88, df_int(7)) && df_edit_apply(s, &e) == DF_ERROR);
+  producer = df_producer_begin(s, &e, 1);
+  CHECK(df_producer_set(producer, 1, 88, df_int(7)) && df_producer_apply(producer) &&
+        df_edit_set(&e, 1, 88, df_int(6)) && df_edit_apply(s, &e) == DF_ERROR);
+  CHECK(df_producer_apply(df_producer_begin(s, &e, 1)) && df_edit_apply(s, &e) == DF_OK);
   df_edit_free(&e);
   df_watch_remove(s, &range);
   df_watch_remove(s, &rows);

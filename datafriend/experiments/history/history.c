@@ -44,11 +44,9 @@ static void snapshot_db(df_database *db, snapshot *dest) {
     assert(s->namespace_id < MAX_NS);
     snapshot *set = &dest[s->namespace_id];
     set->next = s->next_entity;
-    for (size_t a = 0; a < s->columns.size; a++) {
-      ct_pair p = s->columns.items[a];
-      ct_map *m = &((df_column *)p.value)->entities;
-      for (size_t j = 0; j < m->size; j++) {
-        ct_pair item = m->items[j];
+    DF_COLUMNS(s, p) {
+      df_tree *m = &((df_column *)p.value)->entities;
+      DF_TREE_EACH(m, item) {
         assert(ct_map_put(&set->values, df_pair_key(item.key, p.key),
                           (uintptr_t)df_retain((df_box *)item.value)));
       }
@@ -247,8 +245,8 @@ static void compare(df_store **dest, snapshot *expected) {
     }
     assert(s->next_entity == expected[n].next);
     size_t total = 0;
-    for (size_t a = 0; a < s->columns.size; a++)
-      total += ((df_column *)s->columns.items[a].value)->entities.size;
+    DF_COLUMNS(s, column)
+      total += ((df_column *)column.value)->entities.size;
     ct_map *m = &expected[n].values;
     assert(total == m->size);
     for (size_t j = 0; j < m->size; j++)
@@ -541,8 +539,7 @@ void hist_geometry(df_store *s, uint32_t a, uint32_t b, bool redo) {
     assert(df_box_equal(df_current(s, p.key), (df_box *)p.value));
     count++;
   }
-  for (size_t j = 0; j < s->columns.size; j++) {
-    ct_pair p = s->columns.items[j];
+  DF_COLUMNS(s, p) {
     if (p.key >= a && p.key <= b)
       actual += ((df_column *)p.value)->entities.size;
   }

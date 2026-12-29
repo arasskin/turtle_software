@@ -22,7 +22,7 @@ static void reject(void *id, lb_buffer bad) {
 }
 static lb_buffer envelope(df_buffer key) {
   lb_buffer w = {0};
-  lb_append(&w, "LBS\6", 4);
+  lb_append(&w, lb_envelope_magic, 4);
   lb_u32(&w, 1);
   lb_u32(&w, 2);
   lb_u8(&w, 3);
@@ -63,7 +63,7 @@ int main(void) {
   check(proof.size == 64);
   check(crypto_ed25519_check(proof.data, a.data, packet.data, packet.size) == 0);
   lb_buffer session = envelope(a);
-  session.data[3] = 7;
+  session.data[3] = lb_session_magic[3];
   reject(first, session);
   session.size -= 40;
   lb_u64(&session, 0);

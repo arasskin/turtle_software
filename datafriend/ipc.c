@@ -5,6 +5,7 @@
 #include "ipc.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -398,14 +399,14 @@ static bool read_spec(df_reader *r, df_match *m, df_query_spec *spec) {
     m[i].project = df_read8(r);
     if (m[i].project > (version == 2 ? 1 : DF_PULL))
       return false;
-    df_match_term *terms[] = {&m[i].entity, &m[i].value};
+    df_value *terms[] = {&m[i].entity, &m[i].value};
     for (int j = 0; j < 2; ++j) {
       unsigned var = df_read8(r);
       if (var)
         *terms[j] = df_var(var - 1);
       else {
         df_bytes value = df_read_blob(r);
-        *terms[j] = df_const(df_encoded(value.data, value.size));
+        *terms[j] = df_encoded(value.data, value.size);
       }
     }
   }
@@ -457,12 +458,17 @@ static bool edit_request(peer *p, df_store *s, df_reader *r) {
     } else if (op == EDIT_UNSET) {
       if (!df_edit_unset(&e, id, a))
         goto done;
-    } else if (op == EDIT_SET || op == EDIT_RETRACT) {
+    } else if (op == EDIT_OUTPUTS) {
+      df_bytes bytes = df_read_blob(r);
+      df_value outputs = bytes.size ? df_encoded(bytes.data, bytes.size) : df_empty();
+      if (r->failed || a != DF_OUTPUTS || !df_edit_outputs(&e, id, outputs)) goto done;
+    } else if (op == EDIT_SET || op == EDIT_PRODUCED_SET || op == EDIT_RETRACT) {
       df_bytes value = df_read_blob(r);
       df_value v = df_encoded(value.data, value.size);
       if (r->failed ||
-          !(op == EDIT_SET ? df_edit_set(&e, id, a, v) : df_edit_retract(&e, id, a, v)))
+          !(op == EDIT_RETRACT ? df_edit_retract(&e, id, a, v) : df_edit_set(&e, id, a, v)))
         goto done;
+      if (op == EDIT_PRODUCED_SET) ((edit_item *)e.items)[e.count - 1].produced = true;
     } else
       goto done;
   }
@@ -642,6 +648,18 @@ static bool pump_one(df_database *db, peer *p) {
   }
   return true;
 }
+int df_host_descriptors(df_database *db, struct pollfd *fds, int space) {
+  if (!db || !db->host || space < 0 || (space && !fds))
+    return -1;
+  int count = 0;
+  for (peer *p = db->host->peers; p; p = p->next) {
+    if (count == space)
+      return -1;
+    fds[count++] = (struct pollfd){p->fd, p->out.size ? POLLOUT : POLLIN, 0};
+  }
+  return count;
+}
+
 size_t df_host_pump(df_database *db) {
   host *h = db ? db->host : NULL;
   if (!h || h->pumping)
@@ -915,6 +933,15 @@ static bool receive_view(df_query *q, df_reader *r, df_writer *ids) {
     uint64_t key = df_read64(r);
     df_box *next = borrow(s, r);
     df_box *old = df_view_box(v, key);
+    /* Reuse an identical published box across overlapping subscriptions.
+     * Its ticket survives until the last owner drops the reference. */
+    if (s->view && v->source && next) {
+      df_box *shared = df_view_box(s->view, key);
+      if (df_box_equal(shared, next)) {
+        df_release(next);
+        next = df_retain(shared);
+      }
+    }
     if (r->failed)
       return false;
     if (df_box_equal(next, old)) {
@@ -929,18 +956,17 @@ static bool receive_view(df_query *q, df_reader *r, df_writer *ids) {
     }
     if (!next)
       ct_map_erase(&v->facts, key);
+    if (!v->reset)
+      df_union_changed(s, v, key);
     df_release(old);
     /* Wildcard range projection enumerates the known column names. */
-    if (q->all && !ct_map_get(&s->columns, (uint32_t)key)) {
-      df_column *col = calloc(1, sizeof(*col));
-      if (!col || !ct_map_put(&s->columns, (uint32_t)key, (uintptr_t)col)) {
-        free(col);
-        return false;
-      }
-    }
+    if (q->all && !df_column_ensure(s, (uint32_t)key))
+      return false;
   }
   if (r->failed)
     return false;
+  if (v->reset && s->view && v->watching)
+    df_union_rebuild(s);
   if (!ids || (!v->reset && !v->entities.size))
     return true;
   if (q->view_id)
@@ -1042,10 +1068,10 @@ df_status df_client_edit(df_store *s, df_edit *e, const uint64_t *handled, size_
   df_u32(&w, (uint32_t)e->count);
   for (size_t i = 0; i < e->count; ++i) {
     edit_item item = ((edit_item *)e->items)[i];
-    df_u8(&w, item.op);
+    df_u8(&w, item.produced ? EDIT_PRODUCED_SET : item.op);
     df_u32(&w, item.entity);
     df_u32(&w, item.attribute);
-    if (item.op == EDIT_SET || item.op == EDIT_RETRACT)
+    if (item.op == EDIT_SET || item.op == EDIT_RETRACT || item.op == EDIT_OUTPUTS)
       df_blob(&w, df_span(e->data ? e->data + item.offset : NULL, item.size));
   }
   df_edit_clear(e);

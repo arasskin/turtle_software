@@ -89,7 +89,7 @@ static void opaque_values(void) {
   CHECK(df_edit_apply(s, &e) == DF_OK);
   df_value value;
   CHECK(df_store_get(s, 1, 1, &value) == DF_OK && df_value_type(value) == df_binary);
-  df_match m = {df_id(1), 1, df_const(value), true};
+  df_match m = {df_entity(1), 1, value, true};
   df_view *snapshot = df_query_once(s, (df_query_spec){&m, 1, false});
   CHECK(snapshot && df_view_size(snapshot) == 1);
   CHECK(df_edit_set(&e, 2, 1, value) && df_edit_retract(&e, 1, 1, value));
@@ -113,6 +113,46 @@ static void opaque_values(void) {
   CHECK(wire.size == sizeof custom && !memcmp(wire.data, custom, sizeof custom));
   df_edit_free(&e);
   CHECK(df_store_close(s, &err) == DF_OK);
+  clean(path);
+}
+/* Start a fresh query each time so the planner must read the reverse index. */
+static void check_sevens(df_store *s, bool zero, bool last) {
+  df_match m = {df_var(0), DF_ATTR_ORDER, df_int(7), true};
+  df_view *v = df_query_once(s, (df_query_spec){&m, 1, false});
+  df_value value;
+  CHECK(v && df_view_size(v) == (size_t)zero + last);
+  CHECK(df_view_get(v, 0, DF_ATTR_ORDER, &value) == (zero ? DF_OK : DF_ABSENT));
+  CHECK(df_view_get(v, UINT32_MAX, DF_ATTR_ORDER, &value) == (last ? DF_OK : DF_ABSENT));
+  df_view_release(v);
+}
+static void reverse_index(void) {
+  char path[] = "/tmp/datafriend-reverse-XXXXXX";
+  CHECK(mkdtemp(path));
+  df_options opts = {path, "reverse", DF_BUFFERED, 1 << 24};
+  df_buffer error = {0};
+  df_store *s = df_store_open(&opts, &error);
+  df_edit e = {0};
+  CHECK(s && df_edit_set(&e, 0, DF_ATTR_ORDER, df_int(7)));
+  CHECK(df_edit_apply(s, &e) == DF_OK);
+  check_sevens(s, true, false);
+  CHECK(df_edit_set(&e, UINT32_MAX, DF_ATTR_ORDER, df_int(7)));
+  CHECK(df_edit_apply(s, &e) == DF_OK);
+  check_sevens(s, true, true);
+  CHECK(df_edit_set(&e, 0, DF_ATTR_ORDER, df_int(8)));
+  CHECK(df_edit_apply(s, &e) == DF_OK);
+  check_sevens(s, false, true);
+  CHECK(df_edit_set(&e, 0, DF_ATTR_ORDER, df_int(7)));
+  CHECK(df_edit_apply(s, &e) == DF_OK);
+  check_sevens(s, true, true);
+  CHECK(df_edit_unset(&e, UINT32_MAX, DF_ATTR_ORDER));
+  CHECK(df_edit_apply(s, &e) == DF_OK);
+  check_sevens(s, true, false);
+  CHECK(df_edit_unset(&e, 0, DF_ATTR_ORDER));
+  CHECK(df_edit_apply(s, &e) == DF_OK);
+  check_sevens(s, false, false);
+  df_edit_free(&e);
+  CHECK(df_store_close(s, &error) == DF_OK);
+  df_free(error.data);
   clean(path);
 }
 static void local_batches(void) {
@@ -192,7 +232,7 @@ static void large_values(void) {
   CHECK(s && df_edit_set(&e, 1, local, df_bytes_value(data, max)));
   CHECK(df_edit_set(&e, 1, temp, df_string((char *)data, 432000)));
   CHECK(df_edit_apply(s, &e) == DF_OK && df_revision(s) == 0);
-  df_match m = {df_id(1), temp, df_const(df_string((char *)data, 432000)), true};
+  df_match m = {df_entity(1), temp, df_string((char *)data, 432000), true};
   df_view *view = df_query_once(s, (df_query_spec){&m, 1, false});
   CHECK(view && df_view_size(view) == 1);
   df_view_release(view);
@@ -204,7 +244,8 @@ static void large_values(void) {
   uint32_t attrs[] = {1, DF_PRESENCE | 1};
   for (unsigned i = 0; i < 2; ++i) {
     CHECK(df_edit_unset(&e, 1, local));
-    CHECK(!df_edit_set(&e, 1, attrs[i], df_bytes_value(data, published + 1)));
+    /* Only the destination knows the resolved policy. */
+    CHECK(df_edit_set(&e, 1, attrs[i], df_bytes_value(data, published + 1)));
     CHECK(df_edit_apply(s, &e) == DF_ERROR && df_revision(s) == 1);
   }
   CHECK(df_store_close(s, &err) == DF_OK);
@@ -232,9 +273,9 @@ static void scoped_facts(void) {
   s = df_store_open_scoped(&opts, &err);
   CHECK(s && df_store_is_scoped(s) && !strcmp(df_store_text_z(s, 1, DF_ATTR_TITLE), "existing"));
   context c = {0};
-  df_match matches[] = {{df_id(0), scroll, df_var(0), true},
-                        {df_id(0), width, df_var(1), true},
-                        {df_id(1), DF_ATTR_TITLE, df_var(2), true}};
+  df_match matches[] = {{df_entity(0), scroll, df_var(0), true},
+                        {df_entity(0), width, df_var(1), true},
+                        {df_entity(1), DF_ATTR_TITLE, df_var(2), true}};
   df_watch *w = df_watch_query(s, (df_query_spec){matches, 3, false}, (df_closure){count, &c});
   CHECK(w && c.calls == 1);
   CHECK(df_edit_set(&e, 0, width, df_int(380)) && df_edit_set(&e, 0, scroll, df_int(2)));
@@ -691,6 +732,7 @@ static void namespaces(void) {
 }
 int main(void) {
   opaque_values();
+  reverse_index();
   namespaces();
   propagation();
   ranges();
@@ -750,7 +792,7 @@ int main(void) {
   /* Populating a nonempty view must not count as a change in the next edit. */
   context filtered = {0};
   df_match filter[] = {{df_var(0), DF_ATTR_TITLE, df_var(1), true},
-                       {df_var(0), DF_ATTR_ORDER, df_const(df_int(8)), false}};
+                       {df_var(0), DF_ATTR_ORDER, df_int(8), false}};
   df_watch *subset =
       df_watch_query(s, (df_query_spec){filter, 2, false}, (df_closure){count, &filtered});
   CHECK(subset && filtered.calls == 1);
@@ -825,8 +867,8 @@ int main(void) {
   CHECK(df_edit_set(&e, 1, DF_ATTR_PARENT, df_entity(5)));
   CHECK(df_edit_set(&e, 5, DF_ATTR_TITLE, df_string_z("parent")));
   CHECK(df_edit_apply(s, &e) == DF_OK);
-  df_match join[] = {{df_id(1), DF_ATTR_PARENT, df_var(0), false},
-                     {df_var(0), DF_ATTR_TITLE, df_const(df_string_z("parent")), true}};
+  df_match join[] = {{df_entity(1), DF_ATTR_PARENT, df_var(0), false},
+                     {df_var(0), DF_ATTR_TITLE, df_string_z("parent"), true}};
   df_view *joined = df_query_once(s, (df_query_spec){join, 2, false});
   CHECK(joined);
   CHECK(df_view_get(joined, 5, DF_ATTR_TITLE, &b) == DF_OK);

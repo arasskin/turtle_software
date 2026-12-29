@@ -168,7 +168,11 @@ static bool send_request(network *n, uint32_t id, channel *c, uint8_t op, df_byt
   df_writer w = {0};
   outgoing *frame = NULL;
   bool ok = false;
+#ifdef LB_MEMBER_IDS
+  df_append(&w, "LBS\10", 4);
+#else
   df_append(&w, "LBS\6", 4);
+#endif
   df_u32(&w, request);
   df_u32(&w, id);
   df_u8(&w, op);

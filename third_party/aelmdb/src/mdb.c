@@ -1659,6 +1659,8 @@ struct MDB_level;
 static struct MDB_level *mdb_unwind_arena_alloc(void);
 
 struct MDB_env {
+	unsigned int me_memory;	/**< Fixed private map, no filesystem or lock file */
+	MDB_page_io me_io;	/**< Optional synchronous backing for the private map */
 	HANDLE		me_fd;		/**< The main data file */
 	HANDLE		me_lfd;		/**< The lock file */
 	HANDLE		me_mfd;		/**< For writing and syncing the meta pages */
@@ -3094,6 +3096,9 @@ fail:
 int
 mdb_env_sync0(MDB_env *env, int force, pgno_t numpgs)
 {
+	if (env->me_memory)
+		/* The private map performs both barriers in mdb_env_write_meta. */
+		return force && env->me_io.flush ? env->me_io.flush(env->me_io.ctx) : 0;
 	int rc = 0;
 	if (env->me_flags & MDB_RDONLY)
 		return EACCES;
@@ -3994,6 +3999,15 @@ mdb_page_flush(MDB_txn *txn, int keep)
 				continue;
 			}
 			dp->mp_flags &= ~P_DIRTY;
+			/* Includes spilled pages. The old root still owns its pages. */
+			if (env->me_io.write) {
+				size_t bytes = (size_t)psize * (IS_OVERFLOW(dp) ? dp->mp_pages : 1);
+				rc = env->me_io.write(env->me_io.ctx, (size_t)dl[i].mid * psize, dp, bytes);
+				if (rc) {
+					env->me_flags |= MDB_FATAL_ERROR;
+					return rc;
+				}
+			}
 		}
 		goto done;
 	}
@@ -4554,6 +4568,11 @@ mdb_env_init_meta(MDB_env *env, MDB_meta *meta)
 	q->mp_flags = P_META;
 	*(MDB_meta *)METADATA(q) = *meta;
 
+	if (env->me_memory) {
+		memcpy(env->me_map, p, psize * NUM_METAS);
+		free(p);
+		return MDB_SUCCESS;
+	}
 	DO_PWRITE(rc, env->me_fd, p, psize * NUM_METAS, len, 0);
 	if (!rc)
 		rc = ErrCode();
@@ -4563,6 +4582,29 @@ mdb_env_init_meta(MDB_env *env, MDB_meta *meta)
 		rc = ENOSPC;
 	free(p);
 	return rc;
+}
+
+/* Only callback-backed maps use the reserved tail of each metadata page.
+ * Detect torn root writes without changing the native file format. */
+static uint32_t
+mdb_root_check(const unsigned char *p)
+{
+	uint32_t hash = 2166136261u;
+	size_t n = PAGEHDRSZ + sizeof(MDB_meta);
+	while (n--)
+		hash = (hash ^ *p++) * 16777619u;
+	return hash;
+}
+
+static int
+mdb_root_checksum(MDB_env *env, unsigned slot, int seal)
+{
+	unsigned char *p = (unsigned char *)env->me_map + slot * env->me_psize;
+	unsigned char *tail = p + env->me_psize - sizeof(uint32_t);
+	uint32_t hash = mdb_root_check(p);
+	if (seal)
+		memcpy(tail, &hash, sizeof(hash));
+	return !memcmp(tail, &hash, sizeof(hash));
 }
 
 /** Update the environment info to commit a transaction.
@@ -4610,7 +4652,16 @@ mdb_env_write_meta(MDB_txn *txn)
 		__sync_synchronize();
 #endif
 		mp->mm_txnid = txn->mt_txnid;
-		if (!(flags & (MDB_NOMETASYNC|MDB_NOSYNC))) {
+		if (env->me_io.write) {
+			size_t pos = (size_t)toggle * env->me_psize;
+			mdb_root_checksum(env, toggle, 1);
+			if ((rc = env->me_io.flush(env->me_io.ctx)) ||
+				(rc = env->me_io.write(env->me_io.ctx, pos, env->me_map + pos, env->me_psize)) ||
+				(rc = env->me_io.flush(env->me_io.ctx)))
+				goto fail;
+			goto done;
+		}
+		if (!env->me_memory && !(flags & (MDB_NOMETASYNC|MDB_NOSYNC))) {
 			unsigned meta_size = env->me_psize;
 			rc = (env->me_flags & MDB_MAPASYNC) ? MS_ASYNC : MS_SYNC;
 			ptr = (char *)mp - PAGEHDRSZ;
@@ -4864,6 +4915,8 @@ mdb_env_map(MDB_env *env, void *addr)
 int ESECT
 mdb_env_set_mapsize(MDB_env *env, mdb_size_t size)
 {
+	if (env->me_memory)
+		return EINVAL;
 	/* If env is already open, caller is responsible for making
 	 * sure there are no active txns.
 	 */
@@ -5146,6 +5199,58 @@ mdb_fopen(const MDB_env *env, MDB_name *fname,
 #include <sys/vfs.h>
 #endif
 
+/* Unlike the OS file mapping, this map has exactly one owner. Read once
+ * into its final address. An existing file must contain a complete root. */
+static int
+mdb_memory_map(MDB_env *env, MDB_meta *meta)
+{
+#if defined(_WIN32) || defined(MDB_VL32)
+	return ENOSYS;
+#else
+	unsigned i, valid = 0, psize = env->me_psize;
+	size_t size = env->me_io.size;
+	int rc;
+	char *base = mmap(NULL, env->me_mapsize, PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_ANON, -1, 0);
+	if (base == MAP_FAILED)
+		return ErrCode();
+	env->me_map = base;
+	for (i = 0; i < NUM_METAS; i++)
+		env->me_metas[i] = METADATA((MDB_page *)(base + i * psize));
+	if (!size) {
+		memset(meta, 0, sizeof(*meta));
+		mdb_env_init_meta0(env, meta);
+		return mdb_env_init_meta(env, meta);
+	}
+	if ((rc = env->me_io.read(env->me_io.ctx, base, size)))
+		return rc;
+	for (i = 0; i < NUM_METAS; i++) {
+		MDB_page *p = (MDB_page *)(base + i * psize);
+		MDB_meta *m = env->me_metas[i];
+		if (!mdb_root_checksum(env, i, 0))
+			continue;
+		if (m->mm_magic != MDB_MAGIC || m->mm_version != MDB_DATA_VERSION)
+			return MDB_VERSION_MISMATCH;
+		if (p->mp_pgno != i || p->mp_flags != P_META || m->mm_psize != psize ||
+			m->mm_last_pg < NUM_METAS-1 || m->mm_last_pg >= size / psize ||
+			(m->mm_txnid && (m->mm_txnid & 1) != i))
+			return MDB_INVALID;
+		valid |= 1u << i;
+	}
+	if (!valid)
+		return MDB_INVALID;
+	if (valid != 3) {
+		/* Restore the inactive slot's header before reusing it. */
+		unsigned bad = valid & 1;
+		memcpy(base + bad*psize, base + (bad^1)*psize, psize);
+		((MDB_page *)(base + bad*psize))->mp_pgno = bad;
+		env->me_metas[bad]->mm_txnid = 0;
+	}
+	*meta = *mdb_env_pick_meta(env);
+	return MDB_SUCCESS;
+#endif
+}
+
 /** Further setup required for opening an LMDB environment
  */
 static int ESECT
@@ -5154,6 +5259,12 @@ mdb_env_open2(MDB_env *env, int prev)
 	unsigned int flags = env->me_flags;
 	int i, newenv = 0, rc;
 	MDB_meta meta;
+
+	if (env->me_memory) {
+		if ((rc = mdb_memory_map(env, &meta)))
+			return rc;
+		goto mapped;
+	}
 
 #ifdef _WIN32
 	/* See if we should use QueryLimited */
@@ -5296,6 +5407,7 @@ mdb_env_open2(MDB_env *env, int prev)
 		}
 	}
 
+mapped:
 	env->me_maxfree_1pg = (env->me_psize - PAGEHDRSZ) / sizeof(pgno_t) - 1;
 	env->me_nodemax = (((env->me_psize - PAGEHDRSZ) / MDB_MINKEYS) & -2)
 		- sizeof(indx_t);
@@ -5836,13 +5948,55 @@ fail:
 # error "Persistent DB flags & env flags overlap, but both go in mm_flags"
 #endif
 
+int
+mdb_env_open_memory(MDB_env *env, unsigned psize, const MDB_page_io *io)
+{
+#if defined(_WIN32) || defined(MDB_VL32)
+	return ENOSYS;
+#else
+	if (!env || env->me_map || env->me_memory || env->me_flags)
+		return EINVAL;
+	if (!psize)
+		psize = env->me_os_psize > MAX_PAGESIZE ? MAX_PAGESIZE : env->me_os_psize;
+	if (psize < 4096 || psize > MAX_PAGESIZE || (psize & (psize-1)) ||
+		env->me_mapsize < NUM_METAS * psize || env->me_mapsize % psize)
+		return EINVAL;
+	if (io) {
+		if (!io->read || !io->write || !io->flush || io->size < NUM_METAS * psize ||
+			io->size > env->me_mapsize)
+			return EINVAL;
+		env->me_io = *io;
+	}
+	env->me_memory = 1;
+	env->me_psize = psize;
+	return mdb_env_open(env, ":memory:", MDB_NOTLS|MDB_NOLOCK|MDB_WRITEMAP|MDB_NOSYNC, 0600);
+#endif
+}
+
+int
+mdb_env_bind_pages(MDB_env *env, const MDB_page_io *io)
+{
+	size_t size;
+	int rc;
+	if (!env || !env->me_memory || !env->me_map || env->me_io.write || env->me_txn ||
+		!io || io->size || !io->write || !io->flush)
+		return EINVAL;
+	size = (size_t)(mdb_env_pick_meta(env)->mm_last_pg + 1) * env->me_psize;
+	mdb_root_checksum(env, 0, 1);
+	mdb_root_checksum(env, 1, 1);
+	if ((rc = io->write(io->ctx, 0, env->me_map, size)) || (rc = io->flush(io->ctx)))
+		return rc;
+	env->me_io = *io;
+	return MDB_SUCCESS;
+}
+
 int ESECT
 mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode)
 {
 	int rc, excl = -1;
 	MDB_name fname;
 
-	if (env->me_fd!=INVALID_HANDLE_VALUE || (flags & ~(CHANGEABLE|CHANGELESS)))
+	if (env->me_map || env->me_fd!=INVALID_HANDLE_VALUE || (flags & ~(CHANGEABLE|CHANGELESS)))
 		return EINVAL;
 
 #ifdef MDB_VL32
@@ -5922,9 +6076,10 @@ mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode
 		}
 	}
 
-	rc = mdb_fopen(env, &fname,
-		(flags & MDB_RDONLY) ? MDB_O_RDONLY : MDB_O_RDWR,
-		mode, &env->me_fd);
+	if (!env->me_memory)
+		rc = mdb_fopen(env, &fname,
+			(flags & MDB_RDONLY) ? MDB_O_RDONLY : MDB_O_RDWR,
+			mode, &env->me_fd);
 	if (rc)
 		goto leave;
 #ifdef _WIN32

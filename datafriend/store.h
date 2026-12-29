@@ -1,6 +1,7 @@
 #ifndef DF_STORE_H
 #define DF_STORE_H
 #include "common.h"
+#include "records.h"
 #include "db.h"
 #include "flush.h"
 #include "lmdb.h"
@@ -22,6 +23,7 @@ void df_shared_release(df_box *);
 /* References stay local to this runtime. Only the codec crosses IPC. */
 df_value df_box_ref(const df_box *box);
 #ifdef DATAFRIEND_EXTERNAL_VALUES
+const df_box *df_borrow_box(df_value);
 /* A replica can own a reference to immutable encoded text or binary data
  * outside its address space. NULL data distinguishes it from a mapped box.
  * Only interfaces requiring a contiguous pointer populate the cache. */
@@ -117,15 +119,23 @@ struct df_view {
   struct df_query *source; /* Weak, cleared when the last subscription goes away. */
   df_entities *ordered; /* Only range results own an ordered list of IDs. */
   ct_map facts, entities, attributes;
+  df_store *aggregate; /* Weak, set only for the namespace view. */
+  unsigned watching; /* Active public watches sharing this result. */
+  bool incomplete;
   bool membership, reset;
 };
+#include "radix.h"
 typedef struct df_values {
+  uint32_t refs, offset;
   df_box *value;
-  ct_map ids;
+  /* An empty map means exactly one entity. Every uint32_t is a valid ID. */
+  uint32_t single;
+  df_tree ids; /* Two or more entities, including the first. */
   struct df_values *next;
 } df_values;
 typedef struct df_column {
-  ct_map entities, values;
+  uint32_t refs, offset;
+  df_tree entities, values;
 } df_column;
 typedef struct df_term {
   int variable;
@@ -149,7 +159,7 @@ typedef struct df_query {
   df_writer key;
   df_clause *clauses;
   df_entity_group *entities;
-  uint32_t count, entity_count, projected;
+  uint32_t count, entity_count, projected, partial;
   int predicate;
   bool all, local;
   df_view *result;
@@ -168,6 +178,7 @@ typedef struct df_query {
 #endif
 } df_query;
 struct df_route {
+  bool general;
   df_route *next;
   uint64_t key;
   uint32_t attribute, predicate;
@@ -201,17 +212,21 @@ struct df_store {
   MDB_env *env;
   MDB_dbi db, meta, local;
   bool scoped, batching_local;
+  ct_map policies;
+  ct_map *prior_policies; /* Non-owning, only during a schema edit. */
   MDB_txn *local_tx; /* Held only during an explicit local batch. */
   ct_map transient; /* Committed boxes to recover if a transaction rolls back. */
   int lock, mode, fd;
   df_namespace_info *scope;
-  ct_map columns; /* uint32 attribute -> df_column*, allocated on first fact. */
+  df_directory columns; /* One attribute tree per scope for both index directions. */
   ct_map groups, views, general_routes, fixed_routes, predicate_routes;
   ct_map predicate_attributes; /* uint32 attribute -> ct_map* of route counts. */
-  ct_map wildcard, journal, affected;
+  ct_map wildcard, affected;
+  df_records journal;
   size_t presence_bytes;
   uint64_t presence_revision; /* RAM only, independent of the durable journal. */
   uint64_t next_view, next_entity, revision, recomputed, journal_floor;
+  size_t producer_token;
   bool tracking, flushing;
   unsigned notifying;
   df_budget *budget;
@@ -219,6 +234,8 @@ struct df_store {
   df_writer resume; /* Unvisited suffixes of published watch IDs. */
   size_t resume_at;
   ct_map watches;
+  df_view *view;
+  bool prefer_view;
   void *network_owner;
   df_flush flusher;
   df_snapshot *snapshot;
@@ -229,26 +246,26 @@ struct df_store {
   bool fail_flush;
 #endif
 };
-/* The prefix exists only on disk. Wire keys and fact hashes use the last 8 bytes. */
-static inline MDB_val df_disk_key(uint32_t ns, uint64_t key, uint8_t bytes[12]) {
+
+static inline MDB_val df_disk_key(uint32_t ns, lb_record_id key, uint8_t bytes[DF_DISK_KEY_MAX]) {
   if (ns)
     df_store32(bytes, ns);
-  df_store64(bytes + (ns ? 4 : 0), key);
-  return (MDB_val){ns ? 12 : 8, bytes};
+  df_store_id(bytes + (ns ? 4 : 0), key);
+  return (MDB_val){sizeof(key) + (ns ? 4 : 0), bytes};
 }
 /* MDB_NOTFOUND also signals the end of this namespace in a forward scan. */
-static inline int df_disk_read(uint32_t ns, MDB_val k, uint64_t *key) {
-  if (k.mv_size != (ns ? 12u : 8u))
+static inline int df_disk_read(uint32_t ns, MDB_val k, lb_record_id *key) {
+  if (k.mv_size != (sizeof(*key) + (ns ? 4u : 0u)))
     return MDB_CORRUPTED;
   df_reader r = {df_span(k.mv_data, k.mv_size), false};
   if (ns && df_read32(&r) != ns)
     return MDB_NOTFOUND;
-  *key = df_read64(&r);
+  *key = df_read_id(&r);
   return 0;
 }
 static inline int df_disk_next(MDB_cursor *cursor, uint32_t ns, MDB_cursor_op op,
-                               uint64_t *key, MDB_val *value) {
-  uint8_t bytes[12];
+                               lb_record_id *key, MDB_val *value) {
+  uint8_t bytes[DF_DISK_KEY_MAX];
   MDB_val k = {0};
   if (op == MDB_SET_RANGE)
     k = df_disk_key(ns, *key, bytes);
@@ -256,12 +273,12 @@ static inline int df_disk_next(MDB_cursor *cursor, uint32_t ns, MDB_cursor_op op
   return rc ? rc : df_disk_read(ns, k, key);
 }
 static inline int df_disk_range(MDB_txn *tx, MDB_dbi db, uint32_t ns,
-                                uint64_t low, uint64_t high, MDB_agg *out) {
+                                lb_record_id low, lb_record_id high, MDB_agg *out) {
   if (!ns && !low && !high)
     return mdb_agg_totals(tx, db, out);
-  uint8_t lo[12], hi[12];
+  uint8_t lo[DF_DISK_KEY_MAX], hi[DF_DISK_KEY_MAX];
   MDB_val first = df_disk_key(ns, low, lo);
-  MDB_val last = df_disk_key(ns, high ? high : UINT64_MAX, hi);
+  MDB_val last = df_disk_key(ns, high ? high : ~(lb_record_id)0, hi);
   return mdb_agg_range(tx, db, &first, NULL, &last, NULL,
                        MDB_RANGE_LOWER_INCL | (high ? 0 : MDB_RANGE_UPPER_INCL), out);
 }
@@ -269,8 +286,14 @@ typedef struct edit_item {
   uint32_t entity, attribute;
   size_t offset, size;
   unsigned op;
+  bool deferred, produced;
+  df_owned_value retained;
 } edit_item;
-enum { EDIT_SET, EDIT_UNSET, EDIT_RETRACT, EDIT_DELETE };
+bool df_defer_value(df_value v);
+enum { EDIT_SET, EDIT_UNSET, EDIT_RETRACT, EDIT_DELETE, EDIT_OUTPUTS, EDIT_PRODUCER_OPEN, EDIT_PRODUCED_SET };
+/* Private multi-namespace database. The caller serializes access and owns
+ * the backing callbacks for the lifetime of the database. NULL is fileless. */
+df_database *df_open_pages(size_t capacity, unsigned page_size, const MDB_page_io *io, df_buffer *out);
 df_store *df_new_store(const uint8_t *, size_t, int, df_buffer *);
 #ifdef DATAFRIEND_IPC
 void df_host_close(df_database *);
@@ -285,6 +308,7 @@ df_status df_client_edit(df_store *, df_edit *, const uint64_t *, size_t);
 df_status df_client_get(df_store *, uint64_t, df_value *);
 bool df_client_flush(df_store *);
 bool df_client_counter(df_store *);
+bool df_edit_outputs(df_edit *, uint32_t, df_value);
 #endif
 static inline df_box *df_fact_box(df_store *s, df_bytes b) {
 #ifdef DATAFRIEND_IPC
@@ -295,12 +319,52 @@ static inline df_box *df_fact_box(df_store *s, df_bytes b) {
 #endif
   return df_box_new(b);
 }
+static inline bool df_policy_field(uint32_t a) {
+  return a >= DF_ATTRIBUTE_LIFETIME && a <= DF_ATTRIBUTE_CARDINALITY;
+}
+enum { POLICY_TYPE = 255, POLICY_MANY = 256 };
+static inline uint32_t df_policy_bits(const df_store *s, const ct_map *map, uint32_t a) {
+  if (!s->scoped) return DF_SHARED;
+  if (a == DF_OUTPUTS) return DF_LOCAL | POLICY_MANY | df_integer_value;
+  const ct_pair *p = ct_map_get(map, a);
+  return p ? (uint32_t)p->value : a & DF_SCOPE_MASK;
+}
 static inline uint32_t df_storage(const df_store *s, uint64_t key) {
-  return s->scoped ? (uint32_t)key & DF_SCOPE_MASK : DF_SHARED;
+  return df_policy_bits(s, &s->policies, (uint32_t)key) & DF_SCOPE_MASK;
+}
+static inline uint32_t df_previous_storage(const df_store *s, uint64_t key) {
+  return df_policy_bits(s, s->prior_policies ? s->prior_policies : &s->policies, (uint32_t)key) & DF_SCOPE_MASK;
 }
 static inline size_t df_value_limit(uint32_t storage) {
   return storage == DF_LOCAL || storage == DF_TRANSIENT ? DF_LOCAL_VALUE_MAX : DF_PUBLISHED_VALUE_MAX;
 }
+static inline unsigned df_member_type(df_store *s, const ct_map *policies, uint32_t a) {
+#ifdef LB_MEMBER_IDS
+  uint32_t bits = df_policy_bits(s, policies, a);
+  if (bits & POLICY_MANY) return bits & POLICY_TYPE;
+#else
+  (void)s;
+  (void)policies;
+  (void)a;
+#endif
+  return 0;
+}
+static inline size_t df_attribute_limit(df_store *s, uint32_t a) {
+  uint32_t storage = df_storage(s, a);
+  if (storage == DF_SHARED && df_member_type(s, &s->policies, a)) return DF_LOCAL_VALUE_MAX;
+  return df_value_limit(storage);
+}
+typedef struct df_member_diff {
+  df_value before, after;
+  size_t i, j, n, m;
+} df_member_diff;
+df_member_diff df_diff_members(df_value, df_value);
+bool df_next_member_change(df_member_diff *, uint64_t *, bool *);
+void df_scalar_bytes(uint8_t bytes[9], unsigned type, uint64_t key);
+bool df_append_member(df_store *, df_writer *, unsigned, uint64_t);
+bool df_merge_members(df_store *, df_box *, unsigned, const df_record *, size_t, df_writer *);
+df_box *df_members_box(df_store *, df_writer *);
+bool df_record_decode(df_store *, lb_record_id, df_bytes, df_bytes *);
 static inline bool df_fail(df_store *s, const char *message) {
   s->error = message;
   return false;
@@ -314,13 +378,19 @@ static inline bool df_memory(df_store *s, bool ok) {
 static inline bool df_healthy(df_store *s) {
   return !s->scope->poisoned || df_fail(s, "Datafriend recovery failed; reopen store");
 }
-static inline df_box *df_current(df_store *s, uint64_t key) {
-  ct_pair *column = ct_map_get(&s->columns, (uint32_t)key);
-  if (!column)
-    return NULL;
-  ct_pair *p = ct_map_get(&((df_column *)column->value)->entities, key >> 32);
-  return p ? (df_box *)p->value : NULL;
+/* In plain stores these two bits partition the full key space without
+ * assigning storage semantics. Every wire and disk key remains intact. */
+static inline df_column *df_column_get(const df_store *s, uint32_t a) {
+  return df_tree_get(&s->columns.scope[a >> 30], a & ~DF_SCOPE_MASK);
 }
+static inline df_box *df_current(df_store *s, uint64_t key) {
+  df_column *column = df_column_get(s, (uint32_t)key);
+  return column ? df_tree_get(&column->entities, key >> 32) : NULL;
+}
+bool df_column_share(df_store *, uint32_t, df_column *);
+bool df_column_ensure(df_store *, uint32_t);
+df_directory df_directory_retain(df_directory);
+void df_directory_release(df_directory *);
 static inline uint64_t df_pair_key(uint32_t e, uint32_t a) { return (uint64_t)e << 32 | a; }
 static inline void df_changes_clear(df_view *v) {
   ct_map_clear(&v->entities);
@@ -332,6 +402,13 @@ static inline void df_namespace_info_release(df_namespace_info *s) {
     free(s);
 }
 df_view *df_view_new(df_namespace_info *);
+void df_union_rebuild(df_store *);
+void df_union_project(df_store *, df_view *, uint64_t);
+void df_union_membership(df_store *, df_view *);
+static inline void df_union_changed(df_store *s, df_view *v, uint64_t key) {
+  if (s->view && v->watching)
+    df_union_project(s, v, key);
+}
 void df_view_retain(df_view *);
 void df_view_release(df_view *);
 bool df_view_encode(df_store *, df_view *, df_writer *);
@@ -343,6 +420,7 @@ void df_notify(df_store *, df_bytes);
 df_watch *df_watch_register(df_store *, df_watch *, df_closure);
 void df_query_release(df_store *, df_query *);
 void df_ranges_free(df_query *);
+df_query *df_range_source(df_watch *);
 void df_range_remove(df_watch *);
 bool df_ranges_record(df_query *, uint64_t, df_box *);
 bool df_ranges_update(df_query *, df_writer *);

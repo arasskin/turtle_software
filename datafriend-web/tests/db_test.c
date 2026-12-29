@@ -60,6 +60,13 @@ int main(void) {
     fprintf(stderr, "%.*s\n", (int)error.size, error.data);
   CHECK(s);
   df_free(error.data);
+  df_edit e = {0};
+  CHECK(!df_edit_set(&e, 1, DF_ATTR_ORDER, df_var(0)));
+  CHECK(df_edit_apply(s, &e) == DF_ERROR);
+  df_match invalid = {df_entity(0), DF_ATTR_TITLE, df_var(-1), true};
+  CHECK(!df_query_once(s, (df_query_spec){&invalid, 1, false}));
+  invalid.value = df_var(64);
+  CHECK(!df_query_once(s, (df_query_spec){&invalid, 1, false}));
   df_match q[] = {{df_var(0), DF_ATTR_TITLE, df_var(1), true},
                   {df_var(0), DF_ATTR_ORDER, df_var(2), true}};
   df_query_spec spec = {q, 2, false};
@@ -68,7 +75,6 @@ int main(void) {
   CHECK(w && c.calls == 1);
   c.remove = df_watch_query(s, spec, NULL, NULL);
   CHECK(c.remove && c.remove->result == w->result);
-  df_edit e = {0};
   uint32_t id = df_edit_create(&e, s);
   CHECK(id == 1);
   char text[] = "first";
@@ -147,8 +153,8 @@ int main(void) {
   CHECK(df_edit_set(&e, 1, DF_ATTR_PARENT, df_entity(5)));
   CHECK(df_edit_set(&e, 5, DF_ATTR_TITLE, df_string_z("parent")));
   CHECK(df_edit_apply(s, &e) == DF_OK);
-  df_match join[] = {{df_id(1), DF_ATTR_PARENT, df_var(0), false},
-                     {df_var(0), DF_ATTR_TITLE, df_const(df_string_z("parent")), true}};
+  df_match join[] = {{df_entity(1), DF_ATTR_PARENT, df_var(0), false},
+                     {df_var(0), DF_ATTR_TITLE, df_string_z("parent"), true}};
   df_view *joined = df_query_once(s, (df_query_spec){join, 2, false});
   CHECK(joined);
   CHECK(df_view_get(joined, 5, DF_ATTR_TITLE, &b) == DF_OK);

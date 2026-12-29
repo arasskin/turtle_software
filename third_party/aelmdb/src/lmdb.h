@@ -729,6 +729,32 @@ int  mdb_env_create(MDB_env **env);
 	 */
 int  mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode);
 
+/** Turtle extension for fixed-size private maps on POSIX and WebAssembly.
+ * Callbacks are synchronous. Return zero after complete I/O or an error
+ * code. The caller owns the backing store exclusively until mdb_env_close.
+ * The descriptor is copied. The context must outlive the environment.
+ * A commit flushes data before writing and flushing its alternating root.
+ * After an I/O error close the environment and reopen the backing store.
+ */
+typedef struct MDB_page_io {
+	void *ctx;
+	size_t size;
+	int (*read)(void *ctx, void *map, size_t length);
+	int (*write)(void *ctx, size_t offset, const void *bytes, size_t length);
+	int (*flush)(void *ctx);
+} MDB_page_io;
+
+/** Set mapsize before opening. Pass NULL for a fresh, temporary map or
+ * supply an existing image from mdb_env_bind_pages. Use the same page size
+ * and build ABI on reopen. Zero selects the platform default. The owner
+ * must serialize access and finish readers before starting a writer. */
+int mdb_env_open_memory(MDB_env *env, unsigned page_size, const MDB_page_io *io);
+
+/** Seed an empty backing store from a temporary map between transactions.
+ * Subsequent commits write only dirty pages. Publish the store to readers
+ * only after success. This format is private to the callback backend. */
+int mdb_env_bind_pages(MDB_env *env, const MDB_page_io *io);
+
 	/** @brief Copy an LMDB environment to the specified path.
 	 *
 	 * This function may be used to make a backup of an existing environment.

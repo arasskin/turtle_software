@@ -166,6 +166,100 @@ static void namespace_sync(lb_test_cache *server) {
   close_store(peer);
   require(df_database_close(db, &err) == DF_OK, "close namespaces");
 }
+#ifdef LB_MEMBER_IDS
+static void declare_many(df_store *s, uint32_t a, unsigned type) {
+  df_edit edit = {0};
+  require(df_edit_set(&edit, a, DF_ATTRIBUTE_TYPE, df_int(type)) &&
+          df_edit_set(&edit, a, DF_ATTRIBUTE_CARDINALITY, df_int(df_many)) &&
+          df_edit_set(&edit, a, DF_ATTRIBUTE_DISTRIBUTION, df_int(df_published)) &&
+          df_edit_apply(s, &edit) == DF_OK, "declare many");
+  df_edit_free(&edit);
+}
+static void member_sync(lb_test_cache *server) {
+  exchange x = {.server = server};
+  memset(x.name, 'm', sizeof(x.name));
+  char *path = directory();
+  df_buffer err = {0};
+  df_database *db = df_database_open(path, DF_BUFFERED, 1 << 26, &err);
+  df_store *a = df_namespace_open(db, "source", &err);
+  df_store *b = df_namespace_open(db, "receiver", &err);
+  require(a && b, "member namespaces");
+  const uint32_t ints = UINT32_MAX, refs = 81, entity = UINT32_MAX;
+  declare_many(a, ints, df_integer_value);
+  declare_many(a, refs, df_reference);
+  declare_many(b, ints, df_integer_value);
+  declare_many(b, refs, df_reference);
+  df_owned_value v = df_union(df_int(INT64_MIN), df_int(INT64_MAX));
+  for (int i = -128; i < 128; ++i) {
+    df_owned_value next = df_add(df_borrow(&v), df_int(i));
+    df_value_release(&v);
+    v = next;
+  }
+  df_edit edit = {0};
+  require(df_edit_set(&edit, entity, ints, df_borrow(&v)) &&
+          df_edit_set(&edit, 0, refs, df_entity(0)) && df_edit_apply(a, &edit) == DF_OK,
+          "publish endpoints");
+  df_value_release(&v);
+  push(&x, a);
+  df_watch *all = df_watch_query(b, (df_query_spec){.all = true}, (df_closure){0});
+  require(all && only(pull(&x, b), all->id), "multi-page member publication");
+  df_value current;
+  require(export_records(a).n == 2 && converged(a,b) &&
+          df_store_get(b, entity, ints, &current) == DF_OK && df_value_count(current) == 258 &&
+          df_contains(current, df_int(INT64_MIN)) && df_contains(current, df_int(INT64_MAX)),
+          "full range reconstruction");
+  df_track(a);
+  uint64_t cursor = df_revision(a);
+  v = df_remove(current, df_int(INT64_MAX));
+  require(df_edit_set(&edit, entity, ints, df_borrow(&v)), "stage delete");
+  df_test_commit_failure(a);
+  require(df_edit_apply(a, &edit) == DF_ERROR && df_revision(a) == cursor && converged(a,b),
+          "failed member commit published");
+  require(df_edit_set(&edit, entity, ints, df_borrow(&v)) && df_edit_apply(a, &edit) == DF_OK,
+          "remove endpoint");
+  df_value_release(&v);
+  bytes delta = delta_packet(a, cursor);
+  lb_reader r = {delta, false};
+  lb_read_u64(&r);
+  require(lb_read_u32(&r) == 1 && lb_read_id(&r) == lb_pair(UINT64_MAX, UINT64_MAX) &&
+          !lb_read_u8(&r) && lb_reader_end(&r), "one maximum-key delete");
+  send_op(&x, 6, delta);
+  require(only(apply_delta(b, delta), all->id) && converged(a,b), "apply one delete");
+  cursor = df_revision(a);
+  v = df_union(df_entity(0), df_entity(UINT32_MAX));
+  require(df_edit_set(&edit, 0, refs, df_borrow(&v)) && df_edit_apply(a, &edit) == DF_OK,
+          "extend reference singleton");
+  df_value_release(&v);
+  delta = delta_packet(a, cursor);
+  require(delta.size == 42, "single reference add size");
+  send_op(&x, 6, delta);
+  uint8_t *bad = fixture_data(delta.size);
+  memcpy(bad, delta.data, delta.size);
+  bad[0] ^= 1;
+  require(apply_delta(b, lb_bytes_make(bad, delta.size)).count == SIZE_MAX &&
+          df_store_get(b, 0, refs, &current) == DF_OK && df_value_count(current) == 1,
+          "mismatched member delta leaked");
+  require(only(apply_delta(b, delta), all->id) && !apply_delta(b, delta).count &&
+          converged(a,b), "idempotent member add");
+  begin_op(a, 4);
+  require(df_database_close(db, &err) == DF_OK, "close member database");
+  db = df_database_open(path, DF_BUFFERED, 1 << 26, &err);
+  a = df_namespace_find(db, "source", &err);
+  b = df_namespace_find(db, "receiver", &err);
+  require(a && b && converged(a,b) && df_store_get(a, entity, ints, &current) == DF_OK &&
+          df_value_count(current) == 257 && !df_contains(current, df_int(INT64_MAX)),
+          "reopen member records");
+  require(df_edit_set(&edit, 0, refs, df_entity(0)) && df_edit_unset(&edit, entity, ints) &&
+          df_edit_apply(a, &edit) == DF_OK, "remove members");
+  push(&x, a);
+  pull(&x, b);
+  require(converged(a,b) && df_store_get(b, entity, ints, &current) == DF_ABSENT &&
+          df_store_get(b, 0, refs, &current) == DF_OK && df_contains(current, df_entity(0)) &&
+          df_value_count(current) == 1, "singleton and empty after pull");
+  df_edit_free(&edit);
+  require(df_database_close(db, &err) == DF_OK, "close reopened database");
+}
+#endif
 int main(void) {
   char *cache = directory(), file[128];
   snprintf(file, sizeof(file), "%s/cache", cache);
@@ -231,9 +325,9 @@ int main(void) {
   lb_buffer bad = {0};
   lb_u32(&bad, 2);
   uint64_t key = export_records(owner).items[0].key;
-  lb_u64(&bad, key);
+  lb_write_id(&bad, scalar_id(key));
   lb_u8(&bad, 0);
-  lb_u64(&bad, key + 1);
+  lb_write_id(&bad, scalar_id(key + 1));
   lb_u8(&bad, 1);
   lb_blob(&bad, LIT("bad"));
   send_request(&x, 3, lb_buffer_bytes(&bad), true, true);
@@ -258,9 +352,9 @@ int main(void) {
   // exchanges, and can be cancelled before submission without changing facts.
   lb_buffer asyncBatch = {0};
   lb_u32(&asyncBatch, 1);
-  lb_u64(&asyncBatch, pair_key(9000, 1));
+  lb_write_id(&asyncBatch, scalar_id(pair_key(9000, 1)));
   lb_u8(&asyncBatch, 1);
-  lb_blob(&asyncBatch, fact_record(pair_key(9000, 1), LIT("async")));
+  lb_blob(&asyncBatch, physical_record(scalar_id(pair_key(9000, 1)), LIT("async")));
   lb_task task = {0};
   require(lb_test_task_prepare(&task, 3, lb_name(x.name), true, x.epoch, x.revision,
                                lb_bytes_make(asyncBatch.data, asyncBatch.size)),
@@ -280,7 +374,7 @@ int main(void) {
   // returns a fresh opening instead of publishing its stale bytes.
   lb_buffer fetchOne = {0};
   lb_u32(&fetchOne, 1);
-  lb_u64(&fetchOne, export_records(owner).items[0].key);
+  lb_write_id(&fetchOne, scalar_id(export_records(owner).items[0].key));
   lb_task reading = {0};
   require(lb_test_task_prepare(&reading, 2, lb_name(x.name), false, x.epoch, x.revision,
                                lb_bytes_make(fetchOne.data, fetchOne.size)),
@@ -303,7 +397,7 @@ int main(void) {
   require(lb_read_u8(&restartReader) == 1, "stale read did not restart");
   lb_read_u64(&restartReader);
   lb_read_u64(&restartReader);
-  require(restartReader.data.size >= 4 && !memcmp(restartReader.data.data, "LBR\3", 4),
+  require(restartReader.data.size >= 4 && !memcmp(restartReader.data.data, lb_recon_MAGIC, 4),
           "restart omitted new opening");
   lb_test_task_dispose(&reading, &server);
   pull(&x, replica);
@@ -385,7 +479,7 @@ int main(void) {
   // Missed server record: applying only the new frame cannot repair the missing
   // prior fact, so continue reconciliation against the retained owner snapshot.
   lb_namespace ns = lb_name(x.name);
-  require(lb_store_erase_record(&server.cache, ns, pair_key(1, DF_ATTR_TITLE)).code == lb_error_ok,
+  require(lb_store_erase_record(&server.cache, ns, scalar_id(pair_key(1, DF_ATTR_TITLE))).code == lb_error_ok,
           "erase server record");
   baseline = df_revision(fast);
   edit_store(fast, (fact[]){{2, DF_ATTR_DONE, LIT("true")}}, 1, NULL, 0);
@@ -426,7 +520,7 @@ int main(void) {
   lb_buffer private_delete = {0};
   lb_u64(&private_delete, 0);
   lb_u32(&private_delete, 1);
-  lb_u64(&private_delete, pair_key(1, DF_LOCAL | 1));
+  lb_write_id(&private_delete, scalar_id(pair_key(1, DF_LOCAL | 1)));
   lb_u8(&private_delete, 0);
   df_buffer err = {0};
   require(df_apply_delta(follower, private_delete.data, private_delete.size, &err) == 1,
@@ -451,6 +545,9 @@ int main(void) {
   lb_buffer_free(&asyncBatch);
   lb_buffer_free(&fetchOne);
   namespace_sync(&server);
+#ifdef LB_MEMBER_IDS
+  member_sync(&server);
+#endif
   lb_test_cache_destroy(&server);
   close_store(owner);
   close_store(replica);

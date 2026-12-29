@@ -68,28 +68,31 @@ static bool write_counter(df_store *s, MDB_txn *tx, uint64_t counter) {
   MDB_val k = counter_key(s, key), v = val(df_span(bytes, 8));
   return df_check(s, mdb_put(tx, s->meta, &k, &v, 0));
 }
+static uint64_t hash_parts(const uint8_t *k, size_t n, df_bytes bytes) {
+  XXH64_state_t state;
+  XXH64_reset(&state, 0);
+  XXH64_update(&state, k, n);
+  XXH64_update(&state, bytes.data, bytes.size);
+  return XXH64_digest(&state);
+}
 static uint64_t fact_hash(uint64_t key, df_bytes bytes) {
   uint8_t k[8];
   df_store64(k, key);
-  XXH64_state_t state;
-  XXH64_reset(&state, 0);
-  XXH64_update(&state, k, 8);
-  XXH64_update(&state, bytes.data, bytes.size);
-  return XXH64_digest(&state);
+  return hash_parts(k, sizeof(k), bytes);
 }
 uint64_t df_hash_bytes(const void *p, size_t n) { return df_hash(df_span(p, n)); }
 uint64_t df_hash_record(uint64_t key, const void *p, size_t n) {
   return fact_hash(key, df_span(p, n));
 }
 bool df_fact_encode(df_store *s, uint64_t key, df_bytes value, df_writer *w) {
-  if (value.size > df_value_limit(df_storage(s, key)))
+  if (value.size > df_attribute_limit(s, (uint32_t)key))
     return df_fail(s, "oversized value");
   df_u64(w, fact_hash(key, value));
   df_append(w, value.data, value.size);
   return df_memory(s, !w->failed);
 }
 bool df_fact_decode(df_store *s, uint64_t key, df_bytes record, df_bytes *out) {
-  if (record.size < 8 || record.size - 8 > df_value_limit(df_storage(s, key)))
+  if (record.size < 8 || record.size - 8 > df_attribute_limit(s, (uint32_t)key))
     return df_fail(s, "invalid fact record size");
   *out = df_span(record.data + 8, record.size - 8);
   if (fact_hash(key, *out) != df_integer(record))
@@ -103,53 +106,15 @@ bool df_fingerprint(df_store *s, MDB_txn *tx, uint64_t *out) {
   *out = df_integer(df_span(aggregate.mv_agg_hashes, 8));
   return true;
 }
-static bool load_table(df_store *s, MDB_txn *tx, MDB_dbi table, uint32_t scope) {
-  MDB_cursor *c = NULL;
-  bool ok = false;
-  if (!df_check(s, mdb_cursor_open(tx, table, &c)))
-    return false;
-  MDB_val v;
-  int rc;
-  uint64_t key = 0;
-  for (MDB_cursor_op op = s->namespace_id ? MDB_SET_RANGE : MDB_FIRST;; op = MDB_NEXT) {
-    rc = df_disk_next(c, s->namespace_id, op, &key, &v);
-    if (rc)
-      break;
-    if (df_storage(s, key) != scope) {
-      df_fail(s, "stored attribute conflicts with its storage class");
-      goto done;
-    }
-    if (!(uint32_t)key) {
-      df_fail(s, "stored attribute zero is reserved");
-      goto done;
-    }
-    if ((key >> 32) >= s->next_entity) {
-      df_fail(s, "entity counter behind stored IDs");
-      goto done;
-    }
-    df_bytes bytes;
-    if (!df_fact_decode(s, key, df_span(v.mv_data, v.mv_size), &bytes))
-      goto done;
-    df_box *box = df_fact_box(s, bytes);
-    if (!df_memory(s, box != NULL))
-      goto done;
-    bool indexed = df_index_fact(s, key, box);
-    df_release(box);
-    if (!indexed)
-      goto done;
-  }
-  ok = df_check(s, rc == MDB_NOTFOUND ? 0 : rc);
-done:
-  mdb_cursor_close(c);
-  return ok;
-}
+#include "attribute_policy.inc"
+#include "persistence.inc"
 bool df_rebuild(df_store *s) {
   df_indexes_free(s);
   MDB_txn *tx = NULL;
   if (!df_check(s, mdb_txn_begin(s->env, NULL, MDB_RDONLY, &tx)))
     return false;
   bool ok =
-      (!s->namespace_id || read_counter(s, tx)) && load_table(s, tx, s->db, DF_SHARED) &&
+      (!s->namespace_id || read_counter(s, tx)) && load_policy(s, tx) && load_table(s, tx, s->db, DF_SHARED) &&
       (!s->scoped || load_table(s, tx, s->local, DF_LOCAL));
   mdb_txn_abort(tx);
   for (size_t i = 0; ok && i < s->transient.size; i++) {
@@ -171,9 +136,13 @@ static bool directories(df_store *s, char *path) {
     return df_fail(s, strerror(errno));
   return true;
 }
+static bool configure_map(df_store *s, size_t map_bytes) {
+  return df_check(s, mdb_env_create(&s->env)) &&
+         df_check(s, mdb_env_set_mapsize(s->env, map_bytes)) &&
+         df_check(s, mdb_env_set_maxdbs(s->env, 3));
+}
+static bool open_tables(df_store *s, bool multi);
 static bool open_store(df_store *s, char *path, size_t map_bytes, bool multi) {
-  MDB_txn *tx = NULL;
-  bool ok = false;
   if (!directories(s, path))
     return false;
   size_t n = strlen(path);
@@ -186,9 +155,7 @@ static bool open_store(df_store *s, char *path, size_t map_bytes, bool multi) {
   free(lock);
   if (s->lock < 0 || flock(s->lock, LOCK_EX | LOCK_NB))
     return df_fail(s, "Datafriend directory already owned or inaccessible");
-  if (!df_check(s, mdb_env_create(&s->env)) ||
-      !df_check(s, mdb_env_set_mapsize(s->env, map_bytes)) ||
-      !df_check(s, mdb_env_set_maxdbs(s->env, 3)) ||
+  if (!configure_map(s, map_bytes) ||
       !df_check(s, mdb_env_open(s->env, path, MDB_NOTLS | (s->mode == 1 ? 0 : MDB_NOSYNC), 0600)))
     return false;
   if (s->mode == 2) {
@@ -197,9 +164,28 @@ static bool open_store(df_store *s, char *path, size_t map_bytes, bool multi) {
       return false;
     s->flushing = true;
   }
+  return open_tables(s, multi);
+}
+// Older clients infer storage from key bits. Refuse a downgrade once a
+// database contains a policy that could redirect a write or publish it.
+static const char *policy_codec(bool multi) {
+#ifdef LB_MEMBER_IDS
+  return multi ? "datafriend/9;xor64;ns32;ea32;member64"
+               : "datafriend/8;xor64;ea32;member64";
+#else
+  return multi ? "datafriend/7;xor64;ns32;ea32;attribute-v1"
+               : "datafriend/6;xor64;ea32;attribute-v1";
+#endif
+}
+static bool open_tables(df_store *s, bool multi) {
+  MDB_txn *tx = NULL;
+  bool ok = false;
   if (!df_check(s, mdb_txn_begin(s->env, NULL, 0, &tx)) ||
       !df_check(s, mdb_dbi_open(tx, "meta", MDB_CREATE, &s->meta)))
     goto done;
+#ifdef LB_MEMBER_IDS
+  const char *codec = policy_codec(multi);
+#else
   const char *codec = multi ? "datafriend/5;xor64;ns32;ea32;fact-v1"
                             : "datafriend/4;xor64;ea32;fact-v1";
   const char *previous_codec =
@@ -207,6 +193,7 @@ static bool open_store(df_store *s, char *path, size_t map_bytes, bool multi) {
   const char *old_codec =
       "datafriend/"
       "3;xor64;ea32;fact-v1;6105b134821d2173f88730e7bb22129a95388014580dd34caf7ee8d7062ec667";
+#endif
   MDB_val k = val(df_text("codec")), v = val(df_text(codec)), existing;
   int rc = mdb_get(tx, s->meta, &k, &existing);
   bool fresh = rc == MDB_NOTFOUND;
@@ -217,11 +204,15 @@ static bool open_store(df_store *s, char *path, size_t map_bytes, bool multi) {
     if (!df_check(s, rc))
       goto done;
     df_bytes stored = df_span(existing.mv_data, existing.mv_size);
+#ifndef LB_MEMBER_IDS
     if (!multi && (df_equal(stored, df_text(old_codec)) ||
                    df_equal(stored, df_text(previous_codec)))) {
       if (!df_check(s, mdb_put(tx, s->meta, &k, &v, 0)))
         goto done;
-    } else if (!df_equal(stored, df_text(codec))) {
+      stored = df_text(codec);
+    }
+#endif
+    if (!df_equal(stored, df_text(codec)) && !df_equal(stored, df_text(policy_codec(multi)))) {
       df_fail(s, "incompatible Datafriend codec");
       goto done;
     }
@@ -338,6 +329,24 @@ void *df_open_sized(const uint8_t *path, size_t n, const uint8_t *name, size_t n
                     size_t mapsize, df_buffer *out) {
   return open_directory(path, n, name, namesize, mode, mapsize, false, out);
 }
+df_database *df_open_pages(size_t capacity, unsigned page_size, const MDB_page_io *io, df_buffer *out) {
+  *out = (df_buffer){0};
+  df_database *db = calloc(1, sizeof(*db));
+  if (!db) {
+    df_error(out, "out of memory");
+    return NULL;
+  }
+  df_store *s = db->owner = df_new_store((const uint8_t *)"database", 8, DF_BUFFERED, out);
+  if (s && configure_map(s, capacity) &&
+      df_check(s, mdb_env_open_memory(s->env, page_size, io)) && open_tables(s, true))
+    return db;
+  if (s) {
+    df_error(out, s->error);
+    df_close(s);
+  }
+  free(db);
+  return NULL;
+}
 df_database *df_database_open(const char *path, df_durability mode, size_t mapsize, df_buffer *out) {
   df_database *db = calloc(1, sizeof(*db));
   if (!db) {
@@ -357,8 +366,8 @@ df_store *df_store_open_scoped(const df_options *options, df_buffer *out) {
   df_store *s = df_store_open(options, out);
   if (!s || s->scoped)
     return s;
-  for (size_t i = 0; i < s->columns.size; i++)
-    if (s->columns.items[i].key & DF_SCOPE_MASK) {
+  DF_COLUMNS(s, column)
+    if (column.key & DF_SCOPE_MASK) {
       df_fail(s, "existing shared attribute uses reserved storage bits");
       goto failed;
     }
@@ -404,6 +413,8 @@ static void recover_views(df_store *s) {
     }
   if (!recovered)
     s->scope->poisoned = true;
+  else if (s->view)
+    df_union_rebuild(s);
   s->error = failure;
 }
 /* Consumes the writer, if any. */
@@ -480,7 +491,8 @@ static void destroy_store(df_store *s) {
   df_queries_free(s);
   df_indexes_free(s);
   df_boxes_free(&s->transient);
-  ct_map_free(&s->journal);
+  ct_map_free(&s->policies);
+  df_records_free(&s->journal);
   if (s->env && !s->database)
     mdb_env_close(s->env);
   if (s->lock >= 0) {
@@ -694,6 +706,18 @@ static void trace_writes(df_store *s, const ct_map *changes) {
   const edit_item *items = t->edit.items;
   for (size_t i = 0; i < t->edit.count; ++i) {
     edit_item item = items[i];
+    if (s->scoped && (item.op == EDIT_OUTPUTS || item.op == EDIT_DELETE)) {
+      /* Attribute implicit withdrawals to the producer execution in the trace. */
+      df_box *old = df_current(s, df_pair_key(item.entity, DF_OUTPUTS));
+      if (old) {
+        df_value keys = df_box_ref(old);
+        for (unsigned j = 0; j < out->count; ++j) {
+          df_trace_write *w = &out->writes[j];
+          if (w->removed && w->item == SIZE_MAX && df_contains(keys, df_int((int64_t)w->key)))
+            w->item = i;
+        }
+      }
+    }
     if (item.op == EDIT_DELETE) {
       for (unsigned j = 0; j < out->count; ++j)
         if (out->writes[j].key >> 32 == item.entity)
@@ -728,6 +752,31 @@ static void trace_writes(df_store *s, const ct_map *changes) {
 /* Each edit updates indexes and views before publication. Local batches
  * keep the writer open between edits. On failure all local views are
  * reconstructed from the last successful storage commit. */
+static df_values *output_owners(df_column *owners, uint64_t key) {
+  if (!owners) return NULL;
+  uint8_t data[9] = {df_integer_value};
+  df_store64(data + 1, key);
+  df_bytes b = df_span(data, sizeof(data));
+  return df_values_find(owners, b, df_hash(b));
+}
+
+/* Check before pruning unchanged ownership rows. A producer can change a
+ * set without changing its output keys. Ordinary edits have no such row. */
+static bool protect_sets(df_store *s, ct_map *changes) {
+  df_column *owners = df_column_get(s, DF_OUTPUTS);
+  if (!owners) return true;
+  for (size_t i = 0; i < changes->size; ++i) {
+    ct_pair p = changes->items[i];
+    uint32_t a = (uint32_t)p.key;
+    if (a == DF_OUTPUTS || !(df_policy_bits(s, &s->policies, a) & POLICY_MANY)) continue;
+    df_values *v = output_owners(owners, p.key);
+    if (v && !ct_map_get(changes, df_pair_key(v->single, DF_OUTPUTS)) &&
+        !df_box_equal(df_current(s, p.key), (df_box *)p.value))
+      return df_fail(s, "cannot edit a producer-owned set");
+  }
+  return true;
+}
+
 static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_writer *out,
                    bool *mismatch, uint64_t reserved, const uint64_t *handled, size_t n) {
   if (mismatch)
@@ -740,26 +789,35 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
   for (size_t i = 0; defer && i < changes->size; ++i) {
     uint64_t key = changes->items[i].key;
     uint32_t storage = df_storage(s, key);
-    defer = (storage & DF_TRANSIENT) != 0 || (storage == DF_LOCAL && (key >> 32) < s->next_entity);
+    defer = !df_policy_field((uint32_t)key) &&
+            ((storage & DF_TRANSIENT) != 0 || (storage == DF_LOCAL && (key >> 32) < s->next_entity));
   }
   if (!defer && !commit_pending(s))
     return false;
   s->recomputed = 0;
   MDB_txn *tx = s->local_tx;
   s->local_tx = NULL;
-  df_writer encoded = {0};
+  disk_edit disk = {0};
   bool ok = false, mutated = tx != NULL;
   uint64_t counter = reserved > s->next_entity ? reserved : s->next_entity;
   size_t transient_adds = 0;
   int64_t presence_bytes = (int64_t)s->presence_bytes;
   bool shared = false;
-  if (!df_memory(s, df_reserve(out, 4)))
+  ct_map previous = {0};
+  if (!plan_policy(s, changes, &previous) || (s->scoped && !protect_sets(s, changes)) ||
+      !df_memory(s, df_reserve(out, 4)))
     goto done;
   for (size_t i = 0; i < changes->size;) {
     ct_pair p = changes->items[i];
     df_box *next = (df_box *)p.value, *old = df_current(s, p.key);
     uint32_t storage = df_storage(s, p.key);
-    if (storage == DF_PRESENCE && (!s->namespace_id || !((uint32_t)p.key & ~DF_SCOPE_MASK))) {
+    uint32_t prior = s->prior_policies ? df_previous_storage(s, p.key) : storage;
+    unsigned type = df_member_type(s, &s->policies, (uint32_t)p.key);
+    unsigned old_type = s->prior_policies ? df_member_type(s, s->prior_policies, (uint32_t)p.key) : type;
+    bool moved = old && (storage != prior || type != old_type);
+    if (!value_fits(s, (uint32_t)p.key, next)) goto done;
+    if (storage == DF_PRESENCE && (!s->namespace_id ||
+        (!((uint32_t)p.key & ~DF_SCOPE_MASK) && !ct_map_get(&s->policies, (uint32_t)p.key)))) {
       df_fail(s, "reserved storage class");
       goto done;
     }
@@ -767,18 +825,23 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
       df_fail(s, "attribute zero is reserved");
       goto done;
     }
-    if (df_box_equal(old, next)) {
+    if (!moved && df_box_equal(old, next)) {
       df_release(next);
       ct_map_erase(changes, p.key);
       continue;
     }
     ++i;
-    if (storage == DF_PRESENCE) {
-      if (old) presence_bytes -= 12 + (int64_t)old->size;
-      if (next) presence_bytes += 12 + (int64_t)next->size;
+    if (old && prior == DF_PRESENCE) presence_bytes -= 12 + (int64_t)old->size;
+    if (next && storage == DF_PRESENCE) presence_bytes += 12 + (int64_t)next->size;
+    if (moved && !(prior & DF_TRANSIENT) && s->env) {
+      if (!tx && !df_check(s, mdb_txn_begin(s->env, NULL, 0, &tx))) goto done;
+      if (!write_fact(s, tx, prior == DF_LOCAL ? s->local : s->db, &disk, p.key,
+                      old_type, old, NULL)) goto done;
+      shared |= prior == DF_SHARED;
     }
+    if (moved && !next) continue;
     if (storage & DF_TRANSIENT) {
-      if (next && !old)
+      if (next && (!old || !(prior & DF_TRANSIENT)))
         ++transient_adds;
       continue;
     }
@@ -786,19 +849,14 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
       goto done;
     shared |= storage == DF_SHARED;
     MDB_dbi table = storage == DF_LOCAL ? s->local : s->db;
-    uint8_t kb[12];
-    MDB_val k = df_disk_key(s->namespace_id, p.key, kb);
-    if (next) {
-      encoded.size = 0;
-      if (!df_fact_encode(s, p.key, df_box_bytes(next), &encoded))
-        goto done;
-      MDB_val v = val(df_written(&encoded));
-      if (!df_check(s, mdb_put(tx, table, &k, &v, 0)))
-        goto done;
-    } else if (!df_check(s, mdb_del(tx, table, &k, NULL)))
+    if (!write_fact(s, tx, table, &disk, p.key, type, moved ? NULL : old, next))
       goto done;
-    if (counter < (p.key >> 32) + 1)
+    if (!(s->scoped && df_policy_field((uint32_t)p.key)) && counter < (p.key >> 32) + 1)
       counter = (p.key >> 32) + 1;
+  }
+  if (tx && s->prior_policies) {
+    MDB_val k = val(df_text("codec")), v = val(df_text(policy_codec(s->namespace_id != 0)));
+    if (!df_check(s, mdb_put(tx, s->meta, &k, &v, 0))) goto done;
   }
   if (presence_bytes > 65536 - 4) {
     df_fail(s, "presence image exceeds 64 KiB");
@@ -909,14 +967,15 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
   if (s->scoped)
     for (size_t i = 0; i < changes->size; i++) {
       ct_pair p = changes->items[i];
-      if (!(df_storage(s, p.key) & DF_TRANSIENT))
-        continue;
-      if (df_storage(s, p.key) == DF_PRESENCE)
+      uint32_t current = df_storage(s, p.key);
+      uint32_t prior = s->prior_policies ? df_previous_storage(s, p.key) : current;
+      if (!((current | prior) & DF_TRANSIENT)) continue;
+      if (current == DF_PRESENCE || prior == DF_PRESENCE)
         ++s->presence_revision;
       ct_pair *old = ct_map_get(&s->transient, p.key);
       if (old)
         df_release((df_box *)old->value);
-      if (p.value)
+      if (p.value && (current & DF_TRANSIENT))
         ct_map_put(&s->transient, p.key, (uintptr_t)df_retain((df_box *)p.value));
       else
         ct_map_erase(&s->transient, p.key);
@@ -926,25 +985,16 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
   if (shared || !s->scoped)
     ++s->revision;
   s->recomputed = recomputed;
-  if (s->tracking && shared) {
-    for (size_t i = 0; i < changes->size; ++i) {
-      if (df_storage(s, changes->items[i].key) != DF_SHARED)
-        continue;
-      if (!ct_map_put(&s->journal, changes->items[i].key, (uintptr_t)s->revision) ||
-          s->journal.size > 4096) {
-        ct_map_clear(&s->journal);
-        s->journal_floor = s->revision;
-        break;
-      }
-    }
-  }
+  if (s->tracking && shared) publish_records(s, &disk);
   ok = true;
 done:
   if (tx && ok && defer)
     s->local_tx = tx;
   else if (tx)
     mdb_txn_abort(tx);
-  df_writer_free(&encoded);
+  df_writer_free(&disk.encoded);
+  df_records_free(&disk.changed);
+  finish_policy(s, ok && !(mismatch && *mismatch));
   if (!ok && mutated)
     recover_views(s);
   return ok;
@@ -974,7 +1024,7 @@ static bool triples(df_store *s, df_reader *r, ct_map *changes, bool add) {
     df_bytes value = df_read_blob(r);
     if (r->failed)
       return df_fail(s, "truncated triples");
-    if (id > UINT32_MAX || !attr || value.size > df_value_limit(df_storage(s, attr)))
+    if (id > UINT32_MAX || !attr || (s->scoped && attr == DF_OUTPUTS) || value.size > DF_LOCAL_VALUE_MAX)
       return df_fail(s, "invalid triple");
     uint64_t key = df_pair_key((uint32_t)id, attr);
     if (add) {
@@ -1003,7 +1053,7 @@ static bool decode_entity(df_store *s, uint64_t id, df_bytes input, ct_map *chan
   for (uint32_t i = 0; i < n; ++i) {
     uint32_t attr = df_read32(&r);
     df_bytes v = df_read_blob(&r);
-    if (!attr || df_storage(s, attr) != DF_SHARED || v.size > DF_PUBLISHED_VALUE_MAX ||
+    if (!attr || df_storage(s, attr) != DF_SHARED || v.size > df_attribute_limit(s, attr) ||
         (i && attr <= previous))
       return df_fail(s, "noncanonical entity attributes");
     previous = attr;
@@ -1033,8 +1083,8 @@ static bool imports(df_store *s, df_reader *r, ct_map *changes, bool entities) {
         df_fail(s, "entity ID exceeds uint32 range");
         goto done;
       }
-      for (size_t a = 0; a < s->columns.size; ++a) {
-        uint64_t fact = df_pair_key((uint32_t)key, (uint32_t)s->columns.items[a].key);
+      DF_COLUMNS(s, column) {
+        uint64_t fact = df_pair_key((uint32_t)key, (uint32_t)column.key);
         if (df_storage(s, fact) == DF_SHARED && df_current(s, fact) &&
             !change(s, changes, fact, df_span(NULL, 0), false))
           goto done;
@@ -1062,8 +1112,8 @@ static bool export_entity(df_store *s, uint32_t id, df_writer *out) {
   ct_map attrs = {0};
   df_writer body = {0};
   bool ok = false;
-  for (size_t i = 0; i < s->columns.size; ++i) {
-    uint32_t a = (uint32_t)s->columns.items[i].key;
+  DF_COLUMNS(s, column) {
+    uint32_t a = (uint32_t)column.key;
     if (df_storage(s, a) != DF_SHARED)
       continue;
     df_box *box = df_current(s, df_pair_key(id, a));
@@ -1100,26 +1150,24 @@ static bool exports(df_store *s, bool entities, df_writer *out) {
   df_u32(out, 0);
   MDB_val v;
   int rc;
-  uint64_t previous = UINT64_MAX;
-  uint64_t key = 0;
+  uint64_t previous = 0;
+  lb_record_id id = 0;
   for (MDB_cursor_op op = s->namespace_id ? MDB_SET_RANGE : MDB_FIRST;; op = MDB_NEXT) {
-    rc = df_disk_next(cursor, s->namespace_id, op, &key, &v);
-    if (rc)
-      break;
+    rc = df_disk_next(cursor, s->namespace_id, op, &id, &v);
+    if (rc) break;
+    uint64_t key = df_primary(id);
+    if (entities) key >>= 32;
+    if (count && previous == key) continue;
+    previous = key;
+    record.size = 0;
     if (entities) {
-      key >>= 32;
-      if (key == previous)
-        continue;
-      previous = key;
-      record.size = 0;
-      if (!export_entity(s, (uint32_t)key, &record))
-        goto done;
-      df_u64(out, key);
-      df_blob(out, df_written(&record));
+      if (!export_entity(s, (uint32_t)key, &record)) goto done;
     } else {
-      df_u64(out, key);
-      df_blob(out, df_span(v.mv_data, v.mv_size));
+      df_box *box = df_current(s, key);
+      if (!box || !df_fact_encode(s, key, df_box_bytes(box), &record)) goto done;
     }
+    df_u64(out, key);
+    df_blob(out, df_written(&record));
     ++count;
   }
   if (!df_check(s, rc == MDB_NOTFOUND ? 0 : rc) || !df_memory(s, !out->failed))
@@ -1296,33 +1344,48 @@ done:
   return 1;
 }
 
-/* Native edits carry numeric keys and one owned copy of encoded values. */
+/* The edit is independent of the caller as soon as append returns.
+ * Retain immutable sets until we need their wire image. Scalar edits and
+ * caller spans keep their existing storage in the reusable byte buffer. */
+static bool edit_encode(df_edit *e, edit_item *item, df_value value) {
+  df_writer w = {e->data, e->size, e->bytes_capacity, false};
+  item->offset = w.size;
+  bool ok = df_encode_value(&w, value, DF_LOCAL_VALUE_MAX);
+  item->size = w.size - item->offset;
+  e->data = w.data;
+  e->size = w.size;
+  e->bytes_capacity = w.capacity;
+  return ok;
+}
 static bool edit_append(df_edit *e, uint32_t entity, uint32_t attribute, df_value value,
                         unsigned op) {
-  if (e->failed)
-    return false;
+  if (e->failed) return false;
   if ((op != EDIT_DELETE && !attribute) ||
       !ct_array_reserve(&e->items, &e->capacity, e->count + 1, sizeof(edit_item)))
     goto fail;
-  size_t offset = e->size;
-  if (op == EDIT_SET || op == EDIT_RETRACT) {
-    df_writer w = {e->data, e->size, e->bytes_capacity, false};
-    /* Edits can be built before the destination store is known. */
-    bool ok = df_encode_value(&w, value, df_value_limit(attribute & DF_SCOPE_MASK));
-    e->data = w.data;
-    e->size = w.size;
-    e->bytes_capacity = w.capacity;
-    if (!ok)
+  edit_item item = {.entity = entity, .attribute = attribute, .op = op};
+  if (op == EDIT_SET || op == EDIT_RETRACT || (op == EDIT_OUTPUTS && !df_is_empty(value))) {
+    if (df_defer_value(value)) {
+      item.deferred = true;
+      item.retained = df_value_retain(value);
+    } else if (!edit_encode(e, &item, value))
       goto fail;
   }
-  ((edit_item *)e->items)[e->count++] =
-      (edit_item){entity, attribute, offset, e->size - offset, op};
+  ((edit_item *)e->items)[e->count++] = item;
   return true;
 fail:
   e->failed = true;
   return false;
 }
+#include "producers.inc"
+
+#ifdef DATAFRIEND_IPC
+bool df_edit_outputs(df_edit *e, uint32_t id, df_value outputs) {
+  return edit_append(e, id, DF_OUTPUTS, outputs, EDIT_OUTPUTS);
+}
+#endif
 bool df_edit_set(df_edit *e, uint32_t id, uint32_t a, df_value v) {
+  if (df_is_empty(v)) return df_edit_unset(e, id, a);
   return edit_append(e, id, a, v, EDIT_SET);
 }
 bool df_edit_unset(df_edit *e, uint32_t id, uint32_t a) {
@@ -1337,7 +1400,7 @@ bool df_edit_delete(df_edit *e, uint32_t id) {
 uint32_t df_edit_create(df_edit *e, df_store *s) {
   if (!s || e->failed || (e->store && e->store != s) || !writable(s))
     goto fail;
-  if (!e->store) {
+  if (!e->first_entity) {
 #ifdef DATAFRIEND_IPC
     if (s->client && !df_client_counter(s))
       goto fail;
@@ -1353,12 +1416,16 @@ fail:
   return 0;
 }
 void df_edit_clear(df_edit *e) {
+  edit_item *items = e->items;
+  for (size_t i = 0; i < e->count; ++i)
+    if (items[i].deferred) df_value_release(&items[i].retained);
   e->count = e->size = 0;
   e->failed = false;
   e->store = NULL;
   e->first_entity = e->next_entity = 0;
 }
 void df_edit_free(df_edit *e) {
+  df_edit_clear(e);
   free(e->items);
   free(e->data);
   memset(e, 0, sizeof(*e));
@@ -1398,11 +1465,40 @@ df_status df_edit_apply_except(df_store *s, df_edit *e, const uint64_t *handled,
     df_fail(s, "invalid edit or allocation failure");
     goto done;
   }
+  if (e->store && e->store != s) {
+    df_fail(s, "edit belongs to a different store");
+    goto done;
+  }
+  bool outputs = false;
+  /* Both the local engine and IPC consume the same prepared bytes. */
+  edit_item *items = e->items;
+  for (size_t i = 0; i < e->count; ++i) {
+    if (items[i].op == EDIT_PRODUCER_OPEN) {
+      df_fail(s, "unfinished producer");
+      goto done;
+    }
+    if (items[i].op == EDIT_OUTPUTS) {
+      if (!s->scoped) {
+        df_fail(s, "producer requires a scoped store");
+        goto done;
+      }
+      outputs = true;
+    } else if (s->scoped && items[i].attribute == DF_OUTPUTS) {
+      df_fail(s, "producer outputs are read-only");
+      goto done;
+    }
+    if (items[i].deferred &&
+        !edit_encode(e, &items[i], df_borrow(&items[i].retained))) {
+      df_fail(s, "oversized value or allocation failure");
+      goto done;
+    }
+  }
+  if (s->trace) s->trace->edit = *e;
 #ifdef DATAFRIEND_IPC
   if (s->client)
     return df_client_edit(s, e, handled, count);
 #endif
-  if (e->store && (e->store != s || e->first_entity != s->next_entity)) {
+  if (e->first_entity && e->first_entity != s->next_entity) {
     df_fail(s, "entity allocation changed while building batch");
     goto done;
   }
@@ -1410,13 +1506,28 @@ df_status df_edit_apply_except(df_store *s, df_edit *e, const uint64_t *handled,
     edit_item item = ((edit_item *)e->items)[i];
     uint64_t key = df_pair_key(item.entity, item.attribute);
     df_bytes bytes = df_span(e->data ? e->data + item.offset : NULL, item.size);
-    if (bytes.size > df_value_limit(df_storage(s, key))) {
+    if (bytes.size > DF_LOCAL_VALUE_MAX) {
       df_fail(s, "oversized value");
       goto done;
     }
-    if (item.op == EDIT_DELETE) {
-      for (size_t a = 0; a < s->columns.size; ++a) {
-        key = df_pair_key(item.entity, (uint32_t)s->columns.items[a].key);
+    if (item.op == EDIT_OUTPUTS) {
+      if (ct_map_get(&changes, key)) {
+        df_fail(s, "producer applied more than once in one edit");
+        goto done;
+      }
+      if (!change(s, &changes, key, bytes, bytes.size != 0)) goto done;
+    } else if (item.op == EDIT_DELETE) {
+      if (s->scoped) {
+        uint64_t owned = df_pair_key(item.entity, DF_OUTPUTS);
+        ct_pair *pending = ct_map_get(&changes, owned);
+        if (pending && pending->value) {
+          df_fail(s, "cannot delete a producer with pending outputs");
+          goto done;
+        }
+        if (df_current(s, owned)) outputs = true;
+      }
+      DF_COLUMNS(s, column) {
+        key = df_pair_key(item.entity, (uint32_t)column.key);
         ct_pair *p = ct_map_get(&changes, key);
         if ((p ? p->value != 0 : df_current(s, key) != NULL) &&
             !change(s, &changes, key, df_span(NULL, 0), false))
@@ -1437,6 +1548,7 @@ df_status df_edit_apply_except(df_store *s, df_edit *e, const uint64_t *handled,
     } else if (!change(s, &changes, key, bytes, item.op == EDIT_SET))
       goto done;
   }
+  if (outputs && !plan_outputs(s, &changes, e)) goto done;
   ok = commit(s, &changes, NULL, &out, NULL, e->next_entity, handled, count);
 done:
   s->trace = NULL; /* never attribute reentrant writes to the enclosing edit */

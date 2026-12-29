@@ -18,7 +18,8 @@ static sg_buffer buffer;
 static size_t capacity;
 static sg_shader shape_shader, sprite_shader;
 static sg_pipeline shape, sprite, target_shape, target_sprite;
-static sg_buffer stream;
+static sg_buffer stream, clear_triangle;
+static sg_pipeline target_clear;
 static ui_scene *resident;
 void ui_destroy_image(ui_image *r) {
   if (r->view)
@@ -111,7 +112,16 @@ bool ui_gpu_open(void) {
   target_shape = sg_make_pipeline(&p);
   p.shader = sprite_shader;
   target_sprite = sg_make_pipeline(&p);
-  return sg_query_pipeline_state(target_shape) == SG_RESOURCESTATE_VALID &&
+  /* Loading the old attachment preserves pixels outside the scissor.
+   * A transparent draw must replace the destination, including its alpha. */
+  p.shader = shape_shader;
+  p.colors[0].blend.enabled = false;
+  target_clear = sg_make_pipeline(&p);
+  const ui_vertex triangle[] = {{.extent=-1}, {.x=2,.extent=-1}, {.y=2,.extent=-1}};
+  clear_triangle = sg_make_buffer(&(sg_buffer_desc){.data=SG_RANGE(triangle)});
+  return sg_query_buffer_state(clear_triangle) == SG_RESOURCESTATE_VALID &&
+         sg_query_pipeline_state(target_clear) == SG_RESOURCESTATE_VALID &&
+         sg_query_pipeline_state(target_shape) == SG_RESOURCESTATE_VALID &&
          sg_query_pipeline_state(target_sprite) == SG_RESOURCESTATE_VALID &&
          sg_query_pipeline_state(shape) == SG_RESOURCESTATE_VALID &&
          sg_query_pipeline_state(sprite) == SG_RESOURCESTATE_VALID;
@@ -122,6 +132,8 @@ void ui_gpu_close(void) {
   sg_destroy_sampler(sampler);
   sg_destroy_buffer(stream);
   stream = (sg_buffer){0};
+  sg_destroy_buffer(clear_triangle);
+  sg_destroy_pipeline(target_clear);
   sg_destroy_pipeline(target_shape);
   sg_destroy_pipeline(target_sprite);
   sg_destroy_pipeline(sprite);
@@ -189,12 +201,18 @@ bool ui_text_styled(ui_label *out, const char *text, ui_font font, float scale, 
 }
 #endif
 static void encode(const ui_scene *s, float w, float h, float scale, sg_buffer vertices, int offset,
-                   sg_pipeline shapes, sg_pipeline sprites) {
+                   sg_pipeline shapes, sg_pipeline sprites, const ui_pixel_rect *limit) {
   for (size_t i = 0; i < s->length; ++i) {
     ui_batch b = s->batches[i];
     ui_rect r = b.clip;
     int x = (int)lroundf(r.x * scale), y = (int)lroundf(r.y * scale);
     int right = (int)lroundf((r.x + r.w) * scale), bottom = (int)lroundf((r.y + r.h) * scale);
+    if (limit) {
+      if (x < limit->left) x = limit->left;
+      if (y < limit->top) y = limit->top;
+      if (right > limit->right) right = limit->right;
+      if (bottom > limit->bottom) bottom = limit->bottom;
+    }
     if (right <= x || bottom <= y)
       continue;
     sg_apply_scissor_rect(x, y, right - x, bottom - y, true);
@@ -234,7 +252,7 @@ bool ui_render_to_screen(ui_scene *s, float w, float h, float scale) {
     s->dirty = false;
     resident = s;
   }
-  encode(s, w, h, scale, buffer, 0, shape, sprite);
+  encode(s, w, h, scale, buffer, 0, shape, sprite, NULL);
   return true;
 }
 
@@ -270,9 +288,19 @@ static bool allocate_target(ui_target *t, int w, int h) {
   return false;
 }
 bool ui_render_to_texture(ui_target *t, const ui_scene *s, int w, int h, float scale) {
+  return ui_repaint_texture(t, s, w, h, scale, (ui_pixel_rect){0, 0, w, h});
+}
+bool ui_repaint_texture(ui_target *t, const ui_scene *s, int w, int h, float scale, ui_pixel_rect r) {
+  bool reuse = t->attachment && t->width == w && t->height == h;
   if (s->failed || s->count > (INT_MAX / 2) / sizeof(ui_vertex) || w <= 0 || h <= 0 ||
       !(scale > 0) || !allocate_target(t, w, h))
     return false;
+  if (r.left < 0) r.left = 0;
+  if (r.top < 0) r.top = 0;
+  if (r.right > w) r.right = w;
+  if (r.bottom > h) r.bottom = h;
+  if (reuse && (r.left >= r.right || r.top >= r.bottom)) return true;
+  bool partial = reuse && (r.left || r.top || r.right < w || r.bottom < h);
   /* Multiple passes may precede a single commit. Give each its own slice,
    * leaving the retained display buffer untouched. */
   size_t bytes = s->count * sizeof(ui_vertex);
@@ -292,10 +320,18 @@ bool ui_render_to_texture(ui_target *t, const ui_scene *s, int w, int h, float s
     offset = sg_append_buffer(stream, &(sg_range){s->vertices, bytes});
   }
   sg_begin_pass(&(sg_pass){.attachments.colors[0] = {t->attachment},
-                           .action.colors[0] = {.load_action = SG_LOADACTION_CLEAR,
+                           .action.colors[0] = {.load_action = partial ? SG_LOADACTION_LOAD : SG_LOADACTION_CLEAR,
                                                 .clear_value = {0, 0, 0, 0},
                                                 .store_action = SG_STOREACTION_STORE}});
-  encode(s, w, h, scale, stream, offset, target_shape, target_sprite);
+  if (partial) {
+    sg_apply_scissor_rect(r.left, r.top, r.right - r.left, r.bottom - r.top, true);
+    sg_apply_pipeline(target_clear);
+    shape_params_t params = {.fb_size = {1, 1}};
+    sg_apply_uniforms(UB_shape_params, &SG_RANGE(params));
+    sg_apply_bindings(&(sg_bindings){.vertex_buffers[0] = clear_triangle});
+    sg_draw(0, 3, 1);
+  }
+  encode(s, w, h, scale, stream, offset, target_shape, target_sprite, partial ? &r : NULL);
   sg_end_pass();
   return true;
 }

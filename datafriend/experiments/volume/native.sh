@@ -22,18 +22,18 @@ reject() {
   if [ "$status" != 2 ]; then echo "Expected query rejection for $1" >&2; exit 1; fi
 }
 expect 'df_match rows[] = {
-  {df_var(0), DF_LOCAL | TITLE, df_const(df_string_z("Layout\n")), false},
+  {df_var(0), DF_LOCAL | TITLE, df_string_z("Layout\n"), false},
   {df_var(0), DF_LOCAL | SOURCE, df_var(1), true},
 };' '[{"attribute":"source","entity":42,"value":"int x = 1;\n"}]'
-expect '{df_id(0), POINTER_X, df_var(0), true}' '[{"attribute":"pointer_x","entity":0,"value":100}]'
+expect '{df_entity(0), POINTER_X, df_var(0), true}' '[{"attribute":"pointer_x","entity":0,"value":100}]'
 expect '{df_var(0), DF_LOCAL | TITLE, df_var(1), true}' '[{"attribute":"title","entity":42,"value":"Layout\n"}]'
-expect '{df_id(43), DF_LOCAL | TITLE, df_var(1), true}' '[]'
-expect '{df_id(43), DF_LOCAL | TITLE, df_var(0), false},
-        {df_id(42), DF_LOCAL | SOURCE, df_var(1), true}' '[]'
+expect '{df_entity(43), DF_LOCAL | TITLE, df_var(1), true}' '[]'
+expect '{df_entity(43), DF_LOCAL | TITLE, df_var(0), false},
+        {df_entity(42), DF_LOCAL | SOURCE, df_var(1), true}' '[]'
 reject '{df_var(0), DF_LOCAL | PRIVATE, df_var(1), false},
         {df_var(0), DF_LOCAL | TITLE, df_var(2), true}'
 reject '{df_var(0), DF_LOCAL | SOURCE, df_var(64), true}'
 reject '{df_var(0), POINTER_X, df_var(1), true}; arbitrary_code()'
 reject '{df_var(0), SAMPLE_GRANT, df_var(1), true}'
-reject '{df_id(0), POINTER_X, df_const(df_int(100)), false}'
+reject '{df_entity(0), POINTER_X, df_int(100), false}'
 echo 'Query tests passed for joins, projections, hidden attributes, hidden entities and malformed input.'

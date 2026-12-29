@@ -215,7 +215,7 @@ df_watch *df_watch_entity(df_store *s, uint32_t entity, const uint32_t *fields, 
   }
   df_match clauses[32];
   for (size_t i = 0; i < count; ++i)
-    clauses[i] = (df_match){df_id(entity), fields[i], df_var((int)i), true};
+    clauses[i] = (df_match){df_entity(entity), fields[i], df_var((int)i), true};
   return df_watch_query(s, (df_query_spec){clauses, count, false}, cb, ctx);
 }
 void df_watch_remove(df_store *s, df_watch **ptr) {

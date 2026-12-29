@@ -19,7 +19,7 @@ typedef struct {
 
 static inline df_watch *subWatch(df_store *s,unsigned field,int kind,df_closure changed) {
   df_match rows[]={
-    {df_var(0),field,df_const(df_int(kind)),true},
+    {df_var(0),field,df_int(kind),true},
     {df_var(0),SUB_QUERY,df_var(1),DF_PULL},
     {df_var(0),SUB_CALLBACK,df_var(2),DF_PULL},
     {df_var(0),SUB_ENABLED,df_var(3),DF_PULL},

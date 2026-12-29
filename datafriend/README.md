@@ -71,7 +71,7 @@ reference and the owner's name when available.
 
 ```c
 df_match fields[] = {
-    {df_var(0), KIND, df_const(df_string_z("task")), true},
+    {df_var(0), KIND, df_string_z("task"), true},
     {df_var(0), OWNER, df_var(1), DF_PULL},
     {df_var(1), NAME, df_var(2), DF_PULL}
 };
@@ -91,6 +91,39 @@ fresh variable usable only as the subject of other pulls. Paths may be
 listed in any order and must start at a fixed entity or required binding.
 Pulls count toward the existing 32-clause limit. Both IPC peers must
 support pulls to send queries using them. Older queries keep their wire format.
+
+## Reading a store's live view
+
+A query describes which facts to project. A watch keeps that result current.
+`df_store_view(store)` borrows the union of the active watch projections on
+that store handle. Each key appears once and shares its immutable value with
+the projections. Use a watch's own result for membership, order and changes.
+One-shot queries never contribute to the union.
+
+```c
+df_view *view = df_store_view(store);
+df_value value;
+df_status status = df_view_get(view, entity, attribute, &value);
+if (status == DF_UNKNOWN)
+  status = df_store_get_fresh(store, entity, attribute, &value);
+```
+
+`DF_OK` returns a borrowed value. `DF_ABSENT` means coverage proves the
+field is missing, for example an unrestricted column watch or an optional
+field on a matched row. A filtered-out row, a key outside a range and
+conflicting projections give `DF_UNKNOWN` unless other evidence resolves
+the lookup. Individual query results keep their existing membership semantics.
+
+Enable `df_store_prefer_view(store, true)` to give ordinary `df_store_get`
+and text reads the fallback behavior above. The default is off. An explicit
+`df_store_get_fresh` always reads the underlying store. A remote watch can
+lag until poll, and different watches can reflect different commits.
+Use a single query when the whole result must come from one snapshot.
+
+The first request creates the shared index. Positive lookups use a hash
+table. Checking a miss or reconciling an updated key can scan the watches.
+Removing the last watch covering a key drops it from the index. Retaining
+the live view extends its lifetime only. It empties when the store closes.
 
 ## Watching a query across namespaces
 
@@ -149,7 +182,8 @@ CMake keeps public includes spelled `datafriend/db.h` and `datafriend/network.h`
 | `network.h`, `identity.h` | C network and secure owner identity APIs |
 | `engine.c` | Store lifetime, transactions, edit publication and C wire dispatch |
 | `queries.h`, `queries.c` | Saved definitions, shared result subscriptions and inspection |
-| `query.c` | AEV/AVE indexes, query compilation/evaluation and dependency routing |
+| `query.c` | AEV/AVE updates, query compilation/evaluation and dependency routing |
+| `radix.h`, `radix_edit.h` | Attribute namespace directories, radix traversal and copy-on-write paths |
 | `range.c` | Shared numeric indexes and absolute and relative range watches |
 | `result.c` | Retained result lifetime, direct reads and ordered enumeration |
 | `sync.c` | AELMDB snapshots, reconciliation, staged transfers and delta validation |
@@ -171,9 +205,19 @@ ownership, exception, networking or container facade.
 
 The engine coordinates storage, query evaluation, results and sync. Values have
 one allocation containing their reference count, cached hash and bytes. Indexes
-and results share them. Maps have dense 16-byte entries and 32-bit bucket
-positions, with backward-shift deletion. Attribute columns use a dense map keyed by opaque uint32 IDs, so gaps in
-attribute IDs do not allocate empty columns.
+and results share them. Each store has four in-memory attribute roots.
+The top two bits select a root and the remaining bits identify a column.
+A column holds both the entity-to-box tree and the reverse tree keyed by
+the full 64-bit value hash. Equal hashes still require full value equality.
+A singleton stores its ID directly. Larger groups use an ID tree.
+
+The radix trees read five bits at a time starting at the low end. Sparse
+nodes pack entries behind a bitmap and dense nodes use direct indexing.
+Each tree maintains its count. Enumeration order is unspecified. Retaining
+a directory or sharing a column protects its contents through copy-on-write.
+These references are local to the store thread. Replicas still exchange
+facts using the original full keys. No on-disk conversion is needed.
+
 Queries use general attribute, fixed-entity and literal-predicate routes.
 A join following an entity reference from a fixed subject watches the
 resolved entity and attribute, even if that fact is missing. Changing
@@ -207,6 +251,24 @@ beneath its pod root. CMake compiles the original vendor C files directly.
 
 See the [network contract](../docs/datafriend-network.md),
 [C ABI contract](../docs/datafriend-native.md), and [source notices](NOTICE.md).
+
+## Member records
+
+Build the native client with `-DDATAFRIEND_MEMBER_IDS=ON` to store and
+synchronize individual members of declared `df_many` attributes. This mode
+requires a fresh database directory and a matching Littlebear
+`server-members` endpoint. The default build continues to use the original
+database format and LBS6. Each build refuses the other database format.
+
+Configure the same attribute IDs, types and cardinalities on every peer
+before syncing. Integer and reference sets still appear as one value in
+reads, edits, queries and logical exports. Local policy controls whether a
+set is published. See [the record format](../docs/datafriend-network.md#member-records)
+for limits and the distinction between local edit cost and delta size.
+
+Run `member_cost` in the CMake test build to compare single-member edits,
+delta encoding, and application on a second store. It prints CPU time in
+microseconds and the number of bytes in each delta before transport framing.
 
 ## Build and check
 
@@ -283,8 +345,8 @@ ID allocation, snapshots, watch mutation, joins and allocation failures.
 By default, attributes are opaque nonzero `uint32_t` IDs, including `UINT32_MAX`. Zero is
 reserved for optional fields such as no sort key. Names, enums, value meanings,
 and application migrations belong to clients. Preserve IDs across app versions.
-Columns and predicate routing use the shared `ct_map` dense map, keyed by numeric
-attribute; queries can subscribe before an attribute has appeared. Unknown IDs
+Predicate routes still use `ct_map` and the full numeric attribute key.
+Queries can subscribe before an attribute has appeared. Unknown IDs
 survive edits, enumeration, export/import, persistence, and synchronization.
 
 ### Multiple namespaces
@@ -307,12 +369,44 @@ of worker maintain local view maps and receive changes on edit or poll.
 [GenesisDF](volume/README.md) exposes an application's authorized
 namespaces as files on macOS.
 
-### Scoped stores
+### Attribute policy in scoped stores
 
-Call `df_store_open_scoped` once to opt a database into attribute storage
-classes. The directory remembers this on ordinary opens. Conversion refuses
-existing facts with either high bit set. Keep all clients of a namespace on
-the same attribute convention. The server receives ordinary shared facts.
+Each scoped store has one set of attribute IDs. An attribute is an entity.
+Its type, lifetime and distribution are persistent local integer facts on
+that entity. Include `spaces.h` and install metadata with the initial data.
+
+```c
+static const df_attribute count = {
+  .id=4200, .type=df_integer_value, .lifetime=df_persistent, .distribution=df_local
+};
+df_edit edit = {0};
+df_declare_attribute(&edit, &count);
+df_set_field(&edit, 1, &count, df_int(37));
+df_status result = df_edit_apply(store, &edit);
+df_edit_free(&edit);
+```
+
+Here `(1,4200)` is the value and `(4200,DF_ATTRIBUTE_LIFETIME)` is its
+lifetime. The other keys are `DF_ATTRIBUTE_TYPE` and `DF_ATTRIBUTE_DISTRIBUTION`.
+Reserve all three metadata keys. `df_declare_attribute` explicitly writes all
+three facts, defaulting to persistent and local. To preserve later edits,
+declare once. A typed reference alone binds a key without installing policy.
+
+Use an ordinary edit to set a metadata fact. The engine plans all affected
+values with the final policy, validates types and size limits and commits the
+column move and metadata together. Invalid edits leave the previous policy
+intact. Set policy explicitly instead of removing the metadata. The cache
+is rebuilt at open. The first metadata write upgrades the database codec,
+so back up before upgrading and update all clients together.
+
+Published durable values participate in synchronization. Changing back to
+local withdraws the records but cannot revoke previously delivered copies.
+Published transient values use presence in multi-namespace databases. Set up
+the same policies at each peer before syncing. Metadata is always local.
+
+Standalone databases opt into this model with `df_store_open_scoped`.
+Conversion refuses existing facts with either high bit set. Undeclared wire keys retain their storage prefixes. A typed field can name a
+store explicitly for joined reads. Its owner declares policy in that store.
 
 | Attribute | Reopens with store | Exported and synchronized |
 | --- | --- | --- |
@@ -329,13 +423,7 @@ Subtract five bytes for the type tag and length of text or binary data.
 The presence image limit below also applies. Upgrade all readers before
 writing larger local values. Older builds reject those records on open.
 
-Multi-namespace databases support all four combinations. Standalone scoped
-stores reserve both bits set. Include `scopes.h` to declare a `df_scope`
-with lifetime and distribution and bind typed attributes to it. Existing
-`spaces.h` and `df_space` callers remain compatible. A store is a handle
-to one namespace. All four attribute scopes share that namespace's entity IDs
-and can participate in a single watch and a single atomic edit. The full
-attribute ID, including the scope bits, is the query key.
+Standalone scoped stores reserve presence for multi-namespace databases.
 The local table shares a transaction with the shared facts, but has no role
 in reconciliation, fingerprints or the network journal. `df_revision` tracks
 shared commits in a scoped store. Use a watch for local changes. Transient
@@ -345,8 +433,8 @@ classes. Durable sync and imports can only replace shared facts.
 
 Call `df_network_enable_presence` before attaching any channels on a compatible
 relay. Only a published store sends presence. The complete encoded image must
-fit in 64 KiB. Oversized edits fail atomically. Remote images replace that
-scope alone and expire if refreshes stop. Keep pumping the network to
+fit in 64 KiB. Oversized edits fail atomically. Remote images replace only the
+presence namespace and expire if refreshes stop. Keep pumping the network to
 process expiry, even during reconnects. See the [wire format](../docs/datafriend-network.md).
 
 The disk codec is `datafriend/4;xor64;ea32;fact-v1`. Known v3 numeric fact stores

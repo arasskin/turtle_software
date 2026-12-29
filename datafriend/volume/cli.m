@@ -56,7 +56,7 @@ int main(int argc, const char **argv) {
       return 2;
     NSMutableDictionary *q = [@{@"op" : op, @"path" : path} mutableCopy];
     if (imagePath) {
-      q[@"data"] = [@"{df_var(0), UI_DRAW, df_var(1), true},{df_var(0), UI_PAINT_Z, df_var(2), true},"
+      q[@"data"] = [@"{df_var(0), UI_DRAW, df_var(1), DF_PULL},{df_var(0), UI_PAINT_Z, df_var(2), true},"
                      "{df_var(0), UI_HIT, df_var(3), true},{df_var(0), UI_X, df_var(4), true},"
                      "{df_var(0), UI_Y, df_var(5), true},{df_var(0), UI_WIDTH, df_var(6), true},"
                      "{df_var(0), UI_HEIGHT, df_var(7), true},{df_var(0), UI_LABEL, df_var(8), true},"
@@ -64,9 +64,9 @@ int main(int argc, const char **argv) {
     } else if ([op isEqual:@"selection"]) {
       op = @"query";
       q[@"op"] = op;
-      q[@"data"] = [@"{df_var(0), UI_INSPECTED, df_const(df_bool(true)), false},"
+      q[@"data"] = [@"{df_var(0), UI_INSPECTED, df_bool(true), false},"
                      "{df_var(0), UI_LABEL, df_var(1), true},{df_var(0), UI_SUBJECT, df_var(2), true},"
-                     "{df_var(0), UI_DRAW, df_var(3), true},{df_var(0), UI_X, df_var(4), true},"
+                     "{df_var(0), UI_DRAW, df_var(3), DF_PULL},{df_var(0), UI_X, df_var(4), true},"
                      "{df_var(0), UI_Y, df_var(5), true},{df_var(0), UI_WIDTH, df_var(6), true},"
                      "{df_var(0), UI_HEIGHT, df_var(7), true}" dataUsingEncoding:NSUTF8StringEncoding];
     } else if ([op isEqual:@"put"] || [op isEqual:@"query"]) {

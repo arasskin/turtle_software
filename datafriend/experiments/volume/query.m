@@ -34,16 +34,16 @@ static bool number(Parser *q, int64_t *v) {
   q->p = end;
   return true;
 }
-static bool term(Parser *q, bool subject, df_match_term *out) {
+static bool term(Parser *q, bool subject, df_value *out) {
   int64_t n;
   bool var = take(q, "df_var");
-  if (var || take(q, "df_id")) {
+  if (var || take(q, "df_entity")) {
     if (!take(q, "(") || !number(q, &n) || n < 0 || n > (var ? 63 : UINT32_MAX) || !take(q, ")"))
       return false;
-    *out = var ? df_var((int)n) : df_id((uint32_t)n);
+    *out = var ? df_var((int)n) : df_entity((uint32_t)n);
     return true;
   }
-  if (subject || !take(q, "df_const") || !take(q, "("))
+  if (subject)
     return false;
   if (take(q, "df_string_z")) {
     if (!take(q, "(") || !take(q, "\""))
@@ -66,16 +66,13 @@ static bool term(Parser *q, bool subject, df_match_term *out) {
       return false;
     q->p++;
     *p = 0;
-    *out = df_const(df_string_z(s));
+    *out = df_string_z(s);
   } else {
-    bool integer = take(q, "df_int");
-    if ((!integer && !take(q, "df_entity")) || !take(q, "(") || !number(q, &n))
+    if (!take(q, "df_int") || !take(q, "(") || !number(q, &n))
       return false;
-    if (!integer && (n < 0 || n > UINT32_MAX))
-      return false;
-    *out = df_const(integer ? df_int(n) : df_entity((uint32_t)n));
+    *out = df_int(n);
   }
-  return take(q, ")") && take(q, ")");
+  return take(q, ")");
 }
 // Require the same attribute grants for predicates as for projected facts.
 // The extra host-owned clause restricts each subject before it can affect a match.
@@ -105,10 +102,11 @@ static bool clause(Parser *q, df_match *m) {
     return false;
   return take(q, "}");
 }
-static bool sameSubject(df_match_term a, df_match_term b) {
+static bool sameSubject(df_value a, df_value b) {
   uint32_t x, y;
-  return a.variable == b.variable && (a.variable >= 0 ||
-      (df_value_entity(a.value, &x) == DF_OK && df_value_entity(b.value, &y) == DF_OK && x == y));
+  int variable = df_var_index(a);
+  return variable == df_var_index(b) && (variable >= 0 ||
+      (df_value_entity(a, &x) == DF_OK && df_value_entity(b, &y) == DF_OK && x == y));
 }
 static int runQuery(df_store *s, char *input) {
   Parser q = {.p = input};
@@ -141,7 +139,7 @@ static int runQuery(df_store *s, char *input) {
       continue;
     if (n == 32)
       return 2;
-    clauses[n++] = (df_match){clauses[i].entity, SAMPLE_GRANT, df_const(df_bool(true)), false};
+    clauses[n++] = (df_match){clauses[i].entity, SAMPLE_GRANT, df_bool(true), false};
   }
   df_view *v = df_query_once(s, (df_query_spec){clauses, n, false});
   if (!v)

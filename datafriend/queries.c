@@ -148,7 +148,7 @@ static void definitionChanged(void *ctx, df_view *v) {
 }
 static df_query_spec definitionSpec(unsigned id, df_match fields[10]) {
   // Only membership is required. Even malformed clauses remain visible.
-  df_match terms[] = {{df_var(0), DF_SAVED_CLAUSE_QUERY, df_id(id), true},
+  df_match terms[] = {{df_var(0), DF_SAVED_CLAUSE_QUERY, df_entity(id), true},
                       {df_var(0), DF_SAVED_CLAUSE_INDEX, df_var(1), DF_PULL},
                       {df_var(0), DF_SAVED_SUBJECT_VAR, df_var(2), DF_PULL},
                       {df_var(0), DF_SAVED_CLAUSE_FIELD, df_var(3), DF_PULL},
@@ -261,7 +261,7 @@ static bool samePlan(Rule *q, Term *terms) {
 static void buildMatches(df_match *m, Term *terms, unsigned count) {
   for (unsigned i = 0; i < count; i++) {
     Term *t = &terms[i];
-    df_match_term rhs = t->variable < 0 ? df_const(df_encoded(t->literal.data, t->literal.size))
+    df_value rhs = t->variable < 0 ? df_encoded(t->literal.data, t->literal.size)
                                         : df_var(t->variable);
     m[i] = (df_match){df_var(t->subject), t->attr, rhs, t->project};
   }
@@ -604,7 +604,7 @@ df_queries *df_queries_open(df_store *store, df_queries_changed changed, void *c
   df_match size = {df_var(0), DF_SAVED_QUERY_SIZE, df_var(1), true};
   lib->catalog =
       df_watch_query(store, (df_query_spec){&size, 1, false}, (df_closure){catalogNotice, lib});
-  df_match types[] = {{df_var(0), DF_SAVED_FIELD_TYPE, df_const(df_string_z("query")), false},
+  df_match types[] = {{df_var(0), DF_SAVED_FIELD_TYPE, df_string_z("query"), false},
                       {df_var(0), DF_SAVED_FIELD_CODE, df_var(1), true}};
   lib->consumerTypes = df_watch_query(store, (df_query_spec){types, 2, false},
                                       (df_closure){flagChanged, &lib->typesChanged});

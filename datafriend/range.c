@@ -127,11 +127,13 @@ static void bounds(range *r, size_t *lo, size_t *hi) {
  * retained result readable after its subscription and source have gone away. */
 static bool project(df_query *q, ct_map *out, uint32_t id) {
   df_store *s = q->store;
+  df_cursor column = {0};
   size_t n = q->all ? s->columns.size : q->count;
   for (size_t i = 0; i < n; ++i) {
     if (!q->all && !q->clauses[i].projected)
       continue;
-    uint32_t attr = q->all ? (uint32_t)s->columns.items[i].key : q->clauses[i].attribute;
+    if (q->all) df_directory_next(&s->columns, &column);
+    uint32_t attr = q->all ? (uint32_t)column.key : q->clauses[i].attribute;
     uint64_t key = df_pair_key(id, attr);
     df_box *box = df_view_box(q->result, key);
     if (!box || ct_map_get(out, key))
@@ -185,6 +187,8 @@ static bool refresh(range *r, df_writer *out) {
     goto fail;
   df_boxes_free(&v->facts);
   v->facts = next;
+  if (s->view && v->watching)
+    df_union_rebuild(s);
   if (out && (v->membership || v->entities.size)) {
     df_u64(out, r->watch.id);
     return df_memory(s, !out->failed);
@@ -322,9 +326,11 @@ df_watch *df_watch_range(df_index *idx, df_value low, df_value high, df_closure 
 /* The source has not changed, so only the two edges can gain or lose
  * projected facts. Reserve change tracking before releasing any boxes. */
 static void drop_row(df_view *v, df_query *q, uint32_t id) {
+  df_cursor column = {0};
   size_t fields = q->all ? q->store->columns.size : q->count;
   for (size_t i = 0; i < fields; ++i) {
-    uint32_t a = q->all ? (uint32_t)q->store->columns.items[i].key : q->clauses[i].attribute;
+    if (q->all) df_directory_next(&q->store->columns, &column);
+    uint32_t a = q->all ? (uint32_t)column.key : q->clauses[i].attribute;
     uint64_t key = df_pair_key(id, a);
     df_box *box = df_view_box(v, key);
     if (box) {
@@ -420,6 +426,8 @@ df_status df_range_set(df_watch *w, df_value low, df_value high) {
   bool changed = hi - lo != count || (count && old != lo);
   if (changed && !move_window(r, old, lo, hi))
     return DF_ERROR;
+  if (changed && s->view)
+    df_union_rebuild(s);
   /* Even a silent move changes which future insertions affect this watch. */
   r->low = a;
   r->high = b;
@@ -441,6 +449,7 @@ df_watch *df_watch_relative(df_index *idx, uint32_t anchor, int32_t low, int32_t
   }
   return subscribe(idx, (range){.relative = true, .anchor = anchor, .from = low, .to = high}, cb);
 }
+df_query *df_range_source(df_watch *w) { return ((range *)w)->index->query; }
 void df_range_remove(df_watch *w) {
   range *r = (range *)w;
   df_index *idx = r->index;

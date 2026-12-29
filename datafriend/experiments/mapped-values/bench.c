@@ -76,11 +76,10 @@ static void check(df_store *s, df_view *v) {
   MDB_txn *tx;
   assert(!mdb_txn_begin(s->env, NULL, MDB_RDONLY, &tx));
   size_t seen = 0;
-  for (size_t i = 0; i < s->columns.size; ++i) {
-    uint32_t a = s->columns.items[i].key;
-    df_column *col = (df_column *)s->columns.items[i].value;
-    for (size_t j = 0; j < col->entities.size; ++j) {
-      ct_pair p = col->entities.items[j];
+  DF_COLUMNS(s, column) {
+    uint32_t a = column.key;
+    df_column *col = column.value;
+    DF_TREE_EACH(&col->entities, p) {
       uint64_t k = df_pair_key(p.key, a);
       df_box *box = (df_box *)p.value;
       df_value value_ref;
@@ -90,11 +89,12 @@ static void check(df_store *s, df_view *v) {
       ++seen;
       if ((a & DF_SCOPE_MASK) == DF_TRANSIENT)
         continue;
-      uint8_t bytes[12];
-      MDB_val key = df_disk_key(s->namespace_id, k, bytes), value;
+      uint8_t bytes[DF_DISK_KEY_MAX];
+      lb_record_id id = df_record_key(k, 0);
+      MDB_val key = df_disk_key(s->namespace_id, id, bytes), value;
       assert(!mdb_get(tx, a & DF_LOCAL ? s->local : s->db, &key, &value));
       df_bytes data;
-      assert(df_fact_decode(s, k, df_span(value.mv_data, value.mv_size), &data));
+      assert(df_record_decode(s, id, df_span(value.mv_data, value.mv_size), &data));
       assert(df_equal(data, df_box_bytes(box)));
 #ifdef MAPPED
       if (data.size && data.data[0] == 2)
@@ -113,9 +113,9 @@ static void check(df_store *s, df_view *v) {
     int rc;
     for (rc = mdb_cursor_get(cur, &key, &val, MDB_FIRST); !rc;
          rc = mdb_cursor_get(cur, &key, &val, MDB_NEXT)) {
-      uint64_t id;
+      lb_record_id id;
       if (!df_disk_read(s->namespace_id, key, &id))
-        assert(df_current(s, id));
+        assert(df_current(s, df_primary(id)));
     }
     assert(rc == MDB_NOTFOUND);
     mdb_cursor_close(cur);

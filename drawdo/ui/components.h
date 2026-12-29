@@ -52,7 +52,7 @@ static inline void ui_place_component(df_edit *edit, const ui_component_fields *
     df_edit_unset(edit, id, f->x);
     return;
   }
-  df_edit_set(edit, id, f->draw, df_int(id));
+  if (f->draw) df_edit_set(edit, id, f->draw, df_int(id));
   df_edit_set(edit, id, f->z, df_int(id));
   df_edit_set(edit, id, f->hit, df_bool(hit));
   df_edit_set(edit, id, f->subject, df_int(id));
@@ -155,7 +155,12 @@ enum {
   UI_CHECKED, UI_MINIMUM, UI_MAXIMUM, UI_VALUE, UI_INPUT_TEXT
 };
 static const ui_component_fields ui_components = {
-  DF_TRANSIENT|30u, DF_TRANSIENT|31u, DF_TRANSIENT|32u, DF_TRANSIENT|38u, DF_TRANSIENT|37u,
+#ifdef DRAWDO_LAYOUT_VISIBILITY
+  0, // Complete bounds and z place the component. Removing x hides it.
+#else
+  DF_TRANSIENT|30u,
+#endif
+  DF_TRANSIENT|31u, DF_TRANSIENT|32u, DF_TRANSIENT|38u, DF_TRANSIENT|37u,
   DF_TRANSIENT|33u, DF_TRANSIENT|34u, DF_TRANSIENT|35u, DF_TRANSIENT|36u
 };
 static const ui_button_fields ui_buttons = {
@@ -174,6 +179,10 @@ static inline void ui_set_label(df_edit *e, uint32_t id, const char *label) {
   df_edit_set(e, id, ui_components.label, df_string_z(label));
 }
 static inline void ui_set_visible(df_edit *e, uint32_t id, bool visible) {
+  if (!ui_components.draw) {
+    if (!visible) df_edit_unset(e, id, ui_components.x);
+    return;
+  }
   if (visible) df_edit_set(e, id, ui_components.draw, df_int(id));
   else df_edit_unset(e, id, ui_components.draw);
 }
@@ -221,7 +230,7 @@ static inline const char *ui_get_label(df_view *v, uint32_t id) {
 }
 static inline bool ui_visible(df_view *v, uint32_t id) {
   ui_rect r=ui_bounds(v,id);
-  return r.w>0 && r.h>0 && ui_read_int(v,id,ui_components.draw)!=0;
+  return r.w>0 && r.h>0 && (!ui_components.draw || ui_read_int(v,id,ui_components.draw)!=0);
 }
 static inline bool ui_interactive(df_view *v, uint32_t id) { return ui_read_bool(v,id,ui_components.hit); }
 static inline bool ui_enabled(df_view *v, uint32_t id) { return ui_read_bool(v,id,UI_ENABLED); }
@@ -237,11 +246,12 @@ static inline df_query_spec ui_query_visible(df_match m[UI_VISIBLE_FIELDS]) {
   uint32_t keys[]={f->draw,f->z,f->hit,f->x,f->y,f->width,f->height,f->label,f->subject};
   for (unsigned i=0; i<UI_VISIBLE_FIELDS; ++i)
     m[i]=(df_match){df_var(0),keys[i],df_var(i+1),true};
-  return (df_query_spec){m,UI_VISIBLE_FIELDS,false};
+  unsigned skip = !f->draw;
+  return (df_query_spec){m+skip,UI_VISIBLE_FIELDS-skip,false};
 }
 static inline df_query_spec ui_query_interactive(df_match m[UI_VISIBLE_FIELDS]) {
   df_query_spec q=ui_query_visible(m);
-  m[2].value=df_const(df_bool(true));
+  m[2].value=df_bool(true);
   return q;
 }
 static inline df_query_spec ui_query_controls(df_match m[UI_CONTROL_FIELDS]) {
@@ -250,7 +260,7 @@ static inline df_query_spec ui_query_controls(df_match m[UI_CONTROL_FIELDS]) {
                    UI_HOVERED,UI_PRESSED,UI_ACTIVATED,
                    UI_CHECKED,UI_MINIMUM,UI_MAXIMUM,UI_VALUE,UI_INPUT_TEXT};
   for (unsigned i=0; i<sizeof keys/sizeof *keys; ++i) {
-    m[q.count]=(df_match){df_var(0),keys[i],df_var(q.count+1),DF_PULL};
+    m[UI_VISIBLE_FIELDS+i]=(df_match){df_var(0),keys[i],df_var(UI_VISIBLE_FIELDS+i+1),DF_PULL};
     ++q.count;
   }
   return q;
@@ -262,7 +272,7 @@ static inline df_query_spec ui_query_buttons(df_match m[UI_BUTTON_FIELDS]) {
   return q;
 }
 static inline df_query_spec ui_query_activation(df_match m[1], uint32_t id) {
-  m[0]=(df_match){df_id(id),UI_ACTIVATED,df_var(0),true};
+  m[0]=(df_match){df_entity(id),UI_ACTIVATED,df_var(0),true};
   return (df_query_spec){m,1,false};
 }
 

@@ -224,6 +224,12 @@ Composite with `ui_draw_texture` and release with `ui_destroy_texture`. The
 caller decides when the contents need repainting. Each target uses one image
 and two views from the Sokol pools.
 
+For partial updates, call `ui_repaint_texture` with the complete scene and
+a half-open rectangle of backing pixels measured from the top left. Include
+both old and new locations for moved content. The pass clears this area to
+transparent and clips every draw to it. A new or resized target is painted
+in full. Use a full repaint when the scale or coordinate mapping changes.
+
 Edit [shaders.glsl](shaders.glsl), run `drawdo/tools/janet drawdo/ui/shaders.janet` from the
 workspace root, and rebuild the app. Set `SOKOL_SHDC` or put `sokol-shdc` on
 PATH. The generated

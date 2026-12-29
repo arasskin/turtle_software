@@ -52,11 +52,12 @@ enum { DF_ATTR_KIND = 1, DF_ATTR_TITLE = 2, DF_ATTR_DONE = 3, DF_ATTR_ORDER = 4 
 encoded bytes, including application CRDT payloads. Typed encodings are unchanged.
 Strings carry an explicit length; the `_z` helper computes it from a C string.
 NaN/infinity are rejected and negative zero is normalized. Constructors borrow
-input; appending a value to an edit copies it. Constants in a query are copied
-before subscription returns.
+input. Edits copy caller spans and retain immutable set roots. Constants in a
+query are copied before subscription returns.
 
 `df_store_get`, `df_view_get` and `df_get_field` write a borrowed `df_value`
-on success and return `DF_OK`, `DF_ABSENT` or `DF_ERROR`. Use the same value
+on success and an empty value on `DF_ABSENT`. Handle `DF_ERROR` and aggregate
+view `DF_UNKNOWN` separately from absence. Use the same value
 as an edit argument or a query constant. A read from a store or live view
 expires when its owner changes or is released. A snapshot keeps its values
 alive until release. Copying the handle does not extend its lifetime.
@@ -75,7 +76,7 @@ without a header or terminator. An invalid range returns `DF_ERROR` without
 changing the destination. A zero-length read at the end is valid. For stored
 text, `df_value_text_z` also provides a borrowed C string.
 
-Rebuild clients against the new headers. The on-disk and wire formats are
+Rebuild clients against the new headers. Existing scalar encodings are
 unchanged. `df_slice` still describes raw buffers. Trusted in-process adapters
 can include `datafriend/borrow.h` for direct spans. Older C sources that use
 slice getters can define `DATAFRIEND_LEGACY_SLICES` before including the SDK.
@@ -83,6 +84,68 @@ Keep handles within the runtime that produced them.
 
 Use `df_store_error` for native store errors. Open and close operations return
 owned error buffers that remain available after store release.
+
+## Owned values and sets
+
+`df_borrowed_value` is the explicit spelling of `df_value`. To keep one across
+a mutation, use `df_owned_value saved = df_value_retain(value)`. An owner has
+one release obligation. Copying the C struct does not acquire another reference.
+Use `df_value_retain(df_borrow(&saved))` for a second independent owner.
+
+```c
+df_status add_tags(df_store *store, uint32_t document, uint32_t tags,
+                   df_borrowed_value inherited) {
+    df_borrowed_value current;
+    df_status status = df_store_get(store, document, tags, &current);
+    if (status != DF_OK && status != DF_ABSENT) return status;
+
+    df_owned_value updated = df_union(current, inherited);
+    df_edit edit = {0};
+    bool ok = df_edit_set(&edit, document, tags, df_borrow(&updated));
+    df_value_release(&updated);
+    status = ok ? df_edit_apply(store, &edit) : DF_ERROR;
+    df_edit_free(&edit);
+    return status;
+}
+```
+
+The union is ready to read before the edit exists. The edit retains its own
+reference to an immutable tree or stored set. Apply encodes the tree once per
+write. Apply, clear and free each release any references still held by the
+batch. For borrowed caller bytes, the edit makes its own copy at append.
+An allocation failure or an incompatible member type produces an invalid
+owner. Check `df_value_valid(df_borrow(&updated))` for a standalone computation.
+Passing an invalid result to an edit makes the entire batch fail.
+
+Declare a field in `datafriend/spaces.h` with `.cardinality = df_many` and
+`.type = df_reference` or `.type = df_integer_value`. Scoped stores validate
+the final policy and values together. New typed attributes default to one.
+Use `df_one` to explicitly change a declaration back. A missing fact is
+`df_empty()`. Setting an empty result removes the fact. Zero, empty strings
+and empty blobs are singletons. A one-member result uses the scalar encoding.
+Multiple members use a versioned header and sorted, unique 64-bit keys.
+By default, published and local size limits apply to the entire encoding.
+With [member records](datafriend-network.md#member-records), a persistent
+published `df_many` value can use the local size limit. The published limit
+applies to each physical record. Presence retains its existing size limit.
+
+Use `df_add`, `df_remove`, `df_union`, `df_intersection` and `df_difference`
+to produce independent owners. `df_value_count`, `df_is_empty`, `df_contains`
+and `df_equal_values` operate on borrows. The iterator borrows its input.
+
+```c
+df_iterator it = df_each(current);
+df_borrowed_value member;
+while (df_next(&it, &member)) {
+    uint32_t id;
+    if (df_value_entity(member, &id) == DF_OK) visit_tag(id);
+}
+```
+
+Scalar query constants test membership. A multi-member query constant
+and a conditional retraction compare the entire value. A stored set supports
+direct binary search. The first mutation of packed data builds a
+radix tree, and subsequent operations on that owned result can share branches.
 
 ## Multiple namespaces in one directory
 
@@ -264,6 +327,65 @@ Apply and clear retain the builder's capacity, including after failure. Free
 releases it. A reusable builder can be kept in an application model across edits.
 The demo's short-lived edit wrappers free their builders after each action.
 
+## Producers
+
+In a scoped store a producer is an ordinary entity. Each execution describes
+the complete set of facts it maintains. Use an ordinary edit for independent
+state, such as the counter value in this example.
+
+```c
+df_edit edit = {0};
+df_producer layout = df_producer_begin(store, &edit, Layout);
+df_producer_set(layout, Plus, X, df_int(100));
+df_producer_set(layout, Plus, Y, df_int(200));
+df_producer_apply(layout);
+df_edit_set(&edit, Model, Count, df_int(5));
+df_status result = df_edit_apply(store, &edit);
+df_edit_free(&edit);
+```
+
+The edit owns the temporary handles and values. Finish each producer once.
+Discard the whole edit with `df_edit_clear` if a build is cancelled. Only
+`df_edit_apply` publishes the result. The writer checks all claims against
+the current reverse index and computes withdrawals before committing.
+An unfinished execution, a duplicate execution of one producer, or two
+producers claiming the same pair fail the edit. Different attributes on one
+entity may have different producers. A transfer succeeds in either order if
+the previous producer gives up the pair in that edit.
+
+Omitting a pair withdraws it unless the same edit supplies a replacement.
+An empty execution releases all outputs. Deleting the producer also releases
+its outputs. Ordinary writes do not claim ownership or release an existing
+claim. To change a produced value into independent state, omit it from the
+producer and set it directly in the same edit.
+
+The ordinary query API exposes both directions of ownership. Read
+`(Layout, DF_OUTPUTS)` to enumerate its keys, or match a packed key to
+find the producer.
+
+```c
+uint64_t key = ((uint64_t)Plus << 32) | (uint32_t)X;
+df_match owns = {df_var(0), DF_OUTPUTS, df_int((int64_t)key), true};
+df_view *owners = df_query_once(store, (df_query_spec){&owns, 1, false});
+/* The subject of the matching fact is the producer. */
+df_view_release(owners);
+```
+
+### Reserved attributes
+
+Attribute zero is invalid everywhere. In scoped stores Datafriend reserves
+`DF_ATTRIBUTE_LIFETIME`, `DF_ATTRIBUTE_DISTRIBUTION`, `DF_ATTRIBUTE_TYPE`
+and `DF_ATTRIBUTE_CARDINALITY` for local policy facts about attributes.
+Applications may set these fields on application attributes. They cannot
+redefine the policy of a reserved attribute.
+
+`DF_OUTPUTS` is a separate read-only, local, persistent integer set. Its
+subject is the producer entity. Its fixed policy is built into the store.
+Ownership survives a reopen and stays local even for published outputs.
+The output values retain their own lifetime and distribution. Keep producer
+IDs stable across reloads and release retired producers explicitly. Plain
+unscoped stores retain their original nonzero key space.
+
 ## Queries and watches
 
 ```c
@@ -272,7 +394,7 @@ static void changed(void *context, df_view *view) {
 }
 
 df_match clauses[] = {
-    {df_var(0), DF_ATTR_KIND, df_const(df_string_z("task")), false},
+    {df_var(0), DF_ATTR_KIND, df_string_z("task"), false},
     {df_var(0), DF_ATTR_TITLE, df_var(1), true},
     {df_var(0), DF_ATTR_DONE, df_var(2), true},
 };
@@ -282,13 +404,54 @@ df_watch *watch = df_watch_query(db, query, (df_closure){changed, context});
 df_watch_remove(db, &watch);
 ```
 
-Clauses constrain entity/attribute/value facts. Constants filter; repeated
-variables join. `project` selects the facts retained in the result. The existing
+Clauses constrain entity/attribute/value facts. Ordinary values are
+constants, including values borrowed from previous reads. Use `df_entity(7)`
+for a fixed subject or reference and `df_var(0)` through `df_var(63)` for
+bindings. Repeating a variable joins clauses. A query variable cannot be
+stored in a fact or used in set operations. `project` selects the facts retained in the result. The existing
 limits of 32 clauses and 64 variables remain. An all-facts query is
 `(df_query_spec){NULL, 0, true}`. Native queries use numeric attributes and a
 normalized key for sharing, then compile directly without decoding a request.
 Identical native queries share live results. Legacy packet queries retain their
 own query-key representation and do not share results with native queries.
+
+### Matching and pulling members
+
+A required clause binds its value variable once per eligible member. Each
+successful binding contributes its projected members to the result. A view
+holds one value per entity and attribute, with duplicates removed. A pull
+reads the complete value of a matching entity and follows every reference
+when another pull uses its output as a subject.
+
+```c
+df_match red_tags[] = {
+    {df_var(0), TAGS, df_var(1), true},
+    {df_var(1), COLOR, df_string_z("red"), false},
+};
+
+df_match all_tags_on_matching_documents[] = {
+    {df_var(0), TAGS, df_var(1), false},
+    {df_var(1), COLOR, df_string_z("red"), false},
+    {df_var(0), TAGS, df_var(2), DF_PULL},
+};
+```
+
+Suppose Personal and Work are red and Favorite is blue. The first query
+projects Personal and Work. The second projects all three tags. Removing
+Favorite changes only the second view. Removing the last red tag removes
+the document from both views. Multiple successful paths to the same member
+produce one result, which remains until the last path disappears.
+
+Use `df_view_get` on the query result to read the matched subset and
+`df_each` to iterate it. The aggregate returned by `df_store_view` needs a
+complete projection before it can answer a whole-set read. With only
+filtered member projections it can return `DF_UNKNOWN`. In that case
+`df_store_get` falls through to the store even with preferred views enabled.
+
+The native engine indexes the whole value and each distinct member for
+reverse probes. Replacing a set updates only changed member postings.
+The forward index and persistence retain one encoded value per pair.
+Use a scalar field for numeric ordering.
 
 Watches receive an initial result and subsequent changes from local edits
 and network imports. A callback can edit the publishing store. A successful

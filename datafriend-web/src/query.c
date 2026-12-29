@@ -432,11 +432,11 @@ bool df_subscribe_direct(df_store *s, df_query_spec spec, uint64_t *id) {
     projected |= m.project;
     df_u32(&key, m.attribute);
     df_u8(&key, m.project);
-    df_match_term input[] = {m.entity, m.value};
+    df_value input[] = {m.entity, m.value};
     df_term *terms[] = {&clauses[i].entity, &clauses[i].value};
     for (unsigned j = 0; j < 2; ++j) {
-      int variable = input[j].variable;
-      if (variable < -1 || variable >= 64) {
+      int variable = df_var_index(input[j]);
+      if (variable < -1) {
         df_fail(s, "invalid variable");
         goto done;
       }
@@ -446,7 +446,7 @@ bool df_subscribe_direct(df_store *s, df_query_spec spec, uint64_t *id) {
         size_t length_at = key.size;
         df_u32(&key, 0);
         offsets[i][j] = key.size;
-        if (!df_encode_value(&key, input[j].value)) {
+        if (!df_encode_value(&key, input[j])) {
           df_fail(s, "invalid value or out of memory");
           goto done;
         }

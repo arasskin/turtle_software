@@ -16,7 +16,8 @@ synchronization between clients.
 | `datafriend-web/` | Separate Emscripten/browser fork, including its JavaScript API |
 | `janet-utils/` | Reusable HTTP, WebSocket, JSON, and tracing modules from Visualize |
 | `containers/` | Shared header-only C containers |
-| `third_party/` | Janet runtime source, pinned AELMDB, Monocypher, xxHash, and browser-fork test dependencies |
+| [third_party/aelmdb/](third_party/aelmdb/README.md) | AELMDB fork with private maps and incremental page storage for WebAssembly |
+| `third_party/` | Janet runtime source, Monocypher, xxHash, and browser-fork test dependencies |
 | `docs/` | Native API, protocol, storage, and reconciliation documentation |
 | `examples/canvas/` | Multiplayer canvas: independent Janet/Datafriend hosts synchronized through external Littlebear |
 

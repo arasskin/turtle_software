@@ -6,11 +6,15 @@
 
 /* The low byte selects an inline scalar, a caller span or a borrowed box.
  * No consumer outside Datafriend needs to know how a value is backed. */
-enum { ENCODED = 0, BOX_VALUE = df_reference + 1, INVALID_VALUE = 255 };
+enum { ENCODED = 0, BOX_VALUE = df_reference + 1, EMPTY_VALUE, TREE_VALUE, INVALID_VALUE = 255 };
 static df_value scalar(uint64_t kind, uint64_t bits) {
   return (df_value){kind, bits};
 }
-df_value df_box_ref(const df_box *box) { return scalar(BOX_VALUE, (uintptr_t)box); }
+static df_value inspect_wire(df_value value, const uint8_t *data, size_t size);
+df_value df_box_ref(const df_box *box) {
+  if (!box) return scalar(INVALID_VALUE, 0);
+  return inspect_wire(scalar(BOX_VALUE, (uintptr_t)box), box->data, box->size);
+}
 static df_value span_value(unsigned kind, const void *bytes, size_t size) {
   if (size > UINT32_MAX || (size && !bytes))
     return scalar(INVALID_VALUE, 0);
@@ -26,20 +30,25 @@ df_value df_real(double n) {
 }
 df_value df_string(const char *s, size_t n) { return span_value(df_text_value, s, n); }
 df_value df_bytes_value(const void *p, size_t n) { return span_value(df_binary, p, n); }
-df_value df_encoded(const void *p, size_t n) { return span_value(ENCODED, p, n); }
+df_value df_encoded(const void *p, size_t n) {
+  df_value v = span_value(ENCODED, p, n);
+  return v._opaque0 == INVALID_VALUE ? v : inspect_wire(v, p, n);
+}
 
 static unsigned kind_of(df_value v) { return (uint8_t)v._opaque0; }
 #ifdef DATAFRIEND_EXTERNAL_VALUES
+const df_box *df_borrow_box(df_value v) {
+  return kind_of(v) == BOX_VALUE ? (const df_box *)(uintptr_t)v._opaque1 : NULL;
+}
 static const df_external_box *external_value(df_value v) {
-  if (kind_of(v) != BOX_VALUE) return NULL;
-  const df_box *box = (const df_box *)(uintptr_t)v._opaque1;
-  return box->data ? NULL : (const df_external_box *)box;
+  const df_box *box = df_borrow_box(v);
+  return box && !box->data ? (const df_external_box *)box : NULL;
 }
 #endif
 static df_bytes span_of(df_value v) {
   if (kind_of(v) == BOX_VALUE)
     return df_box_bytes((const df_box *)(uintptr_t)v._opaque1);
-  return df_span((const void *)(uintptr_t)v._opaque1, (size_t)(v._opaque0 >> 8));
+  return df_span((const void *)(uintptr_t)v._opaque1, (uint32_t)(v._opaque0 >> 8));
 }
 
 /* Constructors and decoded values share the same validation. A raw value
@@ -93,7 +102,10 @@ static decoded_value describe_value(df_value v) {
 #endif
   return decode_value(v);
 }
-uint8_t df_value_type(df_value v) { return (uint8_t)describe_value(v).tag; }
+uint8_t df_value_type(df_value v) {
+  if (v._opaque0 >> 40) return (uint8_t)(v._opaque0 >> 40);
+  return (uint8_t)describe_value(v).tag;
+}
 size_t df_size(df_value v) { return describe_value(v).payload.size; }
 df_status df_read(df_value v, size_t offset, void *destination, size_t length) {
   decoded_value d = describe_value(v);
@@ -149,7 +161,10 @@ static df_status payload_slice(df_value v, unsigned tag, df_slice *out) {
 df_status df_value_text(df_value v, df_slice *out) { return payload_slice(v, df_text_value, out); }
 df_status df_value_bytes(df_value v, df_slice *out) { return payload_slice(v, df_binary, out); }
 
+#include "values.inc"
+
 bool df_encode_value(df_writer *w, df_value v, size_t limit) {
+  if (kind_of(v) == TREE_VALUE) return encode_tree(w, v, limit);
 #ifdef DATAFRIEND_EXTERNAL_VALUES
   const df_external_box *ext = external_value(v);
   if (ext) {
@@ -205,29 +220,50 @@ df_status df_store_close(df_store *s, df_buffer *error) {
 bool df_store_is_scoped(const df_store *s) { return s && s->scoped; }
 size_t df_store_watch_count(const df_store *s) { return s ? s->watches.size : 0; }
 const char *df_store_error(const df_store *s) { return s && s->error ? s->error : ""; }
+#include "view.inc"
+
 df_status df_store_get(df_store *s, uint32_t entity, uint32_t attribute, df_value *out) {
+  if (s && s->prefer_view) {
+    df_status status = df_view_get(s->view, entity, attribute, out);
+    if (status != DF_UNKNOWN)
+      return status;
+  }
+  return df_store_get_fresh(s, entity, attribute, out);
+}
+df_status df_store_get_fresh(df_store *s, uint32_t entity, uint32_t attribute, df_value *out) {
   if (!out) return DF_ERROR;
-  *out = (df_value){0};
+  *out = scalar(INVALID_VALUE, 0);
   if (!s || !df_healthy(s) || !attribute)
     return DF_ERROR;
 #ifdef DATAFRIEND_IPC
-  if (s->client)
-    return df_client_get(s, df_pair_key(entity, attribute), out);
+  if (s->client) {
+    df_status status = df_client_get(s, df_pair_key(entity, attribute), out);
+    if (status == DF_ABSENT) *out = df_empty();
+    return status;
+  }
 #endif
   df_box *b = df_current(s, df_pair_key(entity, attribute));
-  if (!b)
+  if (!b) {
+    if (!df_healthy(s)) return DF_ERROR;
+    *out = df_empty();
     return DF_ABSENT;
+  }
   *out = df_box_ref(b);
   return DF_OK;
 }
 df_status df_view_get(df_view *v, uint32_t entity, uint32_t attribute, df_value *out) {
   if (!out) return DF_ERROR;
-  *out = (df_value){0};
+  *out = scalar(INVALID_VALUE, 0);
   if (!v || v->scope->poisoned || !attribute)
     return DF_ERROR;
+  if (v->incomplete)
+    return DF_UNKNOWN;
   df_box *b = df_view_box(v, df_pair_key(entity, attribute));
-  if (!b)
-    return DF_ABSENT;
+  if (!b) {
+    df_status status = v->aggregate ? missing(v->aggregate, df_pair_key(entity, attribute)) : DF_ABSENT;
+    if (status == DF_ABSENT) *out = df_empty();
+    return status;
+  }
   *out = df_box_ref(b);
   return DF_OK;
 }
@@ -387,6 +423,8 @@ df_watch *df_watch_register(df_store *s, df_watch *w, df_closure cb) {
     free(w);
     return NULL;
   }
+  if (!w->result->watching++ && s->view)
+    df_union_membership(s, w->result);
   uint64_t id = w->id;
   if (cb.call) {
     invoke(s, w);
@@ -402,7 +440,7 @@ df_watch *df_watch_entity(df_store *s, uint32_t entity, const uint32_t *fields, 
   }
   df_match clauses[32];
   for (size_t i = 0; i < count; ++i)
-    clauses[i] = (df_match){df_id(entity), fields[i], df_var((int)i), true};
+    clauses[i] = (df_match){df_entity(entity), fields[i], df_var((int)i), true};
   return df_watch_query(s, (df_query_spec){clauses, count, false}, cb);
 }
 void df_watch_remove(df_store *s, df_watch **ptr) {
@@ -414,6 +452,8 @@ void df_watch_remove(df_store *s, df_watch **ptr) {
     return;
   *ptr = NULL;
   ct_map_erase(&s->watches, w->id);
+  if (!--w->result->watching && s->view)
+    df_union_membership(s, w->result);
   if (w->result->ordered)
     df_range_remove(w);
   else
@@ -422,6 +462,14 @@ void df_watch_remove(df_store *s, df_watch **ptr) {
   free(w);
 }
 void df_watches_free(df_store *s) {
+  if (s->view) {
+    s->view->aggregate = NULL;
+    s->view->incomplete = true;
+    df_boxes_clear(&s->view->facts);
+    df_view_release(s->view);
+    s->view = NULL;
+    s->prefer_view = false;
+  }
   while (s->watches.size) {
     df_watch *w = (df_watch *)s->watches.items[s->watches.size - 1].value;
     df_watch_remove(s, &w);

@@ -8,10 +8,11 @@ Pod::Spec.new do |s|
   s.source = { :git => 'https://github.com/arasskin/turtle_software.git' }
   s.platform = :ios, '13.0'
   s.source_files = '*.{c,h}'
+  s.preserve_paths = '*.inc'
   s.exclude_files = 'keystore.c'
   s.header_mappings_dir = '.'
-  s.private_header_files = '{common,store,flush}.h'
-  s.public_header_files = '{db,borrow,legacy,scopes,queries,c_api,core,engine,network,identity}.h'
+  s.private_header_files = '{common,store,records,flush,radix,radix_edit}.h'
+  s.public_header_files = '{db,borrow,legacy,spaces,scopes,queries,c_api,core,engine,network,identity}.h'
   s.frameworks = 'Security', 'CoreFoundation'
   s.pod_target_xcconfig = {
     'GCC_C_LANGUAGE_STANDARD' => 'c99',
