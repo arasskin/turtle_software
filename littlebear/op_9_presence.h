@@ -5,7 +5,7 @@
 #include "subscriber_delivery.h"
 #include "request_lifetime.h"
 
-/* One complete image for the presence scope of the channel's namespace.
+/* One complete image of transient published facts on this channel.
  * Authorize as for durable writes. Presence creates no directory entry
  * and never advances the record revision. */
 static inline bool lb_presence_begin(lb_task *t, channel *ch, const lb_request *request,

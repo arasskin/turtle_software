@@ -30,7 +30,7 @@ static inline bool lb_test_cache_writing(lb_test_cache *s, lb_namespace ns) {
 }
 static inline uint64_t lb_test_cache_fingerprint(lb_test_cache *s, lb_namespace ns) {
   lb_namespace_entry *e = lb_test_cache_entry(s, ns);
-  return e ? ct_node_hash(e->value.root) : 0;
+  return e ? ct_radix_hash(&e->value) : 0;
 }
 static inline lb_store_result lb_test_cache_create(lb_test_cache *s, const char *path, uint64_t epoch,
                                                 uint64_t capacity) {

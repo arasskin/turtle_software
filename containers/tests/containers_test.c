@@ -22,6 +22,7 @@ static void *test_realloc(void *p, size_t n) { return fail() ? NULL : realloc(p,
 #include "../map.h"
 #include "../pool.h"
 #include "../tree.h"
+#include "../radix.h"
 #undef malloc
 #undef calloc
 #undef realloc
@@ -95,11 +96,69 @@ static void bytes(void) {
   assert(ct_bytes_set(&b, "", 0) && !b.size && !*ct_bytes_string(&b));
   ct_bytes_free(&b);
 }
+static void *limited_allocate(size_t alignment, size_t bytes) {
+  return fail() ? NULL : ct_system_allocate(alignment, bytes);
+}
+
+static void radix(void) {
+  ct_pool pool;
+  ct_pool_init(&pool, limited_allocate);
+  ct_radix t = ct_radix_create(&pool);
+  ct_record row, list[64];
+  const ct_range all = {0};
+  assert(!ct_radix_replace(&t, (ct_record){1, 0, 1}));
+  assert(!ct_radix_select(&t, 0, &row));
+  for (unsigned i = 0; i < 32; ++i)
+    assert(ct_radix_set(&t, (ct_record){i, i, i + 1}) == 1);
+  ct_radix saved = ct_radix_snapshot(&t);
+  // The 33rd record splits the leaf. Fail each allocator request in turn.
+  unsigned failures = 0;
+  for (int step = 0; step < 64; ++step) {
+    ct_pool_trim(&pool);
+    allocation_limit = step;
+    int rc = ct_radix_set(&t, (ct_record){32, 0, 99});
+    allocation_limit = -1;
+    if (rc == 1)
+      break;
+    ++failures;
+    assert(rc == -1 && ct_radix_validate(&t) && t.root == saved.root);
+  }
+  assert(failures && ct_radix_count(&t) == 33);
+  assert(ct_radix_set(&t, (ct_record){UINT64_MAX, 1, 42}) == 1);
+  assert(ct_radix_set(&t, (ct_record){1, 1, 57}) == 0);
+  assert(ct_radix_erase(&t, 0) == 1 && !ct_radix_erase(&t, 0));
+  assert(ct_radix_validate(&t) && ct_radix_validate(&saved));
+  assert(ct_radix_count(&saved) == 32 && ct_radix_get(&saved, 1, &row) && row.hash == 2);
+  assert(!ct_radix_get(&saved, UINT64_MAX, &row));
+  assert(ct_radix_list(&t, all, list, 64) == 33);
+  for (unsigned i = 0; i < 33; ++i) {
+    assert(ct_radix_select(&t, i, &row) && row.key == list[i].key);
+    assert(row.key == (i < 32 ? i + 1 : UINT64_MAX));
+  }
+  assert(!ct_radix_summary(&t, (ct_range){0, 0, true}).count);
+  assert(!ct_radix_list(&t, (ct_range){19, 7, true}, list, 64));
+  assert(ct_radix_summary(&t, (ct_range){UINT64_MAX, 0, false}).hash == 42);
+  assert(ct_radix_list(&t, (ct_range){8, 25, true}, list, 5) == 5);
+  assert(list[0].key == 8 && list[4].key == 12);
+  ct_radix_destroy(&saved);
+  saved = ct_radix_snapshot(&t);
+  for (unsigned i = 0; i < 33; ++i) {
+    assert(ct_radix_select(&saved, i, &row));
+    assert(ct_radix_erase(&t, row.key)==1 && ct_radix_validate(&t));
+  }
+  assert(!t.root && ct_radix_count(&saved)==33 && ct_radix_validate(&saved));
+  ct_radix_destroy(&t);
+  ct_radix_destroy(&saved);
+  ct_pool_destroy(&pool);
+  assert(!pool.stats.live_bytes && !pool.stats.reserved_bytes);
+}
+
 int main(void) {
+  radix();
   bytes();
   arrays();
   buffers();
   maps();
-  puts("PASS containers: growth, overflow, allocation rollback, bounded buffers, map relocation");
+  puts("PASS containers: growth, overflow, allocation rollback, bounded buffers, map relocation, ordered radix");
   return 0;
 }

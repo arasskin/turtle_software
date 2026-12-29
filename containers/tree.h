@@ -4,17 +4,7 @@
  * C adaptation and count/fingerprint augmentation: DrawDo. */
 #ifndef CT_TREE_H
 #define CT_TREE_H
-#include "base.h"
-typedef struct ct_record {
-  uint64_t key, value, hash;
-} ct_record;
-typedef struct ct_range {
-  uint64_t low, high;
-  bool bounded;
-} ct_range;
-typedef struct ct_summary {
-  uint64_t count, hash;
-} ct_summary;
+#include "record.h"
 typedef struct ct_node ct_node;
 typedef union ct_slot {
   uint64_t word;

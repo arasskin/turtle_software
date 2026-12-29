@@ -14,12 +14,12 @@ static inline bool lb_exchange_receive(lb_recon_source source, lb_bytes packet, 
   lb_recon_workspace work;
   lb_recon_cursor cursor = CT_ZERO;
   uint8_t bytes[4096];
-  uint64_t have[32], need[32];
+  lb_record_id have[32], need[32];
   size_t turns;
   lb_recon_differences diff = {have, 32, 0, need, 32, 0};
   lb_recon_output out = {bytes, sizeof(bytes), 0, 0};
   lb_recon_bytes input = {packet.data, packet.size};
-  if (!lb_append(reply, "LBR\3", 4))
+  if (!lb_append(reply, lb_recon_MAGIC, sizeof(lb_recon_MAGIC)))
     return false;
   for (turns = 0; turns <= LB_MAX_RECORDS; ++turns) {
     lb_recon_status rc =
@@ -37,11 +37,13 @@ static inline bool lb_exchange_receive(lb_recon_source source, lb_bytes packet, 
   return false;
 }
 static inline bool lb_exchange_equal(lb_bytes request, lb_bytes reply) {
-  if (lb_bytes_equal(reply, lb_bytes_make("LBR\3", 4)))
+  if (lb_bytes_equal(reply, lb_bytes_make(lb_recon_MAGIC, sizeof(lb_recon_MAGIC))))
     return true;
-  return request.size >= 7 && request.size == reply.size && !memcmp(request.data, "LBR\3\1\0", 6) &&
-         !memcmp(reply.data, "LBR\3\2\0", 6) && request.data[6] <= lb_recon_LEAF_IDS &&
-         request.size == 7 + (size_t)request.data[6] * 16 &&
+  return request.size >= 7 && request.size == reply.size &&
+         !memcmp(request.data, lb_recon_MAGIC, 4) && !memcmp(reply.data, lb_recon_MAGIC, 4) &&
+         request.data[4] == lb_recon_kind_offer && reply.data[4] == lb_recon_kind_answer &&
+         !request.data[5] && !reply.data[5] && request.data[6] <= lb_recon_LEAF_IDS &&
+         request.size == 7 + (size_t)request.data[6] * (lb_recon_ID_BYTES + 8) &&
          !memcmp(request.data + 6, reply.data + 6, request.size - 6);
 }
 #endif

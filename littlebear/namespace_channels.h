@@ -1,8 +1,7 @@
 #ifndef LB_NAMESPACE_CHANNELS_H
 #define LB_NAMESPACE_CHANNELS_H
 #include "models.h"
-// Bind the published namespace once. Its durable records and presence
-// travel on this same channel regardless of client-side store handles.
+// One channel carries durable records and presence for the published store.
 static inline channel *namespace_channel(lb_peer *peer) {
   return peer->active == SIZE_MAX ? NULL : &peer->channels[peer->active];
 }

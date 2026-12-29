@@ -1,29 +1,15 @@
 #ifndef LB_INDEX_H
 #define LB_INDEX_H
-#include "../containers/tree.h"
-#include "../containers/pool.h"
+#include "../containers/radix.h"
+#include "record_id.h"
 #ifndef XXH_INLINE_ALL
 #define XXH_INLINE_ALL
 #endif
 #include "../third_party/xxhash/xxhash.h"
 #define LB_OFFSET_MASK UINT64_C(0x0000FFFFFFFFFFFF)
-/* All namespaces in a store share the same arenas. Chunks are lazy. */
-typedef struct lb_rank_arenas {
-  ct_pool by_rank[CT_TREE_RANK_COUNT];
-} lb_rank_arenas;
-static inline void lb_rank_arenas_init(lb_rank_arenas *arenas, ct_allocate_fn allocate) {
-  for (unsigned i = 0; i < CT_TREE_RANK_COUNT; ++i)
-    ct_pool_init(&arenas->by_rank[i], allocate);
-}
-static inline void lb_rank_arenas_destroy(lb_rank_arenas *arenas) {
-  for (unsigned i = 0; i < CT_TREE_RANK_COUNT; ++i)
-    ct_pool_destroy(&arenas->by_rank[i]);
-}
-typedef struct lb_index {
-  ct_node *root;
-  lb_rank_arenas *arenas;
-  unsigned rank;
-} lb_index;
+/* The store owns one pool shared by all namespace indexes. Record values
+ * are non-owning file locations. Store writes use a unique live root. */
+typedef ct_radix lb_index;
 static inline uint64_t lb_vpointer(uint64_t offset, uint16_t size) {
   return (offset & LB_OFFSET_MASK) | ((uint64_t)size << 48);
 }
@@ -40,66 +26,42 @@ static inline uint64_t lb_key_hash(uint64_t k) {
     b[i] = (uint8_t)(k >> (56 - 8 * i));
   return XXH64(b, sizeof(b), 0);
 }
-static inline void *lb_index_allocate(void *p, unsigned rank, size_t n) {
-  return ct_pool_allocate(&((lb_rank_arenas *)p)->by_rank[rank], n);
+static inline lb_index lb_index_create(ct_pool *pool) {
+  return ct_radix_create(pool);
 }
-static inline void lb_index_release(void *p, unsigned rank, void *memory, size_t n) {
-  ct_pool_deallocate(&((lb_rank_arenas *)p)->by_rank[rank], memory, n);
-}
-static inline ct_tree lb_index_view(const lb_index *h) {
-  ct_tree t = CT_ZERO;
-  t.root = h->root;
-  t.rank = h->rank;
-  t.key_hash = lb_key_hash;
-  t.allocator.context = h->arenas;
-  t.allocator.allocate = lb_index_allocate;
-  t.allocator.deallocate = lb_index_release;
-  return t;
-}
-static inline lb_index lb_index_create(lb_rank_arenas *arenas) {
-  lb_index h = CT_ZERO;
-  h.arenas = arenas;
-  return h;
-}
+#ifdef LB_MEMBER_IDS
+#include "member_index.h"
+#else
 static inline void lb_index_destroy(lb_index *h) {
-  ct_tree t = lb_index_view(h);
-  ct_tree_destroy(&t);
-  memset(h, 0, sizeof(*h));
+  ct_radix_destroy(h);
 }
 static inline bool lb_index_find(const lb_index *h, uint64_t k, ct_record *out) {
-  ct_tree t = lb_index_view(h);
-  return ct_tree_get(&t, k, out);
+  return ct_radix_get(h, k, out);
 }
 static inline uint64_t lb_index_get(const lb_index *h, uint64_t k) {
   ct_record r;
   return lb_index_find(h, k, &r) ? r.value : 0;
 }
 static inline bool lb_index_replace(lb_index *h, uint64_t k, uint64_t value, uint64_t hash) {
-  ct_record r = {k, value, hash};
-  return ct_node_replace(h->root, h->rank, r);
+  return ct_radix_replace(h, (ct_record){k, value, hash});
 }
 static inline int lb_index_set(lb_index *h, uint64_t k, uint64_t value, uint64_t hash) {
-  ct_tree t = lb_index_view(h);
-  ct_record r = {k, value, hash};
-  int rc = ct_tree_set(&t, r);
-  h->root = t.root;
-  h->rank = t.rank;
-  return rc;
+  return ct_radix_set(h, (ct_record){k, value, hash});
 }
 static inline int lb_index_erase(lb_index *h, uint64_t k) {
-  ct_tree t = lb_index_view(h);
-  int rc = ct_tree_erase(&t, k);
-  h->root = t.root;
-  h->rank = t.rank;
-  return rc;
+  return ct_radix_erase(h, k);
 }
 static inline ct_summary lb_index_summary(const lb_index *h, ct_range r) {
-  ct_tree t = lb_index_view(h);
-  return ct_tree_summary(&t, r);
+  return ct_radix_summary(h, r);
 }
 static inline bool lb_index_select(const lb_index *h, uint64_t n, ct_record *out) {
-  ct_tree t = lb_index_view(h);
-  return ct_tree_select(&t, n, out);
+  return ct_radix_select(h, n, out);
 }
-typedef char lb_index_layout_check[sizeof(lb_index)==24?1:-1];
+static inline bool lb_index_select_id(const lb_index *t, uint64_t rank, lb_record_id *id) {
+  ct_record r;
+  if (!lb_index_select(t, rank, &r)) return false;
+  *id = r.key;
+  return true;
+}
+#endif
 #endif

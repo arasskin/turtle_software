@@ -4,6 +4,21 @@
 of range reconciliation for records with independent 64-bit IDs and fingerprints.
 It does not include or wrap upstream Negentropy. The vendored engine and C wrapper have been removed.
 
+## Member records (LBR4)
+
+The optional [member build](../littlebear/README.md#member-records) uses
+`LBR` followed by byte 4. Each ID is the unsigned 128-bit concatenation of
+primary and member. Ranges, cuts, lists and both difference buffers use that
+full identity. A zero upper bound still denotes infinity.
+
+The first frame byte packs the kind into bits 0–1 and the low bound width
+into bits 2–7. The second byte holds the high bound width. Widths are
+0–16 bytes, with 17 allowed only for a low bound equal to a previous nonzero
+high bound. Bounds use minimal big-endian widths. List IDs omit the common
+prefix as in LBR3, with at most 16 suffix bytes. The 8-byte fingerprints,
+32-item leaf limit and 16-way fanout are unchanged. The default LBR3 format
+described below remains available to scalar clients.
+
 ## Identity and storage contract
 
 An ID is the chosen 64-bit record key. Its fingerprint is a separate 64-bit
@@ -137,14 +152,14 @@ make -C littlebear-benchmarks benchmark-reconciliation-reference # optional; Ope
 make -C littlebear-benchmarks sanitize-reconciliation  # Linux
 ```
 
-The normal LittleBear test/sanitizer targets include the engine. When the shared
-wide index is present, they also include its integration test. The suite covers
+The normal LittleBear test/sanitizer targets include the engine. They also run
+the ordered radix integration test. The suite covers
 200 randomized exchanges against an exact key-to-fingerprint map, equal/empty/
 disjoint and edited sets, skewed/clustered IDs, arbitrary ranges and all ID suffix widths,
 both integer endpoints, exact group counts with remainders and nonzero start ranks,
 source callback failures, buffer backpressure, resumable work, truncation at each
 byte, and 20,000 parser inputs. Same-key edits cover small and large sets,
-zero/maximum IDs and fingerprints, and atomic result-buffer backpressure. The real wide-tree test
+zero/maximum IDs and fingerprints, and atomic result-buffer backpressure. The radix index test
 checks a 3,999-key overlapping workload with 100 same-key content edits.
 
 The allocation-counting benchmark asserts zero C++ allocations during the new
@@ -276,6 +291,7 @@ layer rather than adopting it.
 
 The upstream reference B-tree also uses a node-ID unordered map, per-search
 breadcrumb vectors, type-erased callbacks, and 4 KiB-ish fixed nodes. These costs
-are not present in the reconciliation header. The shared wide tree remains the
-production storage direction. Its separate key and hash fields now match the
-reconciliation item directly; neither field is redundant.
+are not present in the reconciliation header. Littlebear uses the shared
+ordered radix index. Its separate key and hash fields match the reconciliation
+item directly. The wire protocol depends on ascending unsigned keys and the
+record fingerprints, independently of the two peers' tree shapes.

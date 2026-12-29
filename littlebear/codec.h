@@ -1,6 +1,7 @@
 #ifndef LB_CODEC_H
 #define LB_CODEC_H
 #include "models.h"
+#include "record_id.h"
 typedef struct lb_reader {
   lb_bytes data;
   bool failed;
@@ -67,6 +68,20 @@ static inline uint64_t lb_read_u64(lb_reader *r) {
   for (i = 0; i < 8; ++i)
     n = (n << 8) | lb_read_u8(r);
   return n;
+}
+static inline lb_record_id lb_read_id(lb_reader *r) {
+#ifdef LB_MEMBER_IDS
+  uint64_t primary = lb_read_u64(r);
+  return lb_pair(primary, lb_read_u64(r));
+#else
+  return lb_read_u64(r);
+#endif
+}
+static inline void lb_write_id(lb_buffer *b, lb_record_id id) {
+#ifdef LB_MEMBER_IDS
+  lb_u64(b, id >> 64);
+#endif
+  lb_u64(b, (uint64_t)id);
 }
 static inline lb_bytes lb_read_blob(lb_reader *r) {
   uint32_t n = lb_read_u32(r);

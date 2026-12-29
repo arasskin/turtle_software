@@ -5,17 +5,43 @@ public subscribers receive fact batches and reconcile against the cache when
 their full fingerprints disagree. A missing namespace preserves a
 subscriber's last known state, while an existing empty namespace clears it.
 
-A **namespace** is the identity a channel publishes or follows. A Datafriend
-**store** is a local handle to a namespace. **Scope** describes an attribute's
-lifetime and distribution. The client sends persistent published facts as
-records and can send transient published facts as presence on the same channel.
-Local facts stay on the client. Littlebear routes records and presence without
-interpreting the application's attribute declarations.
+A channel identifies a published namespace by name. Within the corresponding
+Datafriend store, each attribute has a stable ID and local facts describing
+its lifetime and distribution. The client sends persistent published facts as
+records and transient published facts as optional presence on the same
+channel. Local facts stay on the client. Littlebear routes both kinds of
+updates without interpreting the application's attribute declarations.
 
 One Linux io_uring loop drives TCP, optional WebSocket connections, and file I/O. Namespaces share persistent
-connections; the server starts subscriber reconciliation after updates. Record
-IDs and fingerprints are separate 8-byte values. The target is one CPU, roughly
+connections; the server starts subscriber reconciliation after updates. The default build uses separate 8-byte
+record IDs and fingerprints. The target is one CPU, roughly
 500 MB RAM and 10 GB disk. See the [wire protocol and client API](../docs/datafriend-network.md).
+
+## Member records
+
+On Linux, `make server-members` builds `build/server-members` with
+`LB_MEMBER_IDS`. This is a separate protocol target for clients that send a
+pair of unsigned 64-bit identifiers for each record. The default `make server`
+and existing Datafriend clients retain their scalar wire format. The two
+servers must use separate cache files.
+
+- The record ID is `lb_pair(primary, member)`. Zero and `UINT64_MAX` are
+  valid in either position. A scalar uses member zero. A write to the same
+  pair replaces that record. Different members under the same primary can
+  be fetched, changed, erased and reconciled independently.
+- Envelopes use LBS8 on TCP/WebSocket and LBS9 for the TLS-bound parser.
+  The existing LBS7 proxy and Datafriend client have not been migrated.
+  The record ID in batches, fetch keys and fetch replies is the big-endian
+  primary followed by the big-endian member. The XXH64 input is these
+  16 bytes followed by the record body. Counts and fingerprints stay 64-bit.
+- Reconciliation uses [LBR4](../docs/reconciliation.md#member-records-lbr4).
+  The [index](../docs/littlebear-storage.md#member-index) orders records
+  lexicographically and splits on global payload rank. A large collection
+  can span any number of ranges in one exchange.
+
+Both `make test` and `make sanitize` exercise both formats. The member build
+requires compiler support for an unsigned 128-bit integer and 8-byte alignment
+(GCC and Clang on the tested 64-bit platforms).
 
 ## Entry point and operations
 
@@ -182,10 +208,13 @@ Reads and synchronous callers retain the single-request path. Cancellation drain
 submitted I/O before releasing buffers or writer ownership. No coroutines,
 exceptions, STL containers or C++ runtime are used by the server.
 
-The shared tree and reconciliation implementations are C99 headers. All callers,
-including the independent C model tests, use their explicit-lifetime C APIs directly.
-Tree records remain 24 bytes, node headers 24 bytes, and slots 8 bytes. Mutations
-retain allocation-failure rollback and cached count/XOR summaries.
+Each namespace has an ordered `containers/radix.h` index. Its keys are
+unsigned record IDs. Leaves store the same 24-byte records with file location
+and fingerprint. All namespaces in a store share one node pool. The index
+keeps cumulative counts and XORs for rank selection and range summaries.
+Reconciliation lists consecutive records with an ordered range walk.
+In-memory roots are private to the server. The file and protocol formats
+are unchanged. An allocation failure leaves the prior index contents intact.
 
 The namespace directory uses dense entries and a linear-probing array of 32-bit
 indices. Entries also own revisions and writer state,

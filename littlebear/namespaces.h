@@ -164,6 +164,6 @@ static inline bool lb_namespace_writing(const lb_directory *namespaces, lb_names
 }
 static inline uint64_t lb_namespace_fingerprint(const lb_directory *namespaces, lb_namespace ns) {
   const lb_namespace_entry *e = lb_directory_entry(namespaces, ns);
-  return e ? ct_node_hash(e->value.root) : 0;
+  return e ? ct_radix_hash(&e->value) : 0;
 }
 #endif

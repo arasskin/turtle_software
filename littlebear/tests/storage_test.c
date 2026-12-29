@@ -223,9 +223,7 @@ void index_failure(void) {
   fail_index_allocation = true;
   CHECK(drive(&r, SIZE_MAX).code == lb_error_no_memory);
   CHECK(lb_store_lookup_namespace(&f.s, A) == lb_presence_empty);
-  for (size_t i = 0; i < COUNT(f.s.arenas.by_rank); i++)
-    CHECK(f.s.arenas.by_rank[i].stats.live_bytes == 0 &&
-          f.s.arenas.by_rank[i].stats.reserved_bytes == 0);
+  CHECK(!f.s.index_pool.stats.live_bytes && !f.s.index_pool.stats.reserved_bytes);
   fail_index_allocation = false;
   put(&f.s, A, 1, "old");
   CHECK(offset(&f.s, A, 1) == failed_offset);
@@ -238,9 +236,7 @@ void index_failure(void) {
         lb_error_ok);
   put(&f.s, (lb_namespace){UINT64_MAX, UINT64_MAX}, UINT64_MAX, "special");
   CHECK(lb_store_destroy(&f.s).code == lb_error_ok);
-  for (size_t i = 0; i < COUNT(f.s.arenas.by_rank); i++)
-    CHECK(f.s.arenas.by_rank[i].stats.live_bytes == 0 &&
-          f.s.arenas.by_rank[i].stats.reserved_bytes == 0);
+  CHECK(!f.s.index_pool.stats.live_bytes && !f.s.index_pool.stats.reserved_bytes);
   destroy(&f);
 }
 void deletion_failure(void) {
@@ -257,58 +253,32 @@ void deletion_failure(void) {
     keys[i] = lb_key_hash(i);
     put(&f.s, A, keys[i], "old");
   }
-  bool failed = false;
-  for (size_t j = 0; j < COUNT(keys); j++) {
-    uint64_t key = keys[j];
-    // Exhaust the free slabs at each rank to force a joining deletion to fail.
-    struct held_slab {
-      ct_pool *pool;
-      void *memory;
-      size_t bytes;
-    };
-    struct held_slab *held = NULL;
-    size_t n = 0, capacity = 0;
-    fail_index_allocation = true;
-    for (size_t cap = 4; 24 + 8 * cap <= 4096; cap += cap / 4) {
-      size_t bytes = 24 + 8 * cap;
-      for (size_t i = 0; i < COUNT(f.s.arenas.by_rank); i++) {
-        ct_pool *pool = &f.s.arenas.by_rank[i];
-        void *slab;
-        while ((slab = ct_pool_allocate(pool, bytes))) {
-          CHECK(ct_array_reserve(&held, &capacity, n + 1, sizeof(*held)));
-          held[n++] = (struct held_slab){pool, slab, bytes};
-        }
-      }
-    }
-    lb_index *index = lb_directory_get(&f.s.namespaces, A);
-    ct_tree tree = lb_index_view(index);
-    ct_record before[512];
-    size_t count = ct_node_count(index->root);
-    CHECK(count <= COUNT(before) && ct_tree_list(&tree, (ct_range){0}, before, count) == count);
-    lb_store_result erased = lb_store_erase_record(&f.s, A, key);
-    for (size_t i = 0; i < n; i++)
-      ct_pool_deallocate(held[i].pool, held[i].memory, held[i].bytes);
-    free(held);
-    fail_index_allocation = false;
-    if (erased.code == lb_error_no_memory) {
-      tree = lb_index_view(index);
-      CHECK(ct_tree_validate(&tree) && ct_node_count(index->root) == count);
-      for (size_t i = 0; i < count; ++i) {
-        ct_record actual = {0};
-        CHECK(lb_index_select(index, i, &actual));
-        CHECK(actual.key == before[i].key && actual.value == before[i].value &&
-              actual.hash == before[i].hash);
-      }
-      expect_bytes(&f.s, A, key, "old", strlen("old"), SIZE_MAX);
-      CHECK(lb_store_erase_record(&f.s, A, key).code == lb_error_ok);
-      put(&f.s, A, key, "new");
-      expect_bytes(&f.s, A, key, "new", strlen("new"), SIZE_MAX);
-      failed = true;
-      break;
-    }
-    CHECK(erased.code == lb_error_ok);
+  /* With a unique index root, removing a record never needs a new node.
+   * Hold a snapshot to force a path copy, then deny the root allocation. */
+  lb_index *index = lb_directory_get(&f.s.namespaces, A);
+  ct_radix snapshot = ct_radix_snapshot(index);
+  size_t bytes = ct_radix_footprint(index->root->shift, index->root->capacity);
+  void **held = NULL;
+  size_t count = 0, capacity = 0;
+  fail_index_allocation = true;
+  void *p;
+  while ((p = ct_pool_allocate(&f.s.index_pool, bytes))) {
+    CHECK(ct_array_reserve(&held, &capacity, count + 1, sizeof(*held)));
+    held[count++] = p;
   }
-  CHECK(failed);
+  CHECK(lb_store_erase_record(&f.s, A, keys[0]).code == lb_error_no_memory);
+  CHECK(ct_radix_validate(index) && index->root == snapshot.root);
+  expect_bytes(&f.s, A, keys[0], "old", 3, SIZE_MAX);
+  ct_radix_destroy(&snapshot);
+  for (size_t j = 0; j < COUNT(keys); ++j)
+    CHECK(lb_store_erase_record(&f.s, A, keys[j]).code == lb_error_ok);
+  CHECK(lb_index_empty(index));
+  while (count)
+    ct_pool_deallocate(&f.s.index_pool, held[--count], bytes);
+  free(held);
+  fail_index_allocation = false;
+  put(&f.s, A, keys[0], "new");
+  expect_bytes(&f.s, A, keys[0], "new", 3, SIZE_MAX);
   destroy(&f);
 }
 void metadata_failure(void) {
@@ -387,7 +357,7 @@ void namespace_failures_and_relocation(void) {
       ++failed_growths;
       CHECK(f.s.namespaces.count == count);
       CHECK(lb_store_lookup_namespace(&f.s, (lb_namespace){i, i * 3}) == lb_presence_absent);
-      CHECK(ct_node_hash(lb_directory_get(&f.s.namespaces, A)->root) == hash("old"));
+      CHECK(ct_radix_hash(lb_directory_get(&f.s.namespaces, A)) == hash("old"));
       fail_namespace_at = 0;
       CHECK(lb_store_create_namespace(&f.s, (lb_namespace){i, i * 3}).code == lb_error_ok);
     }
@@ -490,9 +460,8 @@ void randomized(void) {
           expect_bytes(&f.s, A, k, expected[k], sizes[k], SIZE_MAX);
       }
     lb_index *index = lb_directory_get(&f.s.namespaces, A);
-    ct_tree tree = lb_index_view(index);
-    CHECK(ct_node_count(index->root) == count && ct_tree_validate(&tree));
-    CHECK(ct_node_hash(index->root) == fingerprint);
+    CHECK(ct_radix_count(index) == count && ct_radix_validate(index));
+    CHECK(ct_radix_hash(index) == fingerprint);
     CHECK(lb_index_summary(index, (ct_range){32, 96, true}).hash == range);
   }
   while (lb_store_remove_namespace(&f.s, A, 7).code == lb_error_more_work) {

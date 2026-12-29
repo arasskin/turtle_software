@@ -1,31 +1,35 @@
 #ifndef LB_RECONCILE_H
 #define LB_RECONCILE_H
-#include "../containers/base.h"
+#include "record_id.h"
+#ifdef LB_MEMBER_IDS
+static const uint8_t lb_recon_MAGIC[] = {'L', 'B', 'R', 4};
+#else
 static const uint8_t lb_recon_MAGIC[] = {'L', 'B', 'R', 3};
+#endif
 enum {
-  lb_recon_ID_BYTES = 8,
+  lb_recon_ID_BYTES = sizeof(lb_record_id),
   lb_recon_FINGERPRINT_BYTES = 8,
   lb_recon_LEAF_IDS = 32,
   lb_recon_FANOUT = 16,
-  lb_recon_MAX_SPLIT_BYTES = lb_recon_FANOUT * (2 + 16 + lb_recon_FINGERPRINT_BYTES),
-  lb_recon_MAX_LIST_BYTES = 2 + 16 + 1 +
+  lb_recon_MAX_SPLIT_BYTES = lb_recon_FANOUT * (2 + 2 * lb_recon_ID_BYTES + lb_recon_FINGERPRINT_BYTES),
+  lb_recon_MAX_LIST_BYTES = 2 + 2 * lb_recon_ID_BYTES + 1 +
       lb_recon_LEAF_IDS * (lb_recon_ID_BYTES + lb_recon_FINGERPRINT_BYTES),
   lb_recon_MIN_OUTPUT_CAPACITY = sizeof(lb_recon_MAGIC) +
       (lb_recon_MAX_SPLIT_BYTES > lb_recon_MAX_LIST_BYTES ? lb_recon_MAX_SPLIT_BYTES
                                                           : lb_recon_MAX_LIST_BYTES)
 };
 
-// [low, high). high=0 means infinity, so {} covers every ID, including UINT64_MAX.
+// [low, high). high=0 means infinity, so {} covers every ID, including the maximum ID.
 typedef struct lb_recon_range {
-  uint64_t low, high;
+  lb_record_id low, high;
 } lb_recon_range;
 static inline bool lb_recon_valid(lb_recon_range r) {
   return r.high == 0 || r.low < r.high;
 }
-static inline bool lb_recon_contains(lb_recon_range r, uint64_t id) {
+static inline bool lb_recon_contains(lb_recon_range r, lb_record_id id) {
   return id >= r.low && (r.high == 0 || id < r.high);
 }
-static inline bool lb_recon_upper_bound(lb_recon_range r, uint64_t *out) {
+static inline bool lb_recon_upper_bound(lb_recon_range r, lb_record_id *out) {
   if (r.high == 0)
     return false;
   *out = r.high;
@@ -35,7 +39,8 @@ typedef struct lb_recon_summary {
   uint64_t count, fingerprint;
 } lb_recon_summary;
 typedef struct lb_recon_item {
-  uint64_t id, fingerprint;
+  lb_record_id id;
+  uint64_t fingerprint;
 } lb_recon_item;
 // All callbacks read one stable snapshot. summarize uses cached count/XOR
 // accumulators; select returns the ID at a global zero-based rank. list writes
@@ -44,7 +49,7 @@ typedef struct lb_recon_item {
 typedef struct lb_recon_source {
   void *context;
   bool (*summarize)(void *, lb_recon_range, lb_recon_summary *);
-  bool (*select)(void *, uint64_t, uint64_t *);
+  bool (*select)(void *, uint64_t, lb_record_id *);
   size_t (*list)(void *, lb_recon_range, lb_recon_item *, size_t);
 } lb_recon_source;
 typedef struct lb_recon_bytes {
@@ -54,14 +59,14 @@ typedef struct lb_recon_bytes {
 typedef struct lb_recon_output {
   uint8_t *data;
   size_t capacity, size;
-  uint64_t previous_high;
+  lb_record_id previous_high;
 } lb_recon_output;
 // A shared ID with unequal fingerprints appears in BOTH have and need. The
 // driver applies namespace authority to choose the version; this is not deletion.
 typedef struct lb_recon_differences {
-  uint64_t *have;
+  lb_record_id *have;
   size_t have_capacity, have_count;
-  uint64_t *need;
+  lb_record_id *need;
   size_t need_capacity, need_count;
 } lb_recon_differences;
 // One lb_recon_cursor per incoming packet. Keep packet lb_recon_bytes alive while resuming it.
@@ -69,7 +74,7 @@ typedef struct lb_recon_cursor {
   size_t offset;
   lb_recon_range working;
   bool traversing;
-  uint64_t previous_high;
+  lb_record_id previous_high;
 } lb_recon_cursor;
 typedef enum { lb_recon_role_initiator, lb_recon_role_responder } lb_recon_role;
 typedef enum {
@@ -89,7 +94,7 @@ typedef enum {
 typedef struct lb_recon_workspace {
   lb_recon_item own[lb_recon_LEAF_IDS + 1]; // Also holds the 16 cut boundaries while refining.
   lb_recon_item remote[lb_recon_LEAF_IDS];
-  uint64_t have[lb_recon_LEAF_IDS], need[lb_recon_LEAF_IDS];
+  lb_record_id have[lb_recon_LEAF_IDS], need[lb_recon_LEAF_IDS];
   uint64_t summaries[lb_recon_FANOUT];
 } lb_recon_workspace;
 typedef struct lb_recon_frame {
@@ -99,7 +104,7 @@ typedef struct lb_recon_frame {
   size_t count;
 } lb_recon_frame;
 
-static inline size_t lb_recon_integer_bytes(uint64_t value) {
+static inline size_t lb_recon_integer_bytes(lb_record_id value) {
   size_t width = 0;
   while (value) {
     ++width;
@@ -109,7 +114,7 @@ static inline size_t lb_recon_integer_bytes(uint64_t value) {
 }
 // Omit whole ID lb_recon_bytes shared by every integer in this lb_recon_range.
 static inline size_t lb_recon_suffix_bytes(lb_recon_range r) {
-  return lb_recon_integer_bytes(r.low ^ (r.high ? r.high - 1 : UINT64_MAX));
+  return lb_recon_integer_bytes(r.low ^ (r.high ? r.high - 1 : ~(lb_record_id)0));
 }
 static inline size_t lb_recon_frame_size(lb_recon_range r, lb_recon_kind type, size_t count) {
   return 2 + lb_recon_integer_bytes(r.low) + lb_recon_integer_bytes(r.high) +
@@ -117,7 +122,7 @@ static inline size_t lb_recon_frame_size(lb_recon_range r, lb_recon_kind type, s
               ? (size_t)lb_recon_FINGERPRINT_BYTES
               : 1 + count * (lb_recon_suffix_bytes(r) + lb_recon_FINGERPRINT_BYTES));
 }
-static inline void lb_recon_write_integer(lb_recon_output *out, uint64_t value, size_t width) {
+static inline void lb_recon_write_integer(lb_recon_output *out, lb_record_id value, size_t width) {
   for (size_t i = width; i != 0; --i)
     out->data[out->size++] = (uint8_t)(value >> (8 * (i - 1)));
 }
@@ -126,9 +131,16 @@ static inline void lb_recon_write_frame(lb_recon_output *out, lb_recon_range r, 
                                         uint64_t fingerprint) {
   // A first lb_recon_frame is always self-contained, so streamed chunks can be joined.
   const bool adjacent = out->previous_high != 0 && r.low == out->previous_high;
+#ifdef LB_MEMBER_IDS
+  /* LBR4 packs the low width above the two type bits. 17 inherits the last high. */
+  unsigned low = adjacent ? 17 : (unsigned)lb_recon_integer_bytes(r.low);
+  out->data[out->size++] = (uint8_t)(type | (low << 2));
+  out->data[out->size++] = (uint8_t)lb_recon_integer_bytes(r.high);
+#else
   out->data[out->size++] = (uint8_t)(type);
   out->data[out->size++] = (uint8_t)(((adjacent ? 9 : lb_recon_integer_bytes(r.low)) << 4) |
                                      lb_recon_integer_bytes(r.high));
+#endif
   if (!adjacent)
     lb_recon_write_integer(out, r.low, lb_recon_integer_bytes(r.low));
   lb_recon_write_integer(out, r.high, lb_recon_integer_bytes(r.high));
@@ -144,7 +156,7 @@ static inline void lb_recon_write_frame(lb_recon_output *out, lb_recon_range r, 
   }
 }
 static inline bool lb_recon_take(lb_recon_bytes packet, size_t *position, size_t width,
-                                 uint64_t *value) {
+                                 lb_record_id *value) {
   if (*position > packet.size || width > packet.size - *position)
     return false;
   *value = 0;
@@ -153,35 +165,44 @@ static inline bool lb_recon_take(lb_recon_bytes packet, size_t *position, size_t
   return true;
 }
 static inline bool lb_recon_read_frame(lb_recon_bytes packet, size_t *position, lb_recon_frame *f,
-                                       lb_recon_workspace *w, uint64_t previous_high) {
-  uint64_t type, widths;
-  if (!lb_recon_take(packet, position, 1, &type) || type > (uint8_t)(lb_recon_kind_answer) ||
-      !lb_recon_take(packet, position, 1, &widths))
+                                       lb_recon_workspace *w, lb_record_id previous_high) {
+  if (*position > packet.size || packet.size - *position < 2) return false;
+  unsigned tag = packet.data[(*position)++], widths = packet.data[(*position)++];
+#ifdef LB_MEMBER_IDS
+  unsigned low_width = tag >> 2, high_width = widths;
+  tag &= 3;
+#else
+  unsigned low_width = widths >> 4, high_width = widths & 15;
+#endif
+  const unsigned adjacent = lb_recon_ID_BYTES + 1;
+  if (tag > lb_recon_kind_answer || low_width > adjacent || high_width > lb_recon_ID_BYTES ||
+      (low_width == adjacent && !previous_high))
     return false;
-  f->type = (lb_recon_kind)(type);
-  const size_t low_width = widths >> 4, high_width = widths & 15;
-  if (low_width > 9 || high_width > 8 || (low_width == 9 && previous_high == 0))
-    return false;
+  f->type = (lb_recon_kind)tag;
   f->part.low = previous_high;
-  if ((low_width != 9 && (!lb_recon_take(packet, position, low_width, &f->part.low) ||
+  if ((low_width != adjacent && (!lb_recon_take(packet, position, low_width, &f->part.low) ||
                           lb_recon_integer_bytes(f->part.low) != low_width)) ||
       !lb_recon_take(packet, position, high_width, &f->part.high) ||
       lb_recon_integer_bytes(f->part.high) != high_width || !lb_recon_valid(f->part))
     return false;
-  if (f->type == lb_recon_kind_summary)
-    return lb_recon_take(packet, position, lb_recon_FINGERPRINT_BYTES, &f->fingerprint);
-  uint64_t value;
+  lb_record_id value;
+  if (f->type == lb_recon_kind_summary) {
+    if (!lb_recon_take(packet, position, lb_recon_FINGERPRINT_BYTES, &value)) return false;
+    f->fingerprint = (uint64_t)value;
+    return true;
+  }
   if (!lb_recon_take(packet, position, 1, &value) || value > lb_recon_LEAF_IDS)
     return false;
   f->count = (size_t)(value);
   const size_t suffix = lb_recon_suffix_bytes(f->part);
-  const uint64_t shared = suffix == 8 ? 0 : f->part.low & (UINT64_MAX << (suffix * 8));
+  const lb_record_id shared = suffix == lb_recon_ID_BYTES ? 0 : f->part.low & ((~(lb_record_id)0) << (suffix * 8));
   for (size_t i = 0; i < f->count; ++i) {
     if (!lb_recon_take(packet, position, suffix, &value))
       return false;
     w->remote[i].id = shared | value;
-    if (!lb_recon_take(packet, position, lb_recon_FINGERPRINT_BYTES, &w->remote[i].fingerprint))
+    if (!lb_recon_take(packet, position, lb_recon_FINGERPRINT_BYTES, &value))
       return false;
+    w->remote[i].fingerprint = (uint64_t)value;
     if (!lb_recon_contains(f->part, w->remote[i].id) ||
         (i != 0 && w->remote[i - 1].id >= w->remote[i].id))
       return false;
@@ -224,12 +245,13 @@ static inline lb_recon_status lb_recon_refine(lb_recon_source src, lb_recon_rang
     return lb_recon_status_source_error;
   if (count > UINT64_MAX - before.count)
     return lb_recon_status_source_error;
-  uint64_t rank = before.count, low = parent.low;
+  uint64_t rank = before.count;
+  lb_record_id low = parent.low;
   const uint64_t per_group = count / lb_recon_FANOUT, extra = count % lb_recon_FANOUT;
   size_t needed = 0;
   for (size_t i = 0; i < lb_recon_FANOUT; ++i) {
     rank += per_group + (i < extra);
-    uint64_t high = parent.high;
+    lb_record_id high = parent.high;
     if (i + 1 != lb_recon_FANOUT &&
         (!src.select(src.context, rank, &high) || high <= low || !lb_recon_contains(parent, high)))
       return lb_recon_status_source_error;
@@ -395,9 +417,9 @@ static inline lb_recon_status lb_recon_receive(lb_recon_source src, lb_recon_rol
             need > diff->need_capacity - diff->need_count)
           return lb_recon_status_differences_full;
         if (have)
-          memcpy(diff->have + diff->have_count, w->have, have * sizeof(uint64_t));
+          memcpy(diff->have + diff->have_count, w->have, have * sizeof(lb_record_id));
         if (need)
-          memcpy(diff->need + diff->need_count, w->need, need * sizeof(uint64_t));
+          memcpy(diff->need + diff->need_count, w->need, need * sizeof(lb_record_id));
         diff->have_count += have;
         diff->need_count += need;
       }
@@ -413,5 +435,6 @@ static inline lb_recon_status lb_recon_receive(lb_recon_source src, lb_recon_rol
   return at->offset == packet.size ? lb_recon_status_complete : lb_recon_status_more;
 }
 
-typedef char lb_recon_layout_check[(sizeof(lb_recon_item)==16 && sizeof(lb_recon_workspace)==1680)?1:-1];
+typedef char lb_recon_layout_check[(sizeof(lb_recon_item) == lb_recon_ID_BYTES + 8 &&
+    sizeof(lb_recon_workspace) == 1680 + 129 * (lb_recon_ID_BYTES - 8))?1:-1];
 #endif

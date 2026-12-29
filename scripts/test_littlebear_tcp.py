@@ -287,7 +287,7 @@ def run(binary):
                 owner.sendall(blob(mutation(fast_owner, opening[4], 0, opening[1], opening[2], delta, operation=6)) + blob(heartbeat))
                 assert response(owner, True)[:3] == (700, 0, 0), 'recovery did not resume silent writes'
 
-            # One subscription operation owns both delivery modes. Invalid requests
+            # Mode 2 adds presence to record delivery. Invalid requests
             # preserve the current mode; switching modes takes effect immediately.
             mode_owner = Signer(10)
             with connect(port) as owner, connect(port) as subscriber:
@@ -295,12 +295,14 @@ def run(binary):
                 epoch, challenge = opened[1], opened[4]
                 assert exchange(owner, mutation(mode_owner, challenge, 0, epoch, 0))[0] == 0
                 assert exchange(subscriber, body(mode_owner.public, 8, b'\1'))[0] == 0
-                for retired in (4, 9, 255):
+                for retired in (4, 255):
                     assert exchange(subscriber, body(mode_owner.public, retired, b''))[0] == 2
-                for invalid in (b'', b'\2', b'\0\1', b'\xff'):
+                # Operation 9 requires an owner proof.
+                assert exchange(subscriber, body(mode_owner.public, 9, b''))[0] == 2
+                for invalid in (b'', b'\3', b'\0\1', b'\xff'):
                     assert exchange(subscriber, body(mode_owner.public, 8, invalid))[0] == 2
                 delta = struct.pack('!QIQB', 0, 1, 42, 0)
-                for sequence, mode in enumerate((1, 0, 1), 1):
+                for sequence, mode in enumerate((1, 0, 2, 1), 1):
                     if sequence > 1:
                         assert exchange(subscriber, body(mode_owner.public, 8, bytes([mode])))[0] == 0
                     owner.sendall(blob(mutation(mode_owner, challenge, sequence, epoch, 0, delta, operation=6)))
@@ -309,7 +311,7 @@ def run(binary):
                     assert event[5] == delta if mode else event[5].startswith(b'LBR\3')
                 # Closing an owner channel releases authorization as well as subscriptions.
                 assert exchange(owner, body(mode_owner.public, 5, b''))[0] == 0
-                assert exchange(owner, mutation(mode_owner, challenge, 4, epoch, 0, delta, operation=6))[0] == 2
+                assert exchange(owner, mutation(mode_owner, challenge, 5, epoch, 0, delta, operation=6))[0] == 2
 
             with connect(port) as peer:
                 peer.sendall(struct.pack('!I', 8 * 1024 * 1024 + 1))

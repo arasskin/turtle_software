@@ -10,7 +10,7 @@
 /* Operation 2: fetch a stable revision. Recheck after every I/O yield so a
  * concurrent owner cannot produce a reply mixing different revisions. */
 typedef struct lb_fetch_records_state {
-  uint64_t *keys;
+  lb_record_id *keys;
   size_t count, position;
   lb_buffer records, read_buffer;
 } lb_fetch_records_state;
@@ -35,19 +35,19 @@ static inline void lb_fetch_records_reject(lb_task *t) {
   t->phase = lb_task_done;
 }
 static inline int lb_fetch_key_order(const void *a, const void *b) {
-  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+  lb_record_id x = *(const lb_record_id *)a, y = *(const lb_record_id *)b;
   return (x > y) - (x < y);
 }
 static inline bool lb_fetch_records_decode(lb_fetch_records_state *f, lb_bytes payload) {
   lb_reader r = {payload, false};
   uint32_t count = lb_read_u32(&r);
-  if (r.failed || count > LB_MAX_RECORDS || count > r.data.size / 8) return false;
+  if (r.failed || count > LB_MAX_RECORDS || count > r.data.size / sizeof(*f->keys)) return false;
   if (count) {
-    f->keys = (uint64_t *)calloc(count, sizeof(*f->keys));
+    f->keys = (lb_record_id *)calloc(count, sizeof(*f->keys));
     if (!f->keys) return false;
   }
   f->count = count;
-  for (size_t i = 0; i < count; ++i) f->keys[i] = lb_read_u64(&r);
+  for (size_t i = 0; i < count; ++i) f->keys[i] = lb_read_id(&r);
   if (!lb_reader_end(&r)) return false;
   if (count > 1) qsort(f->keys, count, sizeof(*f->keys), lb_fetch_key_order);
   for (size_t i = 1; i < count; ++i)
@@ -93,7 +93,7 @@ static inline void lb_fetch_records_step(lb_task *t, lb_directory *namespaces, u
     t->phase = lb_task_active;
   } else if (t->pending.first.state == lb_phase_finished) {
     if (t->pending.first.outcome.code != lb_error_ok) { lb_fetch_records_reject(t); return; }
-    lb_u64(&f->records, f->keys[f->position]);
+    lb_write_id(&f->records, f->keys[f->position]);
     lb_blob(&f->records, lb_bytes_make(f->read_buffer.data, t->pending.first.transferred));
     if (f->records.failed || f->records.size > LB_MAX_FRAME - 32) {
       lb_fetch_records_reject(t); return;

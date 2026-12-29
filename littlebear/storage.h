@@ -30,13 +30,13 @@ typedef struct lb_store_result {
   int system_error;
 } lb_store_result;
 typedef lb_namespace lb_store_namespace_id;
-typedef uint64_t lb_store_record_key;
+typedef lb_record_id lb_store_record_key;
 /* Zero-initialize stores and requests before first use. The store and active
  * requests must remain at stable addresses until their I/O completes. */
 typedef struct lb_store_request lb_store_request;
 typedef struct lb_store {
   lb_file values;
-  lb_rank_arenas arenas;
+  ct_pool index_pool;
   lb_directory namespaces;
   lb_store_request *pending;
   size_t pending_count, pending_limit;
@@ -47,7 +47,8 @@ struct lb_store_request {
   lb_store_request *next;
   lb_store_request **pending_link;
   lb_namespace ns;
-  uint64_t key, value, previous, fingerprint;
+  lb_store_record_key key;
+  uint64_t value, previous, fingerprint;
   void *buffer;
   size_t transferred;
   int release_ticket;
@@ -78,7 +79,7 @@ static inline void lb_store_release_resources(lb_store *s) {
   lb_directory_destroy(&s->namespaces);
   if (s->values.file_allocator.slab_allocator.start != NULL)
     lb_file_destroy(&s->values);
-  lb_rank_arenas_destroy(&s->arenas);
+  ct_pool_destroy(&s->index_pool);
   memset(s, 0, sizeof(*s));
   s->values.file_descriptor = -1;
   s->values.has_error = true;
@@ -103,7 +104,7 @@ static inline lb_store_result lb_store_create(lb_store *s, const char *path, uin
     lb_store_release_resources(s);
     return (lb_store_result){lb_error_io_failure, saved};
   }
-  lb_rank_arenas_init(&s->arenas, index_allocate);
+  ct_pool_init(&s->index_pool, index_allocate);
   s->namespaces = lb_directory_create(initial_namespaces, namespace_allocate);
   if (lb_directory_bad(&s->namespaces)) {
     lb_store_release_resources(s);
@@ -155,7 +156,7 @@ static inline lb_store_result lb_store_create_namespace(lb_store *s, lb_store_na
     return (lb_store_result){lb_error_not_open, 0};
   if (lb_directory_contains(&s->namespaces, ns))
     return (lb_store_result)CT_ZERO;
-  return lb_directory_insert(&s->namespaces, ns, lb_index_create(&s->arenas))
+  return lb_directory_insert(&s->namespaces, ns, lb_index_create(&s->index_pool))
              ? (lb_store_result)CT_ZERO
              : (lb_store_result){lb_error_no_memory, 0};
 }
@@ -169,10 +170,9 @@ static inline lb_store_result lb_store_erase_record(lb_store *s, lb_store_namesp
     return (lb_store_result){lb_error_namespace_missing, 0};
   if (lb_store_record_busy(s, ns, key, true))
     return (lb_store_result){lb_error_busy, 0};
-  ct_record entry;
-  if (!lb_index_find(index, key, &entry))
+  const uint64_t value = lb_index_get(index, key);
+  if (!value)
     return (lb_store_result){lb_error_record_missing, 0};
-  const uint64_t value = entry.value;
   const int ticket = lb_heap_prepare(&s->values.file_allocator);
   if (ticket == -1)
     return (lb_store_result){lb_error_no_memory, 0};
@@ -198,10 +198,9 @@ static inline lb_store_result lb_store_clear_namespace(lb_store *s, lb_store_nam
   if (lb_store_namespace_busy(s, ns))
     return (lb_store_result){lb_error_busy, 0};
   while (!lb_index_empty(index) && record_budget-- != 0) {
-    ct_record first;
-    if (!lb_index_select(index, 0, &first))
+    lb_record_id key;
+    if (!lb_index_select_id(index, 0, &key))
       return (lb_store_result){lb_error_invalid_state, 0};
-    const uint64_t key = first.key;
     const lb_store_result erased = lb_store_erase_record(s, ns, key);
     if (erased.code != lb_error_ok)
       return erased;

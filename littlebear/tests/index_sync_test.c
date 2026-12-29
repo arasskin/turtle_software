@@ -2,10 +2,30 @@
 #include "check.h"
 #include "index_sync.h"
 
+static void test_list_boundaries(ct_pool *pool) {
+  lb_index index = lb_index_create(pool);
+  lb_recon_item items[100];
+  for (unsigned i = 0; i < 99; ++i)
+    CHECK(lb_index_set(&index, (uint64_t)i << 32, i+1, i) == 1);
+  CHECK(lb_index_set(&index, UINT64_MAX, 1, 99) == 1);
+  lb_recon_source source = lb_index_source(&index);
+  CHECK(source.list(source.context, (lb_recon_range){0}, NULL, 0) == 0);
+  CHECK(source.list(source.context, (lb_recon_range){0}, items, 100) == 100);
+  for (unsigned i = 0; i < 100; ++i) {
+    CHECK(items[i].id == (i == 99 ? UINT64_MAX : (uint64_t)i << 32));
+    CHECK(items[i].fingerprint == i);
+  }
+  CHECK(source.list(source.context, (lb_recon_range){1, UINT64_MAX}, items, 100) == 98);
+  CHECK(source.list(source.context, (lb_recon_range){UINT64_MAX, 0}, items, 100) == 1);
+  CHECK(items[0].id == UINT64_MAX);
+  lb_index_destroy(&index);
+}
+
 int main(void) {
-  lb_rank_arenas arenas = {0};
-  lb_rank_arenas_init(&arenas, NULL);
-  lb_index a = lb_index_create(&arenas), b = lb_index_create(&arenas);
+  ct_pool pool = {0};
+  ct_pool_init(&pool, NULL);
+  test_list_boundaries(&pool);
+  lb_index a = lb_index_create(&pool), b = lb_index_create(&pool);
   bool expected_have[4000] = {0}, expected_need[4000] = {0}, got_have[4000] = {0},
        got_need[4000] = {0};
   for (uint64_t i = 1; i < 4000; ++i) {
@@ -65,11 +85,10 @@ int main(void) {
   }
   CHECK(!memcmp(got_have, expected_have, sizeof(got_have)) &&
         !memcmp(got_need, expected_need, sizeof(got_need)));
-  ct_tree av = lb_index_view(&a), bv = lb_index_view(&b);
-  CHECK(ct_tree_validate(&av) && ct_tree_validate(&bv));
+  CHECK(ct_radix_validate(&a) && ct_radix_validate(&b));
   lb_index_destroy(&a);
   lb_index_destroy(&b);
-  lb_rank_arenas_destroy(&arenas);
-  puts("PASS: key-ordered wide-tree reconciliation with independent hashes and 100 same-key "
+  ct_pool_destroy(&pool);
+  puts("PASS: ordered radix reconciliation with independent hashes and 100 same-key "
        "content edits");
 }

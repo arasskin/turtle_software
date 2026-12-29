@@ -7,7 +7,7 @@ ASAN_OPTIONS ?= quarantine_size_mb=16:thread_local_quarantine_size_kb=64
 SANITIZERS = -fsanitize=address,undefined -fno-omit-frame-pointer
 # Compiler-generated dependencies rebuild only affected targets, including shared headers.
 DEPFLAGS = -MMD -MP
-TEST_NAMES := size_class_test wide_tree_test hash_table_test storage_test reconciliation_test index_sync_test
+TEST_NAMES := member_storage_test member_index_test size_class_test wide_tree_test hash_table_test storage_test reconciliation_test index_sync_test
 TESTS := $(addprefix $(BUILD)/tests/,$(TEST_NAMES)) $(BUILD)/tests/c99_test $(BUILD)/tests/connections_test $(BUILD)/tests/delivery_test $(BUILD)/tests/batch_write_test $(BUILD)/tests/websocket_test
 SANITIZER_TESTS := $(addprefix $(BUILD)/sanitize/,$(TEST_NAMES)) $(BUILD)/sanitize/c99_test $(BUILD)/sanitize/connections_test $(BUILD)/sanitize/delivery_test $(BUILD)/sanitize/batch_write_test $(BUILD)/sanitize/websocket_test
 
@@ -50,3 +50,11 @@ clean:
 # Keep server depfiles separate from pre-flattening build metadata, whose
 # removed src/server.c prerequisite would otherwise block incremental builds.
 -include $(wildcard $(BUILD)/deps/server.d $(BUILD)/deps/server-debug.d $(BUILD)/tests/*.c.d $(BUILD)/sanitize/*.c.d)
+
+# LBS8/9 and LBR4 use composite IDs. Keep a distinct binary and depfile.
+.PHONY: server-members
+server-members: $(BUILD)/server-members
+$(BUILD)/server-members: server.c Makefile
+	@mkdir -p $(@D) $(BUILD)/deps
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DLB_MEMBER_IDS $(DEPFLAGS) -MF $(BUILD)/deps/$(@F).d -O3 -DNDEBUG -o $@ $< $(LDFLAGS) -luring -lsodium
+-include $(BUILD)/deps/server-members.d

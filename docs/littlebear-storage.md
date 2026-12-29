@@ -1,39 +1,52 @@
 # Littlebear storage API
 
-`littlebear/storage.h` joins the namespace table, mutable wide trees, and
-size-class value-file allocator. `storage_uring.h` provides the io_uring submission
-and completion adapter. The storage API uses namespace functions and explicit
-lifetime management; the dense directory owns its backing arrays through C++.
+`littlebear/storage.h` joins the namespace directory, ordered radix indexes and
+size-class value-file allocator. `storage_uring.h` handles io_uring submission
+and completion. The C99 directory owns a dense array and 32-bit linear
+probing indices. A namespace index has two pointers, its root and the store's
+shared node pool. Look up the index again if the directory moves.
 
-The index uses the shared ClojureDart-derived hash-ranked wide tree through
-`index.h`, with one arena per rank shared by all namespaces in a store.
-The generic implementation lives in `containers/tree.h` and
-requires no Dart runtime or OpenSSL. The value-file allocator and I/O state
-machine retain their existing formats and completion rules.
+`littlebear/index.h` uses `containers/radix.h`. Each sorted leaf holds up to
+32 records. Each record contains the unsigned 64-bit key, packed value-file
+reference and cached fingerprint. Compressed branches test the highest
+differing four bits first. This preserves the numeric order required for
+half-open ranges, ordinal selection and count-balanced reconciliation.
+Each child entry caches the cumulative count and XOR through that child.
+`index_sync.h` walks consecutive records in ascending order for leaf lists.
 
-Each leaf entry contains a 64-bit key, packed value-file reference and cached
-fingerprint. Internal nodes hold separators and direct child pointers. Every
-node has a count/XOR summary. Stable key ranks use XXH64(seed 0) over the
-big-endian 8-byte key. The low 32 bits determine the rank, with one level
-for every four trailing zero bits. Ranks range from 0 to 8. Replacements preserve
-rank and topology. `record_index` exposes size, selection by ordinal, range
-count/XOR, bounded enumeration and count-balanced split keys.
+The store releases every root before destroying the shared pool. Supported
+size classes allocate aligned 64 KiB chunks and keep at most one empty
+chunk per class. Other requests go directly to the allocator. The pool
+tracks requested and reserved bytes separately. `ct_pool_trim` releases
+retained empty chunks.
 
-Namespace headers are relocatable, non-owning 24-byte records: root pointer,
-allocator pointer and root rank. The namespace directory uses a dense entry array
-and 32-bit linear probing indices. The store destroys all roots before
-destroying the rank arenas. A temporary stack view accesses each tree.
+## Member index
 
-Each rank arena has a pool of size classes. A size class acquires aligned
-64 KiB chunks on demand, subdivides them into equal-sized slabs and retains
-at most one empty chunk. A node occupies one slab. Requests above 4 KiB
-go to malloc. Each pool tracks requested and reserved bytes separately.
-`ct_pool_trim` releases retained empty chunks.
+The [member build](../littlebear/README.md#member-records) indexes one
+level of collections. The outer slot for a solitary member zero stores the
+file location directly. Other slots own a second radix tree keyed by member
+ID. File slots are multiples of four bytes, so bit zero distinguishes an
+in-memory child pointer from a packed file location. These pointers never
+enter a file, fingerprint or packet. The last deletion removes the primary
+slot. Leaving only member zero returns it to inline storage.
+
+For the outer tree, a leaf's mask is its physical occupancy, while the
+count is its number of logical records. The weight of a child slot is the
+child's count and its fingerprint is the child's XOR. A global rank selects
+an outer slot and a residual rank inside that slot. A range wholly inside
+one primary uses a single primary lookup and a child range summary. Listing
+walks physical slots, expanding only the requested portion of each child.
+
+The namespace exclusively owns both levels. Use `lb_index_destroy` to
+release both. A shallow `ct_radix_snapshot` is unsafe for a member index.
+Concurrent I/O conflicts use the entire pair. The completion path looks
+up the primary again because other members can promote or shrink its tree
+while the operation is pending.
 
 ## Scope and record format
 
 This is an internal API for trusted callers on one event-loop thread. Namespace
-IDs are the existing 128-bit table identifiers; record keys are unsigned 64-bit
+IDs are the existing 128-bit table identifiers; default record keys are unsigned 64-bit
 integers, including zero and `UINT64_MAX`. Values are opaque binary payloads of
 1–65,535 bytes. Offset zero is valid. The packed value reference contains a 48-bit
 file offset and a 16-bit payload length; file limits above 2^48 are rejected.
@@ -46,14 +59,14 @@ is not an ownership proof. The [sync driver](datafriend-network.md) verifies Ed2
 before calling this layer, maps public keys to BLAKE2b-128 directory IDs, and
 validates canonical record bytes. See [reconciliation](reconciliation.md).
 
-Tree allocation failure is recoverable. Insertion allocates before publishing
-split results; deletion reserves join capacity before removing the record.
-Failed edits preserve records, counts, fingerprints and shape, although successful
-capacity growth can remain for reuse. Optional shrink failures retain capacity.
-Replacement does not allocate. Storage reports `no_memory` and rolls back the
-new file slot on failed insertion; a failed deletion cancels its prepared
-file-release ticket and keeps the old record indexed. No partial edit or abort
-is used as the allocation-failure path.
+The storage layer operates on a unique tree. Replacing or removing a record
+requires no new index node. Insertion allocates before publishing split
+results. Failed edits preserve the records, counts and fingerprints. Storage
+reports `no_memory` and rolls back the new file slot on failed insertion.
+A failed deletion cancels the prepared file-release ticket and keeps the old
+record indexed. The container also supports copy-on-write snapshots. They
+preserve index entries only. The caller must separately manage the lifetime
+of the referenced file contents.
 
 ## Namespace and record operations
 
@@ -81,7 +94,7 @@ operation is retryable. Clearing/removal is not an atomic snapshot transition.
 These operations return `busy` while that namespace has pending I/O.
 
 Tree replacement updates its leaf value and all affected fingerprints without
-allocation or topology changes. Existing rank priorities remain in place. New
+allocation or topology changes. New
 record insertion can still fail to allocate tree nodes after its write finishes;
 that failure returns the new file slot and leaves the published index unchanged.
 Release tickets reserve free-list metadata before mutation or I/O, so rollback
@@ -152,12 +165,12 @@ cancellation, concurrent reads/writes, table growth/failure and deletion relocat
 absent-versus-empty behavior, file locking, and reset on reopen. The tree suite
 also checks allocation-free replacement against its structural reference model.
 
-The wide-tree suite additionally checks randomized records/counts/ranges/rank
-selection and injects failure at each requested allocation on insertion and
-deletion paths, including maximum-rank promotion. Shared-root tests check
-namespace-table growth, node reclamation and special-key namespace teardown.
-Storage tests exhaust available slab blocks to force a joining deletion to
-fail, check that the indexed payload remains readable, and retry successfully.
+The index tests compare the radix and wide treap against a reference model.
+Storage tests retain a root and exhaust the allocator to force a failed
+copy-on-write deletion. They check that the payload remains readable and
+then remove all entries with the allocator still exhausted after releasing
+the snapshot. The container suite also checks leaf split failures, ordered
+ranges, rank selection and retained roots.
 
 On Linux the storage test includes real io_uring batched writes, a read, and SQ
 exhaustion. Environments denying io_uring report a skip for that part only; set
@@ -174,8 +187,8 @@ passed ASan/UBSan under a 160 MB memory cap and 75% CPU quota, peaking at
 17,408 KiB resident memory. This is a correctness-test footprint, not a loaded
 server capacity or throughput measurement.
 
-The slab-wide/dense version uses a 3,224-byte store and the same 104-byte request
-on the tested macOS and Linux arm64 builds. Namespace headers remain 24 bytes. The former
+The earlier slab-wide/dense version used a 3,224-byte store and the same 104-byte request
+on the tested macOS and Linux arm64 builds. Its namespace index headers were 24 bytes. The former
 slab-wide/two-choice version used a 3,192-byte store and 192-byte buckets. Prior benchmark
 numbers predate the allocation-failure changes and are not new production
 throughput measurements.

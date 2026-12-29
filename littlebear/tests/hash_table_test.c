@@ -35,7 +35,7 @@ static bool erase(model *m, lb_namespace k) {
   abort();
 }
 bool same(lb_index a, lb_index b) {
-  return a.root == b.root && a.arenas == b.arenas && a.rank == b.rank;
+  return a.root == b.root && a.pool == b.pool;
 }
 void verify(lb_directory *t, model *expected) {
   CHECK(t->count == expected->size);
@@ -61,7 +61,7 @@ void *test_allocate(size_t alignment, size_t bytes) {
   return aligned_memory(alignment, bytes);
 }
 void presence_and_boundaries(void) {
-  CHECK(sizeof(lb_index) == 24);
+  CHECK(sizeof(lb_index) == 2 * sizeof(void *));
   lb_directory t = lb_directory_create(0, test_allocate);
   CHECK(!!t.initialized && allocation_calls == 0);
   CHECK(!t.entries && !t.slots && !t.capacity && !t.buckets);
@@ -73,8 +73,8 @@ void presence_and_boundaries(void) {
     CHECK(!lb_directory_get(&t, key));
     CHECK(lb_directory_insert(&t, key, (lb_index){0}));
     CHECK(!lb_directory_get(&t, key)->root);
-    lb_directory_get(&t, key)->rank = 42;
-    put(&expected, key)->rank = 42;
+    lb_directory_get(&t, key)->root = (ct_radix_branch *)(uintptr_t)42;
+    put(&expected, key)->root = (ct_radix_branch *)(uintptr_t)42;
     verify(&t, &expected);
   }
   // Existing values can change without allocation.
@@ -112,7 +112,7 @@ void collisions_and_deletion(void) {
   for (uint64_t i = 0; i < 512; ++i) {
     lb_namespace k = {123, i};
     lb_index v = {0};
-    v.rank = (unsigned)(i + 1);
+    v.root = (ct_radix_branch *)(uintptr_t)(i + 1);
     CHECK(lb_directory_insert(&t, k, v));
     *put(&expected, k) = v;
   }
@@ -154,7 +154,7 @@ void allocation_failures(void) {
     for (size_t i = 0; i < 1024; ++i) {
       lb_namespace k = {draw(&gen), draw(&gen)};
       lb_index v = {0};
-      v.rank = (unsigned)(i + 1);
+      v.root = (ct_radix_branch *)(uintptr_t)(i + 1);
       if (!lb_directory_insert(&t, k, v)) {
         failed = true;
         ++insert_failures;
@@ -217,7 +217,7 @@ void random_operations(void) {
     case 1:
     case 2: {
       lb_index v = {0};
-      v.root = (ct_node *)(uintptr_t)draw(&gen);
+      v.root = (ct_radix_branch *)(uintptr_t)draw(&gen);
       lb_index *entry = lb_directory_get(&t, key);
       if (entry)
         *entry = v;
@@ -253,22 +253,22 @@ void grows_past_former_limit(void) {
     keys[i].low64 = draw(&gen);
     keys[i].high64 = draw(&gen);
     lb_index v = {0};
-    v.rank = (unsigned)(i + 1);
+    v.root = (ct_radix_branch *)(uintptr_t)(i + 1);
     CHECK(lb_directory_insert(&t, keys[i], v));
   }
   CHECK(t.count == total);
   for (size_t i = 0; i < total; ++i)
-    CHECK(lb_directory_get(&t, keys[i])->rank == i + 1);
+    CHECK(lb_directory_get(&t, keys[i])->root == (ct_radix_branch *)(uintptr_t)(i + 1));
   free(keys);
   lb_directory_destroy(&t);
 }
 void actual_namespaces(void) {
-  lb_rank_arenas arenas = {0};
-  lb_rank_arenas_init(&arenas, NULL);
+  ct_pool pool = {0};
+  ct_pool_init(&pool, NULL);
   lb_directory t = lb_directory_create(1, ct_system_allocate);
   const lb_namespace a = {1, 2}, b = {3, 4};
-  CHECK(lb_directory_insert(&t, a, lb_index_create(&arenas)));
-  CHECK(lb_directory_insert(&t, b, lb_index_create(&arenas)));
+  CHECK(lb_directory_insert(&t, a, lb_index_create(&pool)));
+  CHECK(lb_directory_insert(&t, b, lb_index_create(&pool)));
   CHECK(lb_index_set(lb_directory_get(&t, a), 10, 11, UINT64_MAX) == 1);
   CHECK(lb_index_set(lb_directory_get(&t, b), 20, 22, UINT64_MAX) == 1);
   CHECK(lb_directory_reserve(&t, 16));
@@ -284,9 +284,8 @@ void actual_namespaces(void) {
   lb_directory_clear(&t);
   CHECK(lb_directory_get(&t, b) == NULL);
   lb_directory_destroy(&t);
-  lb_rank_arenas_destroy(&arenas);
-  for (size_t i = 0; i < COUNT(arenas.by_rank); i++)
-    CHECK(arenas.by_rank[i].stats.live_bytes == 0 && arenas.by_rank[i].stats.reserved_bytes == 0);
+  ct_pool_destroy(&pool);
+  CHECK(!pool.stats.live_bytes && !pool.stats.reserved_bytes);
 }
 int main(void) {
   presence_and_boundaries();
