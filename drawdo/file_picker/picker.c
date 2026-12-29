@@ -16,7 +16,7 @@ static char *copy(const char *s) {
     memcpy(p, s, n);
   return p;
 }
-void file_picker_free(file_picker_result *r) {
+void drawdo_file_picker_free(file_picker_result *r) {
   if (!r)
     return;
   if (r->path)
@@ -26,12 +26,12 @@ void file_picker_free(file_picker_result *r) {
   free(r->mime);
   memset(r, 0, sizeof(*r));
 }
-void file_picker_notify(void (*wake)(void)) {
+void drawdo_file_picker_notify(void (*wake)(void)) {
   pthread_mutex_lock(&mutex);
   notify = wake;
   pthread_mutex_unlock(&mutex);
 }
-bool file_picker_open(file_picker_kind kind) {
+bool drawdo_file_picker_open(file_picker_kind kind) {
   if (kind != FILE_PICKER_FILE && kind != FILE_PICKER_PHOTO)
     return false;
   pthread_mutex_lock(&mutex);
@@ -51,7 +51,7 @@ bool file_picker_open(file_picker_kind kind) {
   pthread_mutex_unlock(&mutex);
   return false;
 }
-bool file_picker_poll(file_picker_result *out) {
+bool drawdo_file_picker_poll(file_picker_result *out) {
   if (!out)
     return false;
   pthread_mutex_lock(&mutex);
@@ -72,7 +72,7 @@ void picker_finish(uint64_t id, file_picker_status status, const char *path,
     r.mime = copy(mime && *mime ? mime : "application/octet-stream");
     if (!r.path || !r.name || !r.mime) {
       remove(path);
-      file_picker_free(&r);
+      drawdo_file_picker_free(&r);
       r.status = FILE_PICKER_ERROR;
       error = "Cannot allocate file metadata";
     }
@@ -94,5 +94,5 @@ void picker_finish(uint64_t id, file_picker_status status, const char *path,
       notify();
   }
   pthread_mutex_unlock(&mutex);
-  file_picker_free(&r);
+  drawdo_file_picker_free(&r);
 }

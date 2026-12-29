@@ -12,16 +12,16 @@ static const link_rule routes[] = {
 };
 
 bool open_url(const char *url) {
-  return links_receive(url, routes, sizeof(routes) / sizeof(*routes));
+  return drawdo_links_receive(url, routes, sizeof(routes) / sizeof(*routes));
 }
 ```
 
 Matching is literal and case sensitive. The first matching prefix owns
 the entire suffix, even if its validator rejects it. Validate before
-calling `links_post(kind, key, event_id)` for a non-URL event.
+calling `drawdo_links_post(kind, key, event_id)` for a non-URL event.
 
-Use `links_wake` to attach a thread-safe wake function. The owner loop
-takes one copied event with `links_take`. A newer accepted event replaces
+Use `drawdo_links_wake` to attach a thread-safe wake function. The owner loop
+takes one copied event with `drawdo_links_take`. A newer accepted event replaces
 a pending one. Early arrivals survive until the loop attaches. Pass NULL
 to detach the wake function. The mailbox is process-wide.
 

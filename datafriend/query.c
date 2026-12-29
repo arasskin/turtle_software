@@ -676,7 +676,7 @@ fail:
   query_free(q);
   return false;
 }
-bool df_subscribe(df_store *s, df_bytes packet, uint64_t *id) {
+bool df_wire_subscribe(df_store *s, df_bytes packet, uint64_t *id) {
   return subscribe(s, packet, NULL, 0, false, id);
 }
 static bool direct(df_store *s, df_query_spec spec, uint64_t *id, df_writer *saved) {
@@ -766,7 +766,7 @@ bool df_subscribe_direct(df_store *s, df_query_spec spec, uint64_t *id) {
 bool df_query_template(df_store *s, df_query_spec spec, df_writer *saved) {
   return direct(s, spec, NULL, saved);
 }
-void df_unsubscribe(df_store *s, uint64_t id) {
+void df_wire_unsubscribe(df_store *s, uint64_t id) {
   ct_pair *p = ct_map_get(&s->views, id);
   if (!p)
     return;
@@ -799,7 +799,7 @@ void df_query_release(df_store *s, df_query *q) {
 }
 void df_queries_free(df_store *s) {
   while (s->views.size)
-    df_unsubscribe(s, s->views.items[s->views.size - 1].key);
+    df_wire_unsubscribe(s, s->views.items[s->views.size - 1].key);
   ct_map_free(&s->views);
   ct_map_free(&s->groups);
   ct_map *maps[] = {&s->general_routes, &s->fixed_routes, &s->predicate_routes};

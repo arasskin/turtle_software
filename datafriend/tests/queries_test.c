@@ -19,7 +19,7 @@ enum { Q = 101, OTHER = 102, FIELD = 10, BINDING = 11, ROW = 12, OWNER = 13 };
 #define LINK (DF_LOCAL | 2001u)
 
 static void put(df_edit *edit, unsigned id, unsigned attr, df_value value) {
-  CHECK(df_edit_set(edit, id, attr, value));
+  CHECK(df_set(edit, id, attr, value));
 }
 
 static void apply(df_store *store, df_edit *edit) {
@@ -107,7 +107,7 @@ static void isolation(df_store *a, df_store *b) {
   CHECK(!df_queries_active_at(left, 1));
 
   // Leave one definition queued while its twin in the other store changes.
-  CHECK(df_edit_unset(&e, Q, DF_SAVED_QUERY_SIZE));
+  CHECK(df_unset(&e, Q, DF_SAVED_QUERY_SIZE));
   apply(a, &e);
   put(&e, ROW, VALUE, df_int(43));
   apply(b, &e);
@@ -200,7 +200,7 @@ static void churn(df_store *store) {
   unsigned expected[N] = {0}, random = 7;
   bool present = true;
   df_edit e = {0};
-  CHECK(df_edit_unset(&e, OWNER, LINK));
+  CHECK(df_unset(&e, OWNER, LINK));
   put(&e, BINDING, DF_SAVED_FIELD_TYPE, df_string_z("query"));
   apply(store, &e);
   df_queries *lib = df_queries_open(store, NULL, NULL);
@@ -221,7 +221,7 @@ static void churn(df_store *store) {
       if (present)
         put(&e, Q, DF_SAVED_QUERY_SIZE, df_int(1));
       else
-        CHECK(df_edit_unset(&e, Q, DF_SAVED_QUERY_SIZE));
+        CHECK(df_unset(&e, Q, DF_SAVED_QUERY_SIZE));
     }
     for (unsigned j = 0; j < 7; ++j) {
       random = random * 1664525u + 1013904223u;
@@ -230,7 +230,7 @@ static void churn(df_store *store) {
       if (expected[i])
         put(&e, BASE + i, LINK, df_entity(expected[i]));
       else
-        CHECK(df_edit_unset(&e, BASE + i, LINK));
+        CHECK(df_unset(&e, BASE + i, LINK));
       if (j == 2)
         apply(store, &e);
     }
@@ -247,7 +247,7 @@ static void churn(df_store *store) {
     CHECK(!!df_queries_view(lib, OTHER) == !!others);
   }
   for (unsigned i = 0; i < N; ++i)
-    CHECK(df_edit_unset(&e, BASE + i, LINK));
+    CHECK(df_unset(&e, BASE + i, LINK));
   put(&e, Q, DF_SAVED_QUERY_SIZE, df_int(1));
   apply(store, &e);
   CHECK(df_queries_sync(lib) && df_store_watch_count(store) == idle);
@@ -273,7 +273,7 @@ static void references(df_store *store) {
   apply(store, &e);
   CHECK(df_queries_sync(lib) && df_queries_binding(lib, 0, LINK) == Q);
   CHECK(df_queries_view(lib, Q) == q && df_queries_view(lib, OTHER) == other);
-  CHECK(df_edit_unset(&e, Q, DF_SAVED_QUERY_SIZE));
+  CHECK(df_unset(&e, Q, DF_SAVED_QUERY_SIZE));
   apply(store, &e);
   CHECK(df_queries_sync(lib) && !df_queries_view(lib, Q) && !df_queries_binding(lib, 0, LINK));
   put(&e, Q, DF_SAVED_QUERY_SIZE, df_int(1));

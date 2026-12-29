@@ -31,9 +31,9 @@ The sample opens a scoped store under `~/Library/Application Support/<bundle-id>
 Keep local and shared facts in that store. For state that should last only
 through development restarts, use stable `DF_TRANSIENT` attribute numbers.
 
-1. Seed transient defaults in the init callback. Call `mac_reload_start(store, NULL)`
+1. Seed transient defaults in the init callback. Call `drawdo_mac_reload_start(store, NULL)`
    before subscribing. An optional predicate can reject obsolete facts.
-2. After `sg_commit()`, call `mac_reload_frame(store, busy)`. Pass true during a
+2. After `sg_commit()`, call `drawdo_mac_reload_frame(store, busy)`. Pass true during a
    drag, unfinished edit or other operation that must complete before quitting.
 3. Release watches and close the store in the ordinary Sokol cleanup callback.
    Guard both reload calls with `#ifdef DRAWDO_RELOAD`. Release builds omit them.

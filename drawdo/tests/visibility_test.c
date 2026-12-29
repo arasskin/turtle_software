@@ -38,18 +38,18 @@ static bool record(df_watch *window, ui_canvas c, ui_direction direction, uint32
   ui_range_cursor cursor;
   df_entities sorted = {0};
   df_view *v = window->result;
-  CHECK(z ? ui_range_sorted(&cursor, v, direction, z, &sorted)
-          : ui_range_begin(&cursor, v, direction));
+  CHECK(z ? drawdo_range_sorted(&cursor, v, direction, z, &sorted)
+          : drawdo_range_begin(&cursor, v, direction));
   uint32_t id;
-  while (ui_range_next(&cursor, &id)) {
+  while (drawdo_range_next(&cursor, &id)) {
     float p = position(v, id, attr);
     ui_rect box = attr == page_x  ? (ui_rect){p, 0, 100, 100}
                   : attr == ink_y ? (ui_rect){20, p, 70, 5}
                                   : (ui_rect){0, p, 100, 30};
-    if (!ui_intersects(c, box))
+    if (!drawdo_intersects(c, box))
       continue;
     CHECK(t->n < 16);
-    t->at[t->n] = ui_global(c, (ui_point){box.x, box.y});
+    t->at[t->n] = drawdo_global(c, (ui_point){box.x, box.y});
     t->clips[t->n] = c.clip;
     t->ids[t->n++] = id;
   }
@@ -62,8 +62,8 @@ static void expect(trace *t, const uint32_t *ids, size_t n) {
 }
 static void dispatch_test(df_store *s, df_index *rows, df_index *ink, ui_canvas screen) {
   df_watch *r = NULL, *strokes = NULL;
-  CHECK(ui_project_range(&r, rows, screen, UI_BY_Y, 30));
-  CHECK(ui_project_range(&strokes, ink, screen, UI_BY_Y, 5));
+  CHECK(drawdo_project_range(&r, rows, screen, UI_BY_Y, 30));
+  CHECK(drawdo_project_range(&strokes, ink, screen, UI_BY_Y, 5));
   trace t = {0};
   CHECK(record(r, screen, UI_FORWARD, row_y, 0, &t));
   CHECK(record(strokes, screen, UI_FORWARD, ink_y, 0, &t));
@@ -71,45 +71,45 @@ static void dispatch_test(df_store *s, df_index *rows, df_index *ink, ui_canvas 
   ui_pointer finger = {0};
   ui_pointer_event down = {UI_POINTER_DOWN, 12, {40, 12}, 1};
   ui_hit_query q = {.point = down.point};
-  CHECK(!ui_dispatch_pointer(&finger, down, 6, &q));
-  CHECK(ui_hit(screen, (ui_rect){20, position(strokes->result, 3, ink_y), 70, 5}, down.point));
-  CHECK(ui_offer_hit(&q, 3, 1, 1));
-  CHECK(ui_hit(screen, (ui_rect){0, position(r->result, 6, row_y), 100, 30}, down.point));
-  CHECK(ui_offer_hit(&q, 6, 2, 5));
-  CHECK(!ui_offer_hit(&q, 5, 2, 5) && !q.tied);
-  CHECK(q.winner.id == 6 && q.winner.height == 5 && ui_dispatch_pointer(&finger, down, 6, &q));
-  CHECK(!ui_dispatch_pointer(&finger, down, 6, &q));
+  CHECK(!drawdo_dispatch_pointer(&finger, down, 6, &q));
+  CHECK(drawdo_hit(screen, (ui_rect){20, position(strokes->result, 3, ink_y), 70, 5}, down.point));
+  CHECK(drawdo_offer_hit(&q, 3, 1, 1));
+  CHECK(drawdo_hit(screen, (ui_rect){0, position(r->result, 6, row_y), 100, 30}, down.point));
+  CHECK(drawdo_offer_hit(&q, 6, 2, 5));
+  CHECK(!drawdo_offer_hit(&q, 5, 2, 5) && !q.tied);
+  CHECK(q.winner.id == 6 && q.winner.height == 5 && drawdo_dispatch_pointer(&finger, down, 6, &q));
+  CHECK(!drawdo_dispatch_pointer(&finger, down, 6, &q));
   df_watch_remove(s, &r);
   ui_pointer_event move = {UI_POINTER_MOVE, 12, {40, 80}, 1.1};
-  CHECK(ui_dispatch_pointer(&finger, move, 6, NULL));
+  CHECK(drawdo_dispatch_pointer(&finger, move, 6, NULL));
   CHECK(q.winner.id == 6 && finger.active && finger.dragged && finger.last.y == 80);
   ui_pointer_event up = {UI_POINTER_UP, 13, {0}, 1.2};
-  CHECK(!ui_dispatch_pointer(&finger, up, 6, NULL));
+  CHECK(!drawdo_dispatch_pointer(&finger, up, 6, NULL));
   up.id = 12;
-  CHECK(ui_dispatch_pointer(&finger, up, 6, NULL) && !finger.active);
+  CHECK(drawdo_dispatch_pointer(&finger, up, 6, NULL) && !finger.active);
   q = (ui_hit_query){.point = down.point};
-  CHECK(ui_offer_hit(&q, 3, 1, 1) && ui_dispatch_pointer(&finger, down, 6, &q));
+  CHECK(drawdo_offer_hit(&q, 3, 1, 1) && drawdo_dispatch_pointer(&finger, down, 6, &q));
   df_watch_remove(s, &strokes);
   ui_pointer_event cancel = {UI_POINTER_CANCEL, 12, {0}, 1.3};
-  CHECK(ui_dispatch_pointer(&finger, cancel, 6, NULL) && !finger.active);
+  CHECK(drawdo_dispatch_pointer(&finger, cancel, 6, NULL) && !finger.active);
 }
 static void linked_test(df_store *store) {
   const uint32_t link = DF_TRANSIENT | 5;
   df_watch *watch = source(store, link);
   df_entities ids = {0};
   df_edit edit = {0};
-  CHECK(watch && ui_linked_entities(watch->result, link, &ids) && !ids.count);
-  CHECK(df_edit_set(&edit, 40, link, df_entity(0)) &&
-        df_edit_set(&edit, 10, link, df_entity(40)) &&
-        df_edit_set(&edit, 30, link, df_entity(10)) && df_edit_apply(store, &edit) == DF_OK);
-  CHECK(ui_linked_entities(watch->result, link, &ids) && ids.count == 3 &&
+  CHECK(watch && drawdo_linked_entities(watch->result, link, &ids) && !ids.count);
+  CHECK(df_set(&edit, 40, link, df_entity(0)) &&
+        df_set(&edit, 10, link, df_entity(40)) &&
+        df_set(&edit, 30, link, df_entity(10)) && df_edit_apply(store, &edit) == DF_OK);
+  CHECK(drawdo_linked_entities(watch->result, link, &ids) && ids.count == 3 &&
         !memcmp(ids.data, (uint32_t[]){40,10,30}, 3 * sizeof(uint32_t)));
   // One fork, one detached row and a cycle must still terminate and visit each row once.
-  CHECK(df_edit_set(&edit, 20, link, df_entity(40)) &&
-        df_edit_set(&edit, 50, link, df_entity(99)) &&
-        df_edit_set(&edit, 60, link, df_entity(70)) &&
-        df_edit_set(&edit, 70, link, df_entity(60)) && df_edit_apply(store, &edit) == DF_OK);
-  CHECK(ui_linked_entities(watch->result, link, &ids) && ids.count == 7 &&
+  CHECK(df_set(&edit, 20, link, df_entity(40)) &&
+        df_set(&edit, 50, link, df_entity(99)) &&
+        df_set(&edit, 60, link, df_entity(70)) &&
+        df_set(&edit, 70, link, df_entity(60)) && df_edit_apply(store, &edit) == DF_OK);
+  CHECK(drawdo_linked_entities(watch->result, link, &ids) && ids.count == 7 &&
         !memcmp(ids.data, (uint32_t[]){40,10,30,20,50,60,70}, 7 * sizeof(uint32_t)));
   df_entities_free(&ids);
   df_edit_free(&edit);
@@ -121,14 +121,14 @@ static const ui_button_fields buttons = {
 };
 static unsigned pointer(df_store *s, unsigned row, ui_pointer_phase phase, unsigned over) {
   df_edit e = {0};
-  unsigned hit = ui_button_input(s, &e, &buttons, row, phase, over);
+  unsigned hit = drawdo_button_input(s, &e, &buttons, row, phase, over);
   CHECK(!e.failed && df_edit_apply(s, &e) == DF_OK);
   df_edit_free(&e);
   return hit;
 }
 static void bind_button(df_store *s, ui_button_spec b) {
   df_edit e = {0};
-  ui_set_button_spec(&e, &buttons, 110, b);
+  drawdo_set_button_spec(&e, &buttons, 110, b);
   CHECK(!e.failed && df_edit_apply(s, &e) == DF_OK);
   df_edit_free(&e);
 }
@@ -138,7 +138,7 @@ static void button_test(df_store *s) {
   CHECK(!pointer(s, 1, UI_POINTER_DOWN, 110));
   CHECK(!pointer(s, 2, UI_POINTER_UP, 110));
   CHECK(!pointer(s, 1, UI_POINTER_MOVE, 0));
-  CHECK(ui_button_number(s, 1, buttons.capture) == 110);
+  CHECK(drawdo_button_number(s, 1, buttons.capture) == 110);
   b.label = "Stop listening";
   bind_button(s, b);
   CHECK(pointer(s, 1, UI_POINTER_UP, 110) == 110);
@@ -152,12 +152,12 @@ static void button_test(df_store *s) {
     if (i==3) changed.enabled = false;
     bind_button(s, changed);
     CHECK(!pointer(s, 1, UI_POINTER_UP, 110));
-    CHECK(!ui_button_number(s, 1, buttons.capture));
+    CHECK(!drawdo_button_number(s, 1, buttons.capture));
     bind_button(s, b);
   }
   b.enabled = false;
   bind_button(s, b);
-  CHECK(!pointer(s, 1, UI_POINTER_DOWN, 110) && !ui_button_number(s, 1, buttons.capture));
+  CHECK(!pointer(s, 1, UI_POINTER_DOWN, 110) && !drawdo_button_number(s, 1, buttons.capture));
   b.enabled = true;
   bind_button(s, b);
   CHECK(!pointer(s, 1, UI_POINTER_UP, 110));
@@ -172,84 +172,84 @@ static void component_test(df_store *s) {
   ui_component_fields f = {a, a+1, a+2, a+3, a+4, a+5, a+6, a+7, a+8};
   df_edit e = {0};
   df_value raw;
-  ui_place_component(&e, &f, 101, (ui_rect){12, 8, 44, 44}, true, "Run");
+  drawdo_place_component(&e, &f, 101, (ui_rect){12, 8, 44, 44}, true, "Run");
   CHECK(df_edit_apply(s, &e) == DF_OK && df_store_get(s, 101, f.x, &raw) == DF_OK);
-  ui_place_component(&e, &f, 101, (ui_rect){0}, false, NULL);
+  drawdo_place_component(&e, &f, 101, (ui_rect){0}, false, NULL);
   CHECK(df_edit_apply(s, &e) == DF_OK && df_store_get(s, 101, f.x, &raw) == DF_ABSENT);
-  ui_place_component(&e, &f, 101, (ui_rect){20, 8, 44, 44}, true, NULL);
+  drawdo_place_component(&e, &f, 101, (ui_rect){20, 8, 44, 44}, true, NULL);
   CHECK(df_edit_apply(s, &e) == DF_OK && !strcmp(df_store_text_z(s, 101, f.label), "Run"));
   df_edit_free(&e);
   uint32_t capture = 0;
-  CHECK(!ui_component_press(&capture, UI_POINTER_DOWN, 101) && capture == 101);
-  CHECK(!ui_component_press(&capture, UI_POINTER_UP, 102) && !capture);
-  CHECK(!ui_component_press(&capture, UI_POINTER_DOWN, 101));
-  CHECK(!ui_component_press(&capture, UI_POINTER_CANCEL, 101) && !capture);
-  CHECK(!ui_component_press(&capture, UI_POINTER_UP, 101));
-  CHECK(!ui_component_press(&capture, UI_POINTER_DOWN, 101));
-  CHECK(ui_component_press(&capture, UI_POINTER_UP, 101) == 101 && !capture);
+  CHECK(!drawdo_component_press(&capture, UI_POINTER_DOWN, 101) && capture == 101);
+  CHECK(!drawdo_component_press(&capture, UI_POINTER_UP, 102) && !capture);
+  CHECK(!drawdo_component_press(&capture, UI_POINTER_DOWN, 101));
+  CHECK(!drawdo_component_press(&capture, UI_POINTER_CANCEL, 101) && !capture);
+  CHECK(!drawdo_component_press(&capture, UI_POINTER_UP, 101));
+  CHECK(!drawdo_component_press(&capture, UI_POINTER_DOWN, 101));
+  CHECK(drawdo_component_press(&capture, UI_POINTER_UP, 101) == 101 && !capture);
 }
 static void control_test(df_store *s) {
   ui_rect r={10,20,300,32};
-  ui_rect left=ui_row(r,4,2,0), right=ui_row(r,4,2,1);
+  ui_rect left=drawdo_row(r,4,2,0), right=drawdo_row(r,4,2,1);
   CHECK(left.w==148 && right.x==162 && right.h==32);
-  ui_rect top=ui_column(r,2,2,0), bottom=ui_column(r,2,2,1);
+  ui_rect top=drawdo_column(r,2,2,0), bottom=drawdo_column(r,2,2,1);
   CHECK(top.h==15 && bottom.y==37 && bottom.w==300);
-  left=ui_split(r,.25f,4,0);
-  right=ui_split(r,.25f,4,1);
+  left=drawdo_split(r,.25f,4,0);
+  right=drawdo_split(r,.25f,4,1);
   CHECK(left.w==74 && right.x==88 && right.w==222);
-  CHECK(ui_center(r,100,12).x==110 && ui_inset(r,3).h==26);
-  CHECK(!ui_row(r,4,0,0).w && !ui_row(r,4,2,2).h);
-  CHECK(!ui_column(r,4,0,0).h && !ui_split(r,.25f,4,2).w);
-  CHECK(ui_row(r,4,1,0).w==r.w && ui_column(r,4,1,0).h==r.h);
-  CHECK(!ui_row(r,320,2,0).w && !ui_row(r,320,2,1).w);
+  CHECK(drawdo_center(r,100,12).x==110 && drawdo_inset(r,3).h==26);
+  CHECK(!drawdo_row(r,4,0,0).w && !drawdo_row(r,4,2,2).h);
+  CHECK(!drawdo_column(r,4,0,0).h && !drawdo_split(r,.25f,4,2).w);
+  CHECK(drawdo_row(r,4,1,0).w==r.w && drawdo_column(r,4,1,0).h==r.h);
+  CHECK(!drawdo_row(r,320,2,0).w && !drawdo_row(r,320,2,1).w);
 
   enum { id=120, row=99 };
   df_match m[UI_BUTTON_FIELDS];
-  df_watch *all=df_watch_query(s,ui_query_controls(m),(df_closure){0});
-  df_watch *only=df_watch_query(s,ui_query_buttons(m),(df_closure){0});
-  df_watch *hits=df_watch_query(s,ui_query_interactive(m),(df_closure){0});
-  df_watch *click=df_watch_query(s,ui_query_activation(m,id),(df_closure){0});
+  df_watch *all=df_watch_query(s,drawdo_query_controls(m),(df_closure){0});
+  df_watch *only=df_watch_query(s,drawdo_query_buttons(m),(df_closure){0});
+  df_watch *hits=df_watch_query(s,drawdo_query_interactive(m),(df_closure){0});
+  df_watch *click=df_watch_query(s,drawdo_query_activation(m,id),(df_closure){0});
   CHECK(all && only && hits && click);
   df_edit e={0};
-  ui_set_button(&e,id,(ui_button){.bounds=r,.label="Play",.enabled=true,.background=33});
-  ui_place_component(&e,&ui_components,121,r,false,"Title");
+  drawdo_set_button(&e,id,(ui_button){.bounds=r,.label="Play",.enabled=true,.background=33});
+  drawdo_place_component(&e,&ui_components,121,r,false,"Title");
   CHECK(df_edit_apply(s,&e)==DF_OK);
-  CHECK(ui_visible(all->result,121) && !ui_visible(only->result,121));
-  CHECK(ui_interactive(hits->result,id) && !ui_visible(hits->result,121));
-  ui_button b=ui_get_button(only->result,id);
+  CHECK(drawdo_visible(all->result,121) && !drawdo_visible(only->result,121));
+  CHECK(drawdo_interactive(hits->result,id) && !drawdo_visible(hits->result,121));
+  ui_button b=drawdo_get_button(only->result,id);
   CHECK(b.bounds.w==300 && b.action==id && b.enabled && b.background==33);
   CHECK(!b.activated && !b.pressed && !b.hovered && !strcmp(b.label,"Play"));
-  ui_set_label(&e,id,"Resume");
-  ui_set_pressed(&e,id,true);
-  ui_set_hovered(&e,id,true);
-  ui_set_capture(&e,s,row,id);
-  ui_set_interactive(&e,id,false);
-  CHECK(df_edit_apply(s,&e)==DF_OK && ui_captured(s,row)==id);
-  b=ui_get_button(only->result,id);
+  drawdo_set_label(&e,id,"Resume");
+  drawdo_set_pressed(&e,id,true);
+  drawdo_set_hovered(&e,id,true);
+  drawdo_set_capture(&e,s,row,id);
+  drawdo_set_interactive(&e,id,false);
+  CHECK(df_edit_apply(s,&e)==DF_OK && drawdo_captured(s,row)==id);
+  b=drawdo_get_button(only->result,id);
   CHECK(!strcmp(b.label,"Resume") && b.enabled && b.hovered && b.pressed && b.background==33);
-  CHECK(!ui_visible(hits->result,id) && ui_visible(all->result,id));
-  ui_set_activated(&e,id,5000000000LL);
-  ui_set_activated(&e,121,12);
-  ui_set_visible(&e,id,false);
-  CHECK(df_edit_apply(s,&e)==DF_OK && !ui_visible(only->result,id));
-  CHECK(df_view_size(click->result)==1 && ui_activated(click->result,id)==5000000000LL);
-  ui_set_visible(&e,id,true);
-  ui_set_interactive(&e,id,true);
-  ui_set_enabled(&e,id,false);
-  CHECK(df_edit_apply(s,&e)==DF_OK && ui_visible(hits->result,id));
-  CHECK(!ui_interact_button(s,&e,row,UI_POINTER_UP,id,101));
-  CHECK(df_edit_apply(s,&e)==DF_OK && !ui_captured(s,row));
-  CHECK(!ui_pressed(only->result,id) && !ui_hovered(only->result,id));
-  CHECK(ui_activated(only->result,id)==5000000000LL && !ui_enabled(only->result,id));
-  ui_set_enabled(&e,id,true);
+  CHECK(!drawdo_visible(hits->result,id) && drawdo_visible(all->result,id));
+  drawdo_set_activated(&e,id,5000000000LL);
+  drawdo_set_activated(&e,121,12);
+  drawdo_set_visible(&e,id,false);
+  CHECK(df_edit_apply(s,&e)==DF_OK && !drawdo_visible(only->result,id));
+  CHECK(df_view_size(click->result)==1 && drawdo_activated(click->result,id)==5000000000LL);
+  drawdo_set_visible(&e,id,true);
+  drawdo_set_interactive(&e,id,true);
+  drawdo_set_enabled(&e,id,false);
+  CHECK(df_edit_apply(s,&e)==DF_OK && drawdo_visible(hits->result,id));
+  CHECK(!drawdo_interact_button(s,&e,row,UI_POINTER_UP,id,101));
+  CHECK(df_edit_apply(s,&e)==DF_OK && !drawdo_captured(s,row));
+  CHECK(!drawdo_pressed(only->result,id) && !drawdo_hovered(only->result,id));
+  CHECK(drawdo_activated(only->result,id)==5000000000LL && !drawdo_enabled(only->result,id));
+  drawdo_set_enabled(&e,id,true);
   CHECK(df_edit_apply(s,&e)==DF_OK);
-  CHECK(!ui_interact_button(s,&e,row,UI_POINTER_DOWN,id,102));
-  CHECK(df_edit_apply(s,&e)==DF_OK && ui_pressed(only->result,id));
-  ui_set_label(&e,id,"Start");
-  CHECK(df_edit_apply(s,&e)==DF_OK && ui_pressed(only->result,id));
-  CHECK(ui_interact_button(s,&e,row,UI_POINTER_UP,id,103)==id);
-  CHECK(df_edit_apply(s,&e)==DF_OK && ui_activated(click->result,id)==103);
-  CHECK(!ui_pressed(only->result,id) && ui_hovered(only->result,id));
+  CHECK(!drawdo_interact_button(s,&e,row,UI_POINTER_DOWN,id,102));
+  CHECK(df_edit_apply(s,&e)==DF_OK && drawdo_pressed(only->result,id));
+  drawdo_set_label(&e,id,"Start");
+  CHECK(df_edit_apply(s,&e)==DF_OK && drawdo_pressed(only->result,id));
+  CHECK(drawdo_interact_button(s,&e,row,UI_POINTER_UP,id,103)==id);
+  CHECK(df_edit_apply(s,&e)==DF_OK && drawdo_activated(click->result,id)==103);
+  CHECK(!drawdo_pressed(only->result,id) && drawdo_hovered(only->result,id));
   df_edit_free(&e);
   df_watch_remove(s,&all);
   df_watch_remove(s,&only);
@@ -258,7 +258,7 @@ static void control_test(df_store *s) {
 }
 /* The offscreen scene needs label metrics but no window or GPU. */
 static const char *painted;
-bool ui_text(ui_label *out, const char *text, float font, float scale, float w, float h) {
+bool drawdo_text(ui_label *out, const char *text, float font, float scale, float w, float h) {
   CHECK(text && font>0 && scale>0 && w>0 && h>0);
   painted=text;
   *out=(ui_label){.view=1,.w=w,.h=font,.content_width=w};
@@ -267,83 +267,83 @@ bool ui_text(ui_label *out, const char *text, float font, float scale, float w, 
 static void value_controls_test(df_store *s) {
   enum { row=151, sound=152, gain=153, search=154 };
   df_match m[UI_CONTROL_FIELDS];
-  df_watch *controls=df_watch_query(s,ui_query_controls(m),(df_closure){0});
+  df_watch *controls=df_watch_query(s,drawdo_query_controls(m),(df_closure){0});
   CHECK(controls);
   df_edit e={0};
   ui_toggle t={.bounds={5,5,40,22},.enabled=true};
   ui_slider g={.bounds={10,40,100,22},.min=-10,.max=30,.enabled=true};
   ui_input q={.bounds={5,80,150,30},.placeholder="Search",.enabled=true};
-  ui_set_checked(&e,sound,true);
-  ui_set_value(&e,gain,25);
-  ui_set_toggle(&e,sound,t);
-  ui_set_slider(&e,gain,g);
-  ui_set_input(&e,search,q);
+  drawdo_set_checked(&e,sound,true);
+  drawdo_set_value(&e,gain,25);
+  drawdo_set_toggle(&e,sound,t);
+  drawdo_set_slider(&e,gain,g);
+  drawdo_set_input(&e,search,q);
   CHECK(df_edit_apply(s,&e)==DF_OK);
-  CHECK(ui_get_toggle(controls->result,sound).checked);
-  CHECK(ui_get_slider(controls->result,gain).value==25);
+  CHECK(drawdo_get_toggle(controls->result,sound).checked);
+  CHECK(drawdo_get_slider(controls->result,gain).value==25);
   ui_input_style style={.fill=1,.ink=2,.placeholder=3,.font=13,.scale=2,.padding=4};
   ui_scene scene={0};
-  ui_canvas c=ui_begin_scene(&scene,(ui_rect){0,0,300,160});
-  ui_draw_input(c,ui_get_input(controls->result,search),style);
+  ui_canvas c=drawdo_begin_scene(&scene,(ui_rect){0,0,300,160});
+  drawdo_draw_input(c,drawdo_get_input(controls->result,search),style);
   CHECK(painted && !strcmp(painted,"Search"));
-  CHECK(ui_interact_input(&e,controls->result,search,"café"));
+  CHECK(drawdo_interact_input(&e,controls->result,search,"café"));
   q.bounds.w=190;
-  ui_set_input(&e,search,q);
+  drawdo_set_input(&e,search,q);
   CHECK(df_edit_apply(s,&e)==DF_OK);
-  CHECK(!ui_interact_input(&e,controls->result,search,"café"));
-  CHECK(!ui_interact_input(&e,controls->result,0,"lost focus"));
-  ui_input got=ui_get_input(controls->result,search);
+  CHECK(!drawdo_interact_input(&e,controls->result,search,"café"));
+  CHECK(!drawdo_interact_input(&e,controls->result,0,"lost focus"));
+  ui_input got=drawdo_get_input(controls->result,search);
   CHECK(got.bounds.w==190 && !strcmp(got.text,"café"));
-  ui_draw_input(c,got,style);
+  drawdo_draw_input(c,got,style);
   CHECK(!strcmp(painted,"café"));
-  ui_set_enabled(&e,search,false);
-  CHECK(df_edit_apply(s,&e)==DF_OK && !ui_interact_input(&e,controls->result,search,"disabled"));
+  drawdo_set_enabled(&e,search,false);
+  CHECK(df_edit_apply(s,&e)==DF_OK && !drawdo_interact_input(&e,controls->result,search,"disabled"));
 
   for (int cancel=1;cancel>=0;--cancel) {
-    ui_interact_button(s,&e,row,UI_POINTER_DOWN,sound,4);
+    drawdo_interact_button(s,&e,row,UI_POINTER_DOWN,sound,4);
     CHECK(df_edit_apply(s,&e)==DF_OK);
-    ui_set_toggle(&e,sound,t);
-    CHECK(df_edit_apply(s,&e)==DF_OK && ui_pressed(controls->result,sound));
+    drawdo_set_toggle(&e,sound,t);
+    CHECK(df_edit_apply(s,&e)==DF_OK && drawdo_pressed(controls->result,sound));
     if (cancel) {
-      ui_interact_button(s,&e,row,UI_POINTER_CANCEL,0,5);
+      drawdo_interact_button(s,&e,row,UI_POINTER_CANCEL,0,5);
       CHECK(df_edit_apply(s,&e)==DF_OK);
     }
-    uint32_t activated=ui_interact_button(s,&e,row,UI_POINTER_UP,sound,6);
-    CHECK(ui_interact_toggle(&e,controls->result,activated)==!cancel);
-    CHECK(df_edit_apply(s,&e)==DF_OK && ui_get_toggle(controls->result,sound).checked==cancel);
+    uint32_t activated=drawdo_interact_button(s,&e,row,UI_POINTER_UP,sound,6);
+    CHECK(drawdo_interact_toggle(&e,controls->result,activated)==!cancel);
+    CHECK(df_edit_apply(s,&e)==DF_OK && drawdo_get_toggle(controls->result,sound).checked==cancel);
   }
-  ui_interact_button(s,&e,row,UI_POINTER_DOWN,gain,7);
-  CHECK(ui_interact_slider(s,&e,row,controls->result,gain,UI_POINTER_DOWN,gain,60));
-  CHECK(df_edit_apply(s,&e)==DF_OK && ui_get_slider(controls->result,gain).value==10);
+  drawdo_interact_button(s,&e,row,UI_POINTER_DOWN,gain,7);
+  CHECK(drawdo_interact_slider(s,&e,row,controls->result,gain,UI_POINTER_DOWN,gain,60));
+  CHECK(df_edit_apply(s,&e)==DF_OK && drawdo_get_slider(controls->result,gain).value==10);
   g.bounds.w=130;
-  ui_set_slider(&e,gain,g);
-  CHECK(df_edit_apply(s,&e)==DF_OK && ui_captured(s,row)==gain);
-  CHECK(ui_get_slider(controls->result,gain).value==10 && ui_pressed(controls->result,gain));
-  ui_interact_button(s,&e,row,UI_POINTER_MOVE,0,8);
-  CHECK(ui_interact_slider(s,&e,row,controls->result,gain,UI_POINTER_MOVE,0,220));
-  CHECK(df_edit_apply(s,&e)==DF_OK && ui_get_slider(controls->result,gain).value==30);
-  ui_interact_button(s,&e,row,UI_POINTER_UP,0,9);
-  CHECK(ui_interact_slider(s,&e,row,controls->result,gain,UI_POINTER_UP,0,-34));
-  CHECK(df_edit_apply(s,&e)==DF_OK && !ui_captured(s,row));
-  CHECK(ui_get_slider(controls->result,gain).value==-10);
-  CHECK(!ui_interact_slider(s,&e,row,controls->result,gain,UI_POINTER_MOVE,gain,50));
-  ui_set_enabled(&e,gain,false);
+  drawdo_set_slider(&e,gain,g);
+  CHECK(df_edit_apply(s,&e)==DF_OK && drawdo_captured(s,row)==gain);
+  CHECK(drawdo_get_slider(controls->result,gain).value==10 && drawdo_pressed(controls->result,gain));
+  drawdo_interact_button(s,&e,row,UI_POINTER_MOVE,0,8);
+  CHECK(drawdo_interact_slider(s,&e,row,controls->result,gain,UI_POINTER_MOVE,0,220));
+  CHECK(df_edit_apply(s,&e)==DF_OK && drawdo_get_slider(controls->result,gain).value==30);
+  drawdo_interact_button(s,&e,row,UI_POINTER_UP,0,9);
+  CHECK(drawdo_interact_slider(s,&e,row,controls->result,gain,UI_POINTER_UP,0,-34));
+  CHECK(df_edit_apply(s,&e)==DF_OK && !drawdo_captured(s,row));
+  CHECK(drawdo_get_slider(controls->result,gain).value==-10);
+  CHECK(!drawdo_interact_slider(s,&e,row,controls->result,gain,UI_POINTER_MOVE,gain,50));
+  drawdo_set_enabled(&e,gain,false);
   CHECK(df_edit_apply(s,&e)==DF_OK);
-  ui_interact_button(s,&e,row,UI_POINTER_DOWN,gain,10);
-  CHECK(!ui_interact_slider(s,&e,row,controls->result,gain,UI_POINTER_DOWN,gain,70));
-  CHECK(df_edit_apply(s,&e)==DF_OK && !ui_captured(s,row));
+  drawdo_interact_button(s,&e,row,UI_POINTER_DOWN,gain,10);
+  CHECK(!drawdo_interact_slider(s,&e,row,controls->result,gain,UI_POINTER_DOWN,gain,70));
+  CHECK(df_edit_apply(s,&e)==DF_OK && !drawdo_captured(s,row));
   ui_track_style track={1,2,3};
   size_t n=scene.count;
-  ui_draw_slider(c,ui_get_slider(controls->result,gain),track);
+  drawdo_draw_slider(c,drawdo_get_slider(controls->result,gain),track);
   CHECK(scene.count>n);
   n=scene.count;
-  ui_draw_toggle(c,ui_get_toggle(controls->result,sound),track);
+  drawdo_draw_toggle(c,drawdo_get_toggle(controls->result,sound),track);
   CHECK(scene.count>n && !scene.failed);
-  ui_free_scene(&scene);
+  drawdo_free_scene(&scene);
   g.max=g.min;
-  ui_set_slider(&e,gain,g);
+  drawdo_set_slider(&e,gain,g);
   CHECK(df_edit_apply(s,&e)==DF_ERROR);
-  CHECK(ui_get_slider(controls->result,gain).max==30);
+  CHECK(drawdo_get_slider(controls->result,gain).max==30);
   df_watch_remove(s,&controls);
   df_edit_free(&e);
 }
@@ -360,49 +360,49 @@ int main(void) {
   control_test(s);
   value_controls_test(s);
   df_edit e = {0};
-  CHECK(df_edit_set(&e, 9, page_x, df_real(0)) && df_edit_set(&e, 8, page_x, df_real(100)));
-  CHECK(df_edit_set(&e, 6, row_y, df_real(0)) && df_edit_set(&e, 5, row_y, df_real(70)));
-  CHECK(df_edit_set(&e, 4, row_y, df_real(100)) && df_edit_set(&e, 7, row_y, df_real(250)));
-  CHECK(df_edit_set(&e, 3, ink_y, df_real(10)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 9, page_x, df_real(0)) && df_set(&e, 8, page_x, df_real(100)));
+  CHECK(df_set(&e, 6, row_y, df_real(0)) && df_set(&e, 5, row_y, df_real(70)));
+  CHECK(df_set(&e, 4, row_y, df_real(100)) && df_set(&e, 7, row_y, df_real(250)));
+  CHECK(df_set(&e, 3, ink_y, df_real(10)) && df_edit_apply(s, &e) == DF_OK);
   df_watch *x = source(s, page_x), *y = source(s, row_y), *z = source(s, ink_y);
   CHECK(x && y && z);
   df_index *by_x = df_order(x->result, page_x), *by_y = df_order(y->result, row_y),
            *by_ink = df_order(z->result, ink_y);
   df_watch *pages = NULL, *rows = NULL, *strokes = NULL, *mini = NULL;
   ui_scene scene = {0};
-  ui_canvas screen = ui_begin_scene(&scene, (ui_rect){0, 0, 100, 100});
+  ui_canvas screen = drawdo_begin_scene(&scene, (ui_rect){0, 0, 100, 100});
   dispatch_test(s, by_y, by_ink, screen);
   trace t = {0};
-  CHECK(ui_project_range(&pages, by_x, screen, UI_BY_X, 100) &&
+  CHECK(drawdo_project_range(&pages, by_x, screen, UI_BY_X, 100) &&
         record(pages, screen, UI_FORWARD, page_x, 0, &t));
   expect(&t, (uint32_t[]){9}, 1);
-  CHECK(ui_project_range(&rows, by_y, screen, UI_BY_Y, 30) &&
+  CHECK(drawdo_project_range(&rows, by_y, screen, UI_BY_Y, 30) &&
         record(rows, screen, UI_FORWARD, row_y, 0, &t));
-  CHECK(ui_project_range(&strokes, by_ink, screen, UI_BY_Y, 5) &&
+  CHECK(drawdo_project_range(&strokes, by_ink, screen, UI_BY_Y, 5) &&
         record(strokes, screen, UI_FORWARD, ink_y, 0, &t));
   expect(&t, (uint32_t[]){6, 5, 3}, 3);
   CHECK(!mini && df_store_watch_count(s) == 6);
   uint64_t first = rows->id;
-  ui_canvas mid = ui_transform(screen, -50, 0, 1, 0);
-  CHECK(ui_project_range(&pages, by_x, mid, UI_BY_X, 100) &&
+  ui_canvas mid = drawdo_transform(screen, -50, 0, 1, 0);
+  CHECK(drawdo_project_range(&pages, by_x, mid, UI_BY_X, 100) &&
         record(pages, mid, UI_FORWARD, page_x, 0, &t));
   expect(&t, (uint32_t[]){9, 8}, 2);
-  ui_canvas left = ui_clip(mid, (ui_rect){0, 0, 100, 100});
-  ui_canvas right = ui_transform(ui_clip(mid, (ui_rect){100, 0, 100, 100}), 100, -50, .5f, 0);
-  CHECK(ui_project_range(&rows, by_y, left, UI_BY_Y, 30) &&
+  ui_canvas left = drawdo_clip(mid, (ui_rect){0, 0, 100, 100});
+  ui_canvas right = drawdo_transform(drawdo_clip(mid, (ui_rect){100, 0, 100, 100}), 100, -50, .5f, 0);
+  CHECK(drawdo_project_range(&rows, by_y, left, UI_BY_Y, 30) &&
         record(rows, left, UI_FORWARD, row_y, 0, &t));
-  CHECK(ui_project_range(&strokes, by_ink, left, UI_BY_Y, 5) &&
+  CHECK(drawdo_project_range(&strokes, by_ink, left, UI_BY_Y, 5) &&
         record(strokes, left, UI_FORWARD, ink_y, 0, &t));
-  CHECK(ui_project_range(&mini, by_y, right, UI_BY_Y, 30) &&
+  CHECK(drawdo_project_range(&mini, by_y, right, UI_BY_Y, 30) &&
         record(mini, right, UI_FORWARD, row_y, 0, &t));
   CHECK(t.clips[0].w == 50 && t.clips[3].x == 50 && t.clips[3].w == 50);
   CHECK(t.at[0].x == -50 && t.at[3].x == 50 && t.at[4].y == 75);
   expect(&t, (uint32_t[]){6, 5, 3, 4, 7}, 5);
-  ui_canvas scrolled = ui_transform(left, 0, -15, 1, 0);
+  ui_canvas scrolled = drawdo_transform(left, 0, -15, 1, 0);
   CHECK(record(rows, left, UI_REVERSE, row_y, 0, &t));
   CHECK(t.at[1].y == 0 && t.clips[1].w == 50);
   expect(&t, (uint32_t[]){5, 6}, 2);
-  CHECK(ui_project_range(&rows, by_y, scrolled, UI_BY_Y, 30) &&
+  CHECK(drawdo_project_range(&rows, by_y, scrolled, UI_BY_Y, 30) &&
         record(rows, scrolled, UI_FORWARD, row_y, 0, &t));
   CHECK(t.at[0].y == -15);
   expect(&t, (uint32_t[]){6, 5, 4}, 3);
@@ -415,8 +415,8 @@ int main(void) {
   CHECK(record(mini, right, UI_REVERSE, row_y, 0, &t));
   expect(&t, (uint32_t[]){7, 4}, 2);
   CHECK(df_store_watch_count(s) == 4);
-  CHECK(df_edit_set(&e, 6, row_y, df_real(130)) && df_edit_apply(s, &e) == DF_OK);
-  CHECK(ui_project_range(&rows, by_y, scrolled, UI_BY_Y, 30) &&
+  CHECK(df_set(&e, 6, row_y, df_real(130)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(drawdo_project_range(&rows, by_y, scrolled, UI_BY_Y, 30) &&
         record(rows, scrolled, UI_FORWARD, row_y, 0, &t));
   CHECK(record(mini, right, UI_FORWARD, row_y, 0, &t));
   expect(&t, (uint32_t[]){5, 4, 4, 6, 7}, 5);
@@ -427,24 +427,24 @@ int main(void) {
   // Sorting is local to this range. A Z edit affects both directions
   // without changing its spatial range or the underlying index order.
   const uint32_t z_attr = DF_TRANSIENT | 4;
-  CHECK(df_edit_set(&e, 6, z_attr, df_int(2)) && df_edit_set(&e, 5, z_attr, df_int(3)) &&
-        df_edit_set(&e, 4, z_attr, df_int(1)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 6, z_attr, df_int(2)) && df_set(&e, 5, z_attr, df_int(3)) &&
+        df_set(&e, 4, z_attr, df_int(1)) && df_edit_apply(s, &e) == DF_OK);
   df_match pair[] = {{df_var(0), row_y, df_var(1), true}, {df_var(0), z_attr, df_var(2), true}};
   df_watch *ordered = df_watch_query(s, (df_query_spec){pair, 2, false}, (df_closure){0});
   CHECK(ordered);
   df_watch *art = NULL;
   df_index *by_art = df_order(ordered->result, row_y);
-  ui_canvas shifted = ui_transform(screen, 0, -65, 1, 0);
-  CHECK(ui_project_range(&art, by_art, shifted, UI_BY_Y, 30) &&
+  ui_canvas shifted = drawdo_transform(screen, 0, -65, 1, 0);
+  CHECK(drawdo_project_range(&art, by_art, shifted, UI_BY_Y, 30) &&
         record(art, shifted, UI_FORWARD, row_y, z_attr, &t));
   expect(&t, (uint32_t[]){4, 6, 5}, 3);
-  CHECK(ui_project_range(&art, by_art, shifted, UI_BY_Y, 30) &&
+  CHECK(drawdo_project_range(&art, by_art, shifted, UI_BY_Y, 30) &&
         record(art, shifted, UI_REVERSE, row_y, z_attr, &t));
   expect(&t, (uint32_t[]){5, 6, 4}, 3);
-  CHECK(df_edit_set(&e, 5, z_attr, df_int(1)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 5, z_attr, df_int(1)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(record(art, shifted, UI_REVERSE, row_y, z_attr, &t));
   expect(&t, (uint32_t[]){6, 5, 4}, 3);
-  CHECK(ui_project_range(&art, by_art, shifted, UI_BY_Y, 30) &&
+  CHECK(drawdo_project_range(&art, by_art, shifted, UI_BY_Y, 30) &&
         record(art, shifted, UI_FORWARD, row_y, z_attr, &t));
   expect(&t, (uint32_t[]){4, 5, 6}, 3);
   const uint32_t *ids;

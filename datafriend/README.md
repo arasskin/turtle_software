@@ -349,6 +349,24 @@ Predicate routes still use `ct_map` and the full numeric attribute key.
 Queries can subscribe before an attribute has appeared. Unknown IDs
 survive edits, enumeration, export/import, persistence, and synchronization.
 
+### Choosing an attribute accessor
+
+Prefer the checked form whenever the declaration is available. Include
+`datafriend/spaces.h` and pass the declaration itself, for example
+`df_set_checked(&edit, 1, &count, df_int(37))`. It validates the declaration
+and checks the value's type and cardinality immediately. Use the plain form
+for numeric keys supplied by a framework or discovered at runtime. Both
+forms enforce the store's policy when committing an edit.
+
+| Operation | Declaration (`&count`) | Numeric key (`CountId`) |
+| --- | --- | --- |
+| Set | `df_set_checked` | `df_set` |
+| Unset | `df_unset_checked` | `df_unset` |
+| Set a producer output | `df_producer_set_checked` | `df_producer_set` |
+| Read a query view | `df_view_get_checked` | `df_view_get` |
+| Read the store | `df_store_get_checked` | `df_store_get` |
+| Bypass the preferred view | `df_store_get_fresh_checked` | `df_store_get_fresh` |
+
 ### Multiple namespaces
 
 Use `df_database_open` and `df_namespace_open` to keep multiple scoped stores
@@ -381,7 +399,7 @@ static const df_attribute count = {
 };
 df_edit edit = {0};
 df_declare_attribute(&edit, &count);
-df_set_field(&edit, 1, &count, df_int(37));
+df_set_checked(&edit, 1, &count, df_int(37));
 df_status result = df_edit_apply(store, &edit);
 df_edit_free(&edit);
 ```

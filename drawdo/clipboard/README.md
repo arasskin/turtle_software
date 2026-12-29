@@ -4,9 +4,9 @@ A small synchronous C99 interface to the system text clipboard:
 
 ```c
 #include "clipboard/clipboard.h"
-clipboard_set("Hello 🌱");
+drawdo_clipboard_set("Hello 🌱");
 ct_bytes text = {0};
-if (clipboard_get(&text)) {
+if (drawdo_clipboard_get(&text)) {
   /* Consume ct_bytes_string(&text); size excludes the terminating NUL. */
 }
 ct_bytes_free(&text);

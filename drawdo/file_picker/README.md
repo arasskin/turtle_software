@@ -8,14 +8,14 @@ AndroidX, or text-buffer dependency.
 #include "file_picker/picker.h"
 
 // At event-loop startup; optional if the app polls every frame:
-file_picker_notify(loop_wake);
+drawdo_file_picker_notify(drawdo_loop_wake);
 
 // On a button press (false means busy, invalid kind, or unavailable bridge):
-file_picker_open(FILE_PICKER_PHOTO); // FILE_PICKER_FILE opens the file browser
+drawdo_file_picker_open(FILE_PICKER_PHOTO); // FILE_PICKER_FILE opens the file browser
 
 // In the app's event processing:
 file_picker_result result = {0};
-if (file_picker_poll(&result)) {
+if (drawdo_file_picker_poll(&result)) {
   if (result.status == FILE_PICKER_SELECTED) {
     // result.path works with fopen(). Import/decode it here, or hand the
     // owned result to your worker. Copy/move the file if it should persist.
@@ -24,14 +24,14 @@ if (file_picker_poll(&result)) {
     show_error(result.error);
   }
   // Cancellation requires no action. Release deletes the temporary file.
-  file_picker_free(&result);
+  drawdo_file_picker_free(&result);
 }
 
 // Before closing the event loop:
-file_picker_notify(NULL);
+drawdo_file_picker_notify(NULL);
 ```
 
-`import_picture`, `show_error`, and `loop_wake` are app functions, not library
+`import_picture`, `show_error`, and `drawdo_loop_wake` are app functions, not library
 requirements. The wake callback may run on a worker thread and must only signal
 the app loop. Application work happens when the app polls. There is one pending
 request/result; opening another is refused until the previous result is polled.
@@ -98,7 +98,7 @@ the app window, for example during Sokol platform initialization:
 
 ```c
 #include "file_picker/native.h"
-file_picker_apple_init((void *)sapp_ios_get_window());
+drawdo_file_picker_apple_init((void *)sapp_ios_get_window());
 ```
 
 `PHPickerViewController` handles photos without requesting full photo-library

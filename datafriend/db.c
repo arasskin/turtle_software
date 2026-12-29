@@ -418,7 +418,7 @@ df_watch *df_watch_register(df_store *s, df_watch *w, df_closure cb) {
     if (w->result->ordered)
       df_range_remove(w);
     else
-      df_unsubscribe(s, w->id);
+      df_wire_unsubscribe(s, w->id);
     df_view_release(w->result);
     free(w);
     return NULL;
@@ -457,7 +457,7 @@ void df_watch_remove(df_store *s, df_watch **ptr) {
   if (w->result->ordered)
     df_range_remove(w);
   else
-    df_unsubscribe(s, w->id);
+    df_wire_unsubscribe(s, w->id);
   df_view_release(w->result);
   free(w);
 }
@@ -491,7 +491,7 @@ df_view *df_query_once(df_store *s, df_query_spec spec) {
     if (ok)
       df_retain((df_box *)p.value);
   }
-  df_unsubscribe(s, id);
+  df_wire_unsubscribe(s, id);
   if (!df_memory(s, ok)) {
     df_view_release(v);
     return NULL;

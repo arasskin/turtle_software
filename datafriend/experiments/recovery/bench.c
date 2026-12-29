@@ -29,7 +29,7 @@ static void close_lab(void) {
 }
 static void apply(void) { assert(df_edit_apply(s, &edit) == DF_OK); }
 static void put(uint32_t id, uint32_t a, int64_t n) {
-  assert(df_edit_set(&edit, id, a, df_int(n)));
+  assert(df_set(&edit, id, a, df_int(n)));
 }
 static void seed(unsigned n) {
   for (unsigned i = 1; i <= n; i++) {
@@ -136,7 +136,7 @@ static void derive(void *ctx, df_view *v) {
     return;
   ++reactions;
   df_edit e = {0};
-  assert(df_edit_set(&e, 2, Y, df_int(900)) && df_edit_apply(s, &e) == DF_OK);
+  assert(df_set(&e, 2, Y, df_int(900)) && df_edit_apply(s, &e) == DF_OK);
   df_edit_free(&e);
 }
 static void check(enum mode mode) {
@@ -162,7 +162,7 @@ static void check(enum mode mode) {
     apply();
     put(1, X, 501);
     put(1, TITLE, 56);
-    assert(df_edit_unset(&edit, 1, LINK));
+    assert(df_unset(&edit, 1, LINK));
     apply();
     assert(reactions == 2);
     expect(rows->result, 2, Y, 900);

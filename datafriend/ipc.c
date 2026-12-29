@@ -300,7 +300,7 @@ static void remove_sub(subscription *sub) {
   while (*link != sub)
     link = &(*link)->next;
   *link = sub->next;
-  df_unsubscribe(q->store, sub->id);
+  df_wire_unsubscribe(q->store, sub->id);
   ct_map_free(&sub->dirty);
   free(sub);
 }
@@ -424,7 +424,7 @@ static bool subscribe(peer *p, df_store *s, df_reader *r) {
   subscription *sub = calloc(1, sizeof(*sub));
   if (!sub || !++p->serial || !ct_map_put(&p->subscriptions, p->serial, (uintptr_t)sub)) {
     free(sub);
-    df_unsubscribe(s, id);
+    df_wire_unsubscribe(s, id);
     return false;
   }
   df_query *q = (df_query *)ct_map_get(&s->views, id)->value;
@@ -456,17 +456,17 @@ static bool edit_request(peer *p, df_store *s, df_reader *r) {
       if (!df_edit_delete(&e, id))
         goto done;
     } else if (op == EDIT_UNSET) {
-      if (!df_edit_unset(&e, id, a))
+      if (!df_unset(&e, id, a))
         goto done;
     } else if (op == EDIT_OUTPUTS) {
       df_bytes bytes = df_read_blob(r);
       df_value outputs = bytes.size ? df_encoded(bytes.data, bytes.size) : df_empty();
-      if (r->failed || a != DF_OUTPUTS || !df_edit_outputs(&e, id, outputs)) goto done;
+      if (r->failed || !df_edit_outputs(&e, id, a, outputs)) goto done;
     } else if (op == EDIT_SET || op == EDIT_PRODUCED_SET || op == EDIT_RETRACT) {
       df_bytes value = df_read_blob(r);
       df_value v = df_encoded(value.data, value.size);
       if (r->failed ||
-          !(op == EDIT_RETRACT ? df_edit_retract(&e, id, a, v) : df_edit_set(&e, id, a, v)))
+          !(op == EDIT_RETRACT ? df_edit_retract(&e, id, a, v) : df_set(&e, id, a, v)))
         goto done;
       if (op == EDIT_PRODUCED_SET) ((edit_item *)e.items)[e.count - 1].produced = true;
     } else

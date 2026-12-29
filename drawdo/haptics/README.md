@@ -2,9 +2,9 @@
 
 ```c
 #include "haptics/haptics.h"
-haptic_play(HAPTIC_SELECTION); /* Small change in selection. */
-haptic_play(HAPTIC_IMPACT);    /* Light impact. */
-haptic_play(HAPTIC_SUCCESS);   /* Completed action. */
+drawdo_haptic_play(HAPTIC_SELECTION); /* Small change in selection. */
+drawdo_haptic_play(HAPTIC_IMPACT);    /* Light impact. */
+drawdo_haptic_play(HAPTIC_SUCCESS);   /* Completed action. */
 ```
 
 Best effort, with no acknowledgement protocol or custom waveform API. Native

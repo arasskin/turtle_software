@@ -255,9 +255,9 @@ static void compare(df_store **dest, snapshot *expected) {
 }
 static void replace(df_edit *e, uint64_t key, df_box *v) {
   if (v)
-    assert(df_edit_set(e, key >> 32, (uint32_t)key, df_encoded(v->data, v->size)));
+    assert(df_set(e, key >> 32, (uint32_t)key, df_encoded(v->data, v->size)));
   else
-    assert(df_edit_unset(e, key >> 32, (uint32_t)key));
+    assert(df_unset(e, key >> 32, (uint32_t)key));
 }
 
 // Reject the whole group if a later writer touched any of its targets.
@@ -325,7 +325,7 @@ static void gesture(df_store **dest) {
   assert(p);
   df_box *value = facts[p->value].next;
   assert(value && df_box_equal(df_current(s, width), value));
-  assert(df_edit_set(&e, 1, DF_TRANSIENT | 47u, df_real(377.5)));
+  assert(df_set(&e, 1, DF_TRANSIENT | 47u, df_real(377.5)));
   assert(df_edit_apply(s, &e) == DF_OK && !df_box_equal(value, df_current(s, width)));
   assert(ct_map_put(&versions, width, used + 1));
   assert(!invert(s, &initial, &last, &versions));
@@ -369,10 +369,10 @@ static void replay(df_database *db) {
       uint64_t k = df_read64(&r);
       uint32_t len = df_read32(&r);
       if (len == UINT32_MAX)
-        assert(df_edit_unset(&edit, k >> 32, (uint32_t)k));
+        assert(df_unset(&edit, k >> 32, (uint32_t)k));
       else {
         df_bytes b = df_take(&r, len);
-        assert(!r.failed && df_edit_set(&edit, k >> 32, (uint32_t)k, df_encoded(b.data, b.size)));
+        assert(!r.failed && df_set(&edit, k >> 32, (uint32_t)k, df_encoded(b.data, b.size)));
       }
     }
     if (s->next_entity != counter) {
@@ -412,26 +412,26 @@ static void materialize(df_store *history, bool packed, unsigned mask) {
     if (packed) {
       for (size_t off = 0; off < stream.size; off += 60000) {
         size_t len = stream.size - off;
-        assert(df_edit_set(&e, id, DF_LOCAL | (1u + off / 60000),
+        assert(df_set(&e, id, DF_LOCAL | (1u + off / 60000),
                            df_bytes_value(stream.data + off, len > 60000 ? 60000 : len)));
       }
     } else {
       uint64_t fields[] = {i + 1,       event.timestamp, event.store->namespace_id,
                            event.actor, event.cause,     event.counter};
       for (unsigned j = 0; j < 6; j++)
-        assert(df_edit_set(&e, id, DF_LOCAL | (j + 1), df_int((int64_t)fields[j])));
+        assert(df_set(&e, id, DF_LOCAL | (j + 1), df_int((int64_t)fields[j])));
       for (unsigned j = 0; j < event.count; j++) {
         change c = facts[event.off + j];
         if (!(mask & (1u << ((uint32_t)c.key >> 30))))
           continue;
         unsigned key = row++;
-        assert(df_edit_set(&e, key, DF_LOCAL | 7, df_entity(id)));
-        assert(df_edit_set(&e, key, DF_LOCAL | 8, df_int(c.key >> 32)));
-        assert(df_edit_set(&e, key, DF_LOCAL | 9, df_int((uint32_t)c.key)));
+        assert(df_set(&e, key, DF_LOCAL | 7, df_entity(id)));
+        assert(df_set(&e, key, DF_LOCAL | 8, df_int(c.key >> 32)));
+        assert(df_set(&e, key, DF_LOCAL | 9, df_int((uint32_t)c.key)));
         if (c.old)
-          assert(df_edit_set(&e, key, DF_LOCAL | 10, df_encoded(c.old->data, c.old->size)));
+          assert(df_set(&e, key, DF_LOCAL | 10, df_encoded(c.old->data, c.old->size)));
         if (c.next)
-          assert(df_edit_set(&e, key, DF_LOCAL | 11, df_encoded(c.next->data, c.next->size)));
+          assert(df_set(&e, key, DF_LOCAL | 11, df_encoded(c.next->data, c.next->size)));
       }
     }
     assert(df_edit_apply(history, &e) == DF_OK);

@@ -21,7 +21,7 @@ static sg_pipeline shape, sprite, target_shape, target_sprite;
 static sg_buffer stream, clear_triangle;
 static sg_pipeline target_clear;
 static ui_scene *resident;
-void ui_destroy_image(ui_image *r) {
+void drawdo_destroy_image(ui_image *r) {
   if (r->view)
     sg_destroy_view((sg_view){r->view});
   if (r->image)
@@ -30,7 +30,7 @@ void ui_destroy_image(ui_image *r) {
 }
 static void release(cache_resource *r) {
   ui_image image = {r->image, r->view};
-  ui_destroy_image(&image);
+  drawdo_destroy_image(&image);
 }
 static ui_image upload(const uint8_t *pixels, int w, int h, sg_pixel_format format) {
   ui_image out = {0};
@@ -49,10 +49,10 @@ static ui_image upload(const uint8_t *pixels, int w, int h, sg_pixel_format form
     if (sg_query_view_state(view) == SG_RESOURCESTATE_VALID)
       return out;
   }
-  ui_destroy_image(&out);
+  drawdo_destroy_image(&out);
   return out;
 }
-ui_image ui_upload(const uint8_t *pixels, int w, int h) {
+ui_image drawdo_upload(const uint8_t *pixels, int w, int h) {
   return upload(pixels, w, h, SG_PIXELFORMAT_RGBA8);
 }
 static bool build(void *ctx, cache_resource *r) {
@@ -67,15 +67,15 @@ static bool build(void *ctx, cache_resource *r) {
   r->view = image.view;
   return image.view != 0;
 }
-bool ui_gpu_open(void) {
+bool drawdo_gpu_open(void) {
   // Every text entry owns an image and a view. Evict before allocating
   // when an application uses Sokol's smaller default pools.
   sg_desc desc = sg_query_desc();
   int slots = desc.image_pool_size < desc.view_pool_size ? desc.image_pool_size : desc.view_pool_size;
   if (slots <= 0)
     return false;
-  cache_init(&cache, 16u << 20, slots < 480 ? (size_t)slots : 480, release);
-  if (!text_raster_init())
+  drawdo_cache_init(&cache, 16u << 20, slots < 480 ? (size_t)slots : 480, release);
+  if (!drawdo_text_raster_init())
     return false;
   sampler = sg_make_sampler(&(sg_sampler_desc){.min_filter = SG_FILTER_LINEAR,
                                                .mag_filter = SG_FILTER_LINEAR,
@@ -126,8 +126,8 @@ bool ui_gpu_open(void) {
          sg_query_pipeline_state(shape) == SG_RESOURCESTATE_VALID &&
          sg_query_pipeline_state(sprite) == SG_RESOURCESTATE_VALID;
 }
-void ui_gpu_close(void) {
-  cache_clear(&cache);
+void drawdo_gpu_close(void) {
+  drawdo_cache_clear(&cache);
   sg_destroy_buffer(buffer);
   sg_destroy_sampler(sampler);
   sg_destroy_buffer(stream);
@@ -142,18 +142,18 @@ void ui_gpu_close(void) {
   sg_destroy_shader(shape_shader);
   capacity = 0;
   resident = NULL;
-  text_raster_shutdown();
+  drawdo_text_raster_shutdown();
 }
-void ui_text_begin(void) { cache_end_frame(&cache); }
-size_t ui_text_begin_temporary(void) { return cache_begin_temporary(&cache); }
-void ui_text_end_temporary(size_t retained) { cache_end_temporary(&cache, retained); }
-bool ui_text(ui_label *out, const char *text, float size, float scale, float max_width,
+void drawdo_text_begin(void) { drawdo_cache_end_frame(&cache); }
+size_t drawdo_text_begin_temporary(void) { return drawdo_cache_begin_temporary(&cache); }
+void drawdo_text_end_temporary(size_t retained) { drawdo_cache_end_temporary(&cache, retained); }
+bool drawdo_text(ui_label *out, const char *text, float size, float scale, float max_width,
              float max_height) {
-  return ui_text_face(out, text, size, scale, max_width, max_height, false);
+  return drawdo_text_face(out, text, size, scale, max_width, max_height, false);
 }
-bool ui_text_face(ui_label *out, const char *text, float size, float scale, float max_width,
+bool drawdo_text_face(ui_label *out, const char *text, float size, float scale, float max_width,
                   float max_height, bool alternate) {
-  return ui_text_scaled(out, text, size, scale, max_width, max_height, alternate, scale);
+  return drawdo_text_scaled(out, text, size, scale, max_width, max_height, alternate, scale);
 }
 static bool label(ui_label *out, const char *text, ui_font font, float scale, float max_width,
                   float max_height, bool alternate, float target_scale, cache_font key) {
@@ -163,18 +163,18 @@ static bool label(ui_label *out, const char *text, ui_font font, float scale, fl
   float pixels = key.style ? font.size : font.size * scale;
   int width = (int)(max_width * scale);
   int height = (int)(max_height * scale);
-  cache_resource *r = cache_find_font(&cache, key, text, alternate ? -pixels : pixels, ratio, width, height);
+  cache_resource *r = drawdo_cache_find_font(&cache, key, text, alternate ? -pixels : pixels, ratio, width, height);
   if (!r) {
     text_bitmap b;
 #ifdef DRAWDO_NATIVE_FONTS
     if (key.style) {
-      if (!text_raster_styled(text, font, scale, width, height, &b)) return false;
+      if (!drawdo_text_raster_styled(text, font, scale, width, height, &b)) return false;
     } else
 #endif
-    if (!text_raster_render(text, pixels, width, height, alternate, ratio, &b))
+    if (!drawdo_text_raster_render(text, pixels, width, height, alternate, ratio, &b))
       return false;
-    text_compact(&b);
-    r = cache_insert_font(&cache, key, text, alternate ? -pixels : pixels, ratio, width, height, b.size,
+    drawdo_text_compact(&b);
+    r = drawdo_cache_insert_font(&cache, key, text, alternate ? -pixels : pixels, ratio, width, height, b.size,
                      build, &b);
     free(b.pixels);
     if (!r)
@@ -184,14 +184,14 @@ static bool label(ui_label *out, const char *text, ui_font font, float scale, fl
       (ui_label){r->view, r->width / scale, r->height / scale, r->content_width / scale, r->color};
   return true;
 }
-bool ui_text_scaled(ui_label *out, const char *text, float size, float scale, float max_width,
+bool drawdo_text_scaled(ui_label *out, const char *text, float size, float scale, float max_width,
                     float max_height, bool alternate, float target_scale) {
   return label(out, text, (ui_font){.size = size}, scale, max_width, max_height,
                alternate, target_scale, (cache_font){0});
 }
 #ifdef DRAWDO_NATIVE_FONTS
-bool ui_text_styled(ui_label *out, const char *text, ui_font font, float scale, float width, float height) {
-  if (!out || !text || !text_font_normalize(&font) ||
+bool drawdo_text_styled(ui_label *out, const char *text, ui_font font, float scale, float width, float height) {
+  if (!out || !text || !drawdo_text_font_normalize(&font) ||
       !(scale > 0 && scale <= 64 && width > 0 && height >= 0 &&
         width * scale < (float)INT_MAX && height * scale < (float)INT_MAX)) return false;
   // Normalized weight is nonzero, so styled labels never alias legacy ones.
@@ -233,7 +233,7 @@ static void encode(const ui_scene *s, float w, float h, float scale, sg_buffer v
   }
   sg_apply_scissor_rect(0, 0, (int)w, (int)h, true);
 }
-bool ui_render_to_screen(ui_scene *s, float w, float h, float scale) {
+bool drawdo_render_to_screen(ui_scene *s, float w, float h, float scale) {
   if (s->failed || s->count > INT_MAX)
     return false;
   if (!s->count)
@@ -256,16 +256,16 @@ bool ui_render_to_screen(ui_scene *s, float w, float h, float scale) {
   return true;
 }
 
-void ui_destroy_texture(ui_target *t) {
+void drawdo_destroy_texture(ui_target *t) {
   if (t->attachment)
     sg_destroy_view((sg_view){t->attachment});
-  ui_destroy_image(&t->texture);
+  drawdo_destroy_image(&t->texture);
   *t = (ui_target){0};
 }
 static bool allocate_target(ui_target *t, int w, int h) {
   if (t->width == w && t->height == h)
     return true;
-  ui_destroy_texture(t);
+  drawdo_destroy_texture(t);
   sg_image image = sg_make_image(&(sg_image_desc){.usage.color_attachment = true,
                                                   .width = w,
                                                   .height = h,
@@ -284,13 +284,13 @@ static bool allocate_target(ui_target *t, int w, int h) {
       return true;
     }
   }
-  ui_destroy_texture(t);
+  drawdo_destroy_texture(t);
   return false;
 }
-bool ui_render_to_texture(ui_target *t, const ui_scene *s, int w, int h, float scale) {
-  return ui_repaint_texture(t, s, w, h, scale, (ui_pixel_rect){0, 0, w, h});
+bool drawdo_render_to_texture(ui_target *t, const ui_scene *s, int w, int h, float scale) {
+  return drawdo_repaint_texture(t, s, w, h, scale, (ui_pixel_rect){0, 0, w, h});
 }
-bool ui_repaint_texture(ui_target *t, const ui_scene *s, int w, int h, float scale, ui_pixel_rect r) {
+bool drawdo_repaint_texture(ui_target *t, const ui_scene *s, int w, int h, float scale, ui_pixel_rect r) {
   bool reuse = t->attachment && t->width == w && t->height == h;
   if (s->failed || s->count > (INT_MAX / 2) / sizeof(ui_vertex) || w <= 0 || h <= 0 ||
       !(scale > 0) || !allocate_target(t, w, h))
@@ -335,7 +335,7 @@ bool ui_repaint_texture(ui_target *t, const ui_scene *s, int w, int h, float sca
   sg_end_pass();
   return true;
 }
-void ui_draw_texture(ui_canvas c, const ui_target *t, ui_rect box) {
+void drawdo_draw_texture(ui_canvas c, const ui_target *t, ui_rect box) {
   ui_rect uv = sg_query_features().origin_top_left ? (ui_rect){0, 0, 1, 1} : (ui_rect){0, 1, 1, -1};
-  ui_draw_sprite(c, t->texture.view, box, uv, 0xffffffff);
+  drawdo_draw_sprite(c, t->texture.view, box, uv, 0xffffffff);
 }

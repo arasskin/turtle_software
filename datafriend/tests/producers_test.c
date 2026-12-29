@@ -48,7 +48,7 @@ static void produce(df_store *s, df_edit *e) {
   text[0] = 'X';
   for (uint32_t i = 1; i <= 128; ++i)
     require(df_producer_set(a, i, 100, df_int(i)), "grow pending edit");
-  require(df_edit_set(e, Counter, Count, df_int(1)) &&
+  require(df_set(e, Counter, Count, df_int(1)) &&
           df_producer_set(a, Button, Position, df_int(20)) &&
           df_producer_apply(b) && df_producer_apply(a), "complete");
   require(calls == 1 && df_is_empty(get(s, Layout, DF_OUTPUTS)) &&
@@ -74,7 +74,7 @@ static void produce(df_store *s, df_edit *e) {
   df_watch_remove(s, &watch);
 }
 static void conflicts(df_store *s, df_edit *e) {
-  require(df_edit_set(e, Counter, Count, df_int(99)), "ordinary write");
+  require(df_set(e, Counter, Count, df_int(99)), "ordinary write");
   emit(s, e, Appearance, 55);
   require(df_edit_apply(s, e) == DF_ERROR && df_equal_values(get(s, Counter, Count), df_int(1)) &&
           df_equal_values(get(s, Button, Position), df_int(20)), "no theft or partial commit");
@@ -114,11 +114,11 @@ static void conflicts(df_store *s, df_edit *e) {
           df_is_empty(get(s, Button, Label)), "deleting producer releases outputs");
 }
 static void reserved(df_store *s, df_edit *e) {
-  require(df_edit_set(e, Layout, DF_OUTPUTS, df_int(9)) && df_edit_apply(s, e) == DF_ERROR,
+  require(df_set(e, Layout, DF_OUTPUTS, df_int(9)) && df_edit_apply(s, e) == DF_ERROR,
           "direct ownership write");
-  require(df_edit_unset(e, Appearance, DF_OUTPUTS) && df_edit_apply(s, e) == DF_ERROR,
+  require(df_unset(e, Appearance, DF_OUTPUTS) && df_edit_apply(s, e) == DF_ERROR,
           "direct ownership unset");
-  require(df_edit_set(e, DF_OUTPUTS, DF_ATTRIBUTE_DISTRIBUTION, df_int(df_published)) &&
+  require(df_set(e, DF_OUTPUTS, DF_ATTRIBUTE_DISTRIBUTION, df_int(df_published)) &&
           df_edit_apply(s, e) == DF_ERROR, "ownership schema is fixed");
   df_producer p = df_producer_begin(s, e, Layout);
   require(!df_producer_set(p, 1, DF_OUTPUTS, df_int(5)) && df_edit_apply(s, e) == DF_ERROR,
@@ -160,8 +160,8 @@ static void failures(df_store *s, df_edit *e) {
 }
 static void sets(df_store *s, df_edit *e) {
   enum { Tags = 99 };
-  require(df_edit_set(e, Tags, DF_ATTRIBUTE_TYPE, df_int(df_integer_value)) &&
-          df_edit_set(e, Tags, DF_ATTRIBUTE_CARDINALITY, df_int(df_many)) &&
+  require(df_set(e, Tags, DF_ATTRIBUTE_TYPE, df_int(df_integer_value)) &&
+          df_set(e, Tags, DF_ATTRIBUTE_CARDINALITY, df_int(df_many)) &&
           df_edit_apply(s, e) == DF_OK, "many schema");
   df_owned_value ab = df_add(df_int(1), df_int(2));
   df_owned_value abc = df_add(df_borrow(&ab), df_int(3));
@@ -169,23 +169,23 @@ static void sets(df_store *s, df_edit *e) {
   require(df_producer_set(p, Button, Tags, df_borrow(&ab)) && df_producer_apply(p) &&
           df_edit_apply(s, e) == DF_OK, "produce whole set");
   owner(s, Layout, Button, Tags);
-  require(df_edit_set(e, Button, Tags, df_borrow(&abc)) && df_edit_set(e, Counter, Count, df_int(42)) &&
+  require(df_set(e, Button, Tags, df_borrow(&abc)) && df_set(e, Counter, Count, df_int(42)) &&
           df_edit_apply(s, e) == DF_ERROR && df_equal_values(get(s, Button, Tags), df_borrow(&ab)) &&
           df_equal_values(get(s, Counter, Count), df_int(1)), "outside addition rejected atomically");
-  require(df_edit_unset(e, Button, Tags) && df_edit_apply(s, e) == DF_ERROR, "outside removal");
+  require(df_unset(e, Button, Tags) && df_edit_apply(s, e) == DF_ERROR, "outside removal");
   p = df_producer_begin(s, e, Layout);
   require(df_producer_set(p, Button, Tags, df_int(1)) && df_producer_apply(p) &&
-          df_edit_set(e, Button, Tags, df_borrow(&abc)) && df_edit_apply(s, e) == DF_ERROR,
+          df_set(e, Button, Tags, df_borrow(&abc)) && df_edit_apply(s, e) == DF_ERROR,
           "mixed writes in one edit");
   p = df_producer_begin(s, e, Layout);
   require(df_producer_set(p, Button, Tags, df_int(1)) && df_producer_apply(p) &&
           df_edit_apply(s, e) == DF_OK && df_equal_values(get(s, Button, Tags), df_int(1)),
           "producer can remove one member by replacing its set");
-  require(df_edit_set(e, Button, Tags, df_borrow(&abc)) && df_edit_apply(s, e) == DF_ERROR,
+  require(df_set(e, Button, Tags, df_borrow(&abc)) && df_edit_apply(s, e) == DF_ERROR,
           "one remaining member is still a set");
   release(s, e, Layout);
   require(df_edit_apply(s, e) == DF_OK && df_is_empty(get(s, Button, Tags)), "withdraw set");
-  require(df_edit_set(e, Button, Tags, df_borrow(&abc)) && df_edit_apply(s, e) == DF_OK,
+  require(df_set(e, Button, Tags, df_borrow(&abc)) && df_edit_apply(s, e) == DF_OK,
           "ordinary set after release");
   p = df_producer_begin(s, e, Layout);
   require(df_producer_set(p, Button, Tags, df_borrow(&ab)) && df_producer_apply(p) &&
@@ -197,7 +197,7 @@ static void sets(df_store *s, df_edit *e) {
 static void endpoints(df_store *s, df_edit *e) {
   df_producer p = df_producer_begin(s, e, 0);
   uint32_t allocated = df_edit_create(e, s);
-  require(df_edit_set(e, UINT32_MAX, DF_ATTRIBUTE_TYPE, df_int(df_integer_value)), "local column");
+  require(df_set(e, UINT32_MAX, DF_ATTRIBUTE_TYPE, df_int(df_integer_value)), "local column");
   require(allocated && df_producer_set(p, allocated, 45, df_int(0)) &&
           df_producer_set(p, 0, UINT32_MAX, df_int(8)) &&
           df_producer_set(p, UINT32_MAX, UINT32_MAX, df_int(-1)) && df_producer_apply(p) &&
@@ -208,6 +208,55 @@ static void endpoints(df_store *s, df_edit *e) {
   release(s, e, 0);
   require(df_edit_apply(s, e) == DF_OK && df_is_empty(get(s, UINT32_MAX, UINT32_MAX)),
           "endpoint withdrawal");
+}
+static void lifetimes(df_store *s, df_edit *e) {
+  enum { Fixed = 755, Screen = 756, Scroll = 757, Width = 758, Draft = 759 };
+  df_producer p = df_producer_begin(s, e, Fixed);
+  require(df_producer_set(p, Screen, Count, df_int(10)) &&
+          df_producer_set(p, Screen, Scroll, df_int(22)) &&
+          df_producer_set(p, Screen, Width, df_int(44)) && df_producer_apply(p) &&
+          df_set(e, Scroll, DF_ATTRIBUTE_LIFETIME, df_int(df_session)) &&
+          df_set(e, Width, DF_ATTRIBUTE_LIFETIME, df_int(df_instance)) &&
+          df_edit_apply(s, e) == DF_OK, "late declarations in mixed execution");
+  const uint32_t fields[] = {Count, Scroll, Width};
+  for (unsigned i = 0; i < 3; ++i) {
+    df_value key = output(Screen, fields[i]);
+    require(df_equal_values(get(s, Fixed, DF_OUTPUTS+i), key), "partitioned outputs");
+    df_match q = {df_var(0), DF_OUTPUTS+i, key, true};
+    df_view *v = df_query_once(s, (df_query_spec){&q, 1, false});
+    require(v && df_view_size(v) == 1, "partitioned reverse ownership");
+    df_view_release(v);
+    require(df_unset(e, Fixed, DF_OUTPUTS+i) && df_edit_apply(s,e)==DF_ERROR, "read only");
+    require(df_set(e, DF_OUTPUTS+i, DF_ATTRIBUTE_TYPE, df_int(df_integer_value)) &&
+            df_edit_apply(s,e)==DF_ERROR, "reserved schema");
+  }
+  p = df_producer_begin_instance(s, e, Draft);
+  require(df_producer_set(p, Screen, Scroll, df_int(99)) && df_producer_apply(p) &&
+          df_edit_apply(s, e) == DF_ERROR, "instance cannot own session state");
+  p = df_producer_begin_instance(s, e, Draft);
+  require(df_producer_set(p, Draft, Count, df_int(9)) && df_producer_apply(p) &&
+          df_edit_apply(s, e) == DF_ERROR && df_is_empty(get(s, Draft, Count)),
+          "instance cannot own persistent state");
+  p = df_producer_begin_instance(s,e,Fixed);
+  require(df_producer_apply(p) && df_edit_apply(s,e)==DF_OK &&
+          df_is_empty(get(s,Screen,Width)) && !df_is_empty(get(s,Screen,Scroll)) &&
+          !df_is_empty(get(s,Screen,Count)), "instance release cannot delete retained outputs");
+  p = df_producer_begin_instance(s,e,Draft);
+  require(df_producer_set(p,Screen,Width,df_int(12)) && df_producer_apply(p) &&
+          df_edit_apply(s,e)==DF_OK, "instance execution");
+  require(df_set(e, Width, DF_ATTRIBUTE_LIFETIME, df_int(df_persistent)) &&
+          df_edit_apply(s,e)==DF_ERROR, "do not silently promote instance ownership");
+  p = df_producer_begin(s,e,Fixed);
+  require(df_set(e, Scroll, DF_ATTRIBUTE_LIFETIME, df_int(df_persistent)) &&
+          df_producer_set(p,Screen,Scroll,df_int(77)) && df_producer_apply(p) &&
+          df_edit_apply(s,e)==DF_OK && df_is_empty(get(s,Fixed,DF_SESSION_OUTPUTS)),
+          "stable producer can move its output with policy");
+  owner(s,Fixed,Screen,Scroll);
+  release(s,e,Fixed);
+  require(df_edit_apply(s,e)==DF_OK && df_is_empty(get(s,Screen,Scroll)) &&
+          df_is_empty(get(s,Screen,Count)) && !df_is_empty(get(s,Screen,Width)), "stable release");
+  require(df_edit_delete(e,Draft) && df_edit_apply(s,e)==DF_OK &&
+          df_is_empty(get(s,Screen,Width)), "delete instance producer");
 }
 int main(void) {
   char *path = directory();
@@ -222,6 +271,7 @@ int main(void) {
   reserved(s, &edit);
   failures(s, &edit);
   sets(s, &edit);
+  lifetimes(s, &edit);
   endpoints(s, &edit);
   df_edit_free(&edit);
   close_store(s);

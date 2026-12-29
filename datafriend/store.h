@@ -308,7 +308,7 @@ df_status df_client_edit(df_store *, df_edit *, const uint64_t *, size_t);
 df_status df_client_get(df_store *, uint64_t, df_value *);
 bool df_client_flush(df_store *);
 bool df_client_counter(df_store *);
-bool df_edit_outputs(df_edit *, uint32_t, df_value);
+bool df_edit_outputs(df_edit *, uint32_t, uint32_t, df_value);
 #endif
 static inline df_box *df_fact_box(df_store *s, df_bytes b) {
 #ifdef DATAFRIEND_IPC
@@ -322,10 +322,15 @@ static inline df_box *df_fact_box(df_store *s, df_bytes b) {
 static inline bool df_policy_field(uint32_t a) {
   return a >= DF_ATTRIBUTE_LIFETIME && a <= DF_ATTRIBUTE_CARDINALITY;
 }
-enum { POLICY_TYPE = 255, POLICY_MANY = 256 };
+static inline bool df_output_field(uint32_t a) {
+  return a >= DF_OUTPUTS && a <= DF_INSTANCE_OUTPUTS;
+}
+enum { POLICY_TYPE = 255, POLICY_MANY = 256, POLICY_INSTANCE = 512 };
 static inline uint32_t df_policy_bits(const df_store *s, const ct_map *map, uint32_t a) {
   if (!s->scoped) return DF_SHARED;
-  if (a == DF_OUTPUTS) return DF_LOCAL | POLICY_MANY | df_integer_value;
+  if (df_output_field(a))
+    return POLICY_MANY | df_integer_value | (a == DF_OUTPUTS ? DF_LOCAL : DF_TRANSIENT) |
+           (a == DF_INSTANCE_OUTPUTS ? POLICY_INSTANCE : 0);
   const ct_pair *p = ct_map_get(map, a);
   return p ? (uint32_t)p->value : a & DF_SCOPE_MASK;
 }
@@ -412,7 +417,7 @@ static inline void df_union_changed(df_store *s, df_view *v, uint64_t key) {
 void df_view_retain(df_view *);
 void df_view_release(df_view *);
 bool df_view_encode(df_store *, df_view *, df_writer *);
-bool df_subscribe(df_store *, df_bytes, uint64_t *);
+bool df_wire_subscribe(df_store *, df_bytes, uint64_t *);
 bool df_subscribe_direct(df_store *, df_query_spec, uint64_t *);
 bool df_query_template(df_store *, df_query_spec, df_writer *);
 bool df_encode_value(df_writer *, df_value, size_t limit);
@@ -426,7 +431,7 @@ bool df_ranges_record(df_query *, uint64_t, df_box *);
 bool df_ranges_update(df_query *, df_writer *);
 void df_notify_reset(df_store *);
 void df_watches_free(df_store *);
-void df_unsubscribe(df_store *, uint64_t);
+void df_wire_unsubscribe(df_store *, uint64_t);
 void df_queries_free(df_store *);
 bool df_evaluate(df_store *, df_query *, bool, uint32_t, bool);
 bool df_route_changes(df_store *, const ct_map *, bool);

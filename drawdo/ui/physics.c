@@ -3,37 +3,37 @@
 #include <stdlib.h>
 #include "physics.h"
 #include "containers/array.h"
-physics_config physics_defaults(void) {
+physics_config drawdo_physics_defaults(void) {
   return (physics_config){2200, 150, 10, 300, 200, 15, 85, 4, 12, 3000};
 }
-body *physics_find(world *w, uint32_t id) {
+body *drawdo_physics_find(world *w, uint32_t id) {
   for (size_t i = 0; i < w->count; i++)
     if (w->bodies[i].id == id)
       return w->bodies + i;
   return NULL;
 }
-bool physics_add(world *w, uint32_t id, double x, double y, bool asleep) {
+bool drawdo_physics_add(world *w, uint32_t id, double x, double y, bool asleep) {
   if (!ct_array_reserve(&w->bodies, &w->capacity, w->count + 1, sizeof(body)) ||
       !ct_array_reserve(&w->scratch, &w->scratch_capacity, w->count + 1, sizeof(body)))
     return false;
   w->bodies[w->count++] = (body){.id = id, .x = x, .y = y, .sleeping = asleep};
   return true;
 }
-void physics_remove(world *w, uint32_t id) {
+void drawdo_physics_remove(world *w, uint32_t id) {
   for (size_t i = 0; i < w->count; i++)
     if (w->bodies[i].id == id) {
       memmove(w->bodies + i, w->bodies + i + 1, (--w->count - i) * sizeof(body));
       break;
     }
 }
-void physics_wake(world *w) {
+void drawdo_physics_wake(world *w) {
   for (size_t i = 0; i < w->count; i++) {
     w->bodies[i].sleeping = false;
     w->bodies[i].still = 0;
   }
 }
-void physics_drag(world *w, uint32_t id, bool begin, double vx, double vy) {
-  body *b = physics_find(w, id);
+void drawdo_physics_drag(world *w, uint32_t id, bool begin, double vx, double vy) {
+  body *b = drawdo_physics_find(w, id);
   if (!b)
     return;
   b->dragging = begin;
@@ -43,7 +43,7 @@ void physics_drag(world *w, uint32_t id, bool begin, double vx, double vy) {
   b->vy = begin ? 0 : vy;
   b->changed = true;
 }
-bool physics_awake(const world *w) {
+bool drawdo_physics_awake(const world *w) {
   for (size_t i = 0; i < w->count; i++)
     if (!w->bodies[i].sleeping || w->bodies[i].dragging)
       return true;
@@ -97,11 +97,11 @@ static void force(const world *w, const body *b, double *fx, double *fy, bool *c
     *fy += ey * m;
   }
 }
-bool physics_step(world *w, double elapsed) {
+bool drawdo_physics_step(world *w, double elapsed) {
   const double dt = 1.0 / 120.0;
   if (!isfinite(elapsed) || elapsed < 0)
     return false;
-  if (!physics_awake(w)) {
+  if (!drawdo_physics_awake(w)) {
     w->remainder = 0;
     return false;
   }
@@ -148,7 +148,7 @@ bool physics_step(world *w, double elapsed) {
   }
   return moved;
 }
-void physics_free(world *w) {
+void drawdo_physics_free(world *w) {
   free(w->bodies);
   free(w->scratch);
   free(w->segments);

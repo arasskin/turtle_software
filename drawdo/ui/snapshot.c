@@ -9,7 +9,7 @@ static uint64_t checksum(df_store *store, const ct_bytes *data) {
   df_namespace(store, &name, &size);
   return df_hash_record(df_hash_bytes(name, size), data->data, data->size);
 }
-bool ui_snapshot_write(FILE *file, df_store *store) {
+bool drawdo_snapshot_write(FILE *file, df_store *store) {
   if (!df_store_is_scoped(store))
     return false;
   df_view *v = df_query_once(store, (df_query_spec){.all = true});
@@ -39,7 +39,7 @@ bool ui_snapshot_write(FILE *file, df_store *store) {
   ct_bytes_free(&data);
   return ok;
 }
-bool ui_snapshot_read(FILE *file, df_store *store, bool (*accept)(uint32_t, uint32_t, df_slice)) {
+bool drawdo_snapshot_read(FILE *file, df_store *store, bool (*accept)(uint32_t, uint32_t, df_slice)) {
   uint64_t sum;
   if (!df_store_is_scoped(store) || fread(&sum, sizeof(sum), 1, file) != 1)
     return false;
@@ -67,7 +67,7 @@ bool ui_snapshot_read(FILE *file, df_store *store, bool (*accept)(uint32_t, uint
     df_slice value = {data.data + pos, length};
     pos += length;
     if ((!accept || accept(id, attr, value)) &&
-        !df_edit_set(&edit, id, attr, df_encoded(value.data, value.size)))
+        !df_set(&edit, id, attr, df_encoded(value.data, value.size)))
       goto done;
   }
   ok = !edit.count || df_edit_apply(store, &edit) == DF_OK;

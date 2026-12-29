@@ -58,7 +58,7 @@ static bool read_counter(df_store *s, MDB_txn *tx) {
   if (v.mv_size != 8)
     return df_fail(s, "invalid entity counter");
   s->next_entity = df_integer(df_span(v.mv_data, 8));
-  return (s->next_entity >= 1 && s->next_entity <= UINT64_C(1) + UINT32_MAX) ||
+  return (s->next_entity >= DF_FIRST_ALLOCATED_ENTITY && s->next_entity <= UINT64_C(1) + UINT32_MAX) ||
          df_fail(s, "invalid entity counter");
 }
 static bool write_counter(df_store *s, MDB_txn *tx, uint64_t counter) {
@@ -284,7 +284,8 @@ df_store *df_new_store(const uint8_t *name, size_t namesize, int mode, df_buffer
   s->scope = scope;
   s->lock = -1;
   s->mode = mode;
-  s->next_entity = s->next_view = 1;
+  s->next_entity = DF_FIRST_ALLOCATED_ENTITY;
+  s->next_view = 1;
 #ifdef DATAFRIEND_TESTING
   int rc = pthread_mutex_init(&s->test_mutex, NULL);
   if (rc) {
@@ -296,6 +297,7 @@ df_store *df_new_store(const uint8_t *name, size_t namesize, int mode, df_buffer
 #endif
   return s;
 }
+static bool upgrade_ownership(df_store *);
 static df_store *open_directory(const uint8_t *path, size_t n, const uint8_t *name,
                                 size_t namesize, int mode, size_t mapsize, bool multi,
                                 df_buffer *out) {
@@ -316,7 +318,7 @@ static df_store *open_directory(const uint8_t *path, size_t n, const uint8_t *na
   }
   memcpy(directory, path, n);
   directory[n] = 0;
-  bool ok = open_store(s, directory, mapsize, multi);
+  bool ok = open_store(s, directory, mapsize, multi) && (multi || upgrade_ownership(s));
   free(directory);
   if (!ok) {
     df_error(out, s->error);
@@ -649,7 +651,7 @@ static df_store *open_namespace(df_database *db, const char *name, df_buffer *ou
   s->meta = root->meta;
   s->local = root->local;
   s->scoped = true;
-  if (!df_rebuild(s) || !df_memory(s, ct_map_put(&db->stores, id, (uintptr_t)s))) {
+  if (!df_rebuild(s) || !upgrade_ownership(s) || !df_memory(s, ct_map_put(&db->stores, id, (uintptr_t)s))) {
     df_error(out, s->error);
     destroy_store(s);
     return NULL;
@@ -708,8 +710,9 @@ static void trace_writes(df_store *s, const ct_map *changes) {
     edit_item item = items[i];
     if (s->scoped && (item.op == EDIT_OUTPUTS || item.op == EDIT_DELETE)) {
       /* Attribute implicit withdrawals to the producer execution in the trace. */
-      df_box *old = df_current(s, df_pair_key(item.entity, DF_OUTPUTS));
-      if (old) {
+      for (uint32_t field = DF_OUTPUTS; field <= DF_INSTANCE_OUTPUTS; ++field) {
+        df_box *old = df_current(s, df_pair_key(item.entity, field));
+        if (!old) continue;
         df_value keys = df_box_ref(old);
         for (unsigned j = 0; j < out->count; ++j) {
           df_trace_write *w = &out->writes[j];
@@ -721,6 +724,12 @@ static void trace_writes(df_store *s, const ct_map *changes) {
     if (item.op == EDIT_DELETE) {
       for (unsigned j = 0; j < out->count; ++j)
         if (out->writes[j].key >> 32 == item.entity)
+          out->writes[j].item = i;
+      continue;
+    }
+    if (item.op == EDIT_OUTPUTS) {
+      for (unsigned j = 0; j < out->count; ++j)
+        if (out->writes[j].key >> 32 == item.entity && df_output_field((uint32_t)out->writes[j].key))
           out->writes[j].item = i;
       continue;
     }
@@ -760,17 +769,45 @@ static df_values *output_owners(df_column *owners, uint64_t key) {
   return df_values_find(owners, b, df_hash(b));
 }
 
+/* Only producer planning and instance replacement need the logical lifetime.
+ * Ordinary column reads continue to route directly by attribute ID. */
+static uint32_t ownership_field(const df_store *s, const ct_map *policies, uint32_t a) {
+  uint32_t bits = df_policy_bits(s, policies, a);
+  if (!(bits & DF_TRANSIENT)) return DF_OUTPUTS;
+  if (bits & POLICY_INSTANCE) return DF_INSTANCE_OUTPUTS;
+#ifdef DF_DEFAULT_INSTANCE
+  if (!ct_map_get(policies, a) && DF_DEFAULT_INSTANCE(a)) return DF_INSTANCE_OUTPUTS;
+#endif
+  return DF_SESSION_OUTPUTS;
+}
+
 /* Check before pruning unchanged ownership rows. A producer can change a
  * set without changing its output keys. Ordinary edits have no such row. */
 static bool protect_sets(df_store *s, ct_map *changes) {
-  df_column *owners = df_column_get(s, DF_OUTPUTS);
-  if (!owners) return true;
+  if (!df_column_get(s, DF_OUTPUTS) && !df_column_get(s, DF_SESSION_OUTPUTS) &&
+      !df_column_get(s, DF_INSTANCE_OUTPUTS)) return true;
   for (size_t i = 0; i < changes->size; ++i) {
     ct_pair p = changes->items[i];
     uint32_t a = (uint32_t)p.key;
-    if (a == DF_OUTPUTS || !(df_policy_bits(s, &s->policies, a) & POLICY_MANY)) continue;
-    df_values *v = output_owners(owners, p.key);
-    if (v && !ct_map_get(changes, df_pair_key(v->single, DF_OUTPUTS)) &&
+    // A policy edit cannot turn a worker-local claim into a durable one.
+    // An explicit release or re-execution can accompany the policy change.
+    if (s->prior_policies && df_policy_field(a)) {
+      uint32_t attr = p.key >> 32;
+      uint32_t before = ownership_field(s, s->prior_policies, attr);
+      if (before != ownership_field(s, &s->policies, attr)) {
+        df_column *owners = df_column_get(s, before);
+        df_column *column = df_column_get(s, attr);
+        if (owners && column) DF_TREE_EACH(&column->entities, fact) {
+          df_values *v = output_owners(owners, df_pair_key(fact.key, attr));
+          if (v && !ct_map_get(changes, df_pair_key(v->single, before)))
+            return df_fail(s, "release or reapply the producer before changing output lifetime");
+        }
+      }
+    }
+    if (df_output_field(a) || !(df_policy_bits(s, &s->policies, a) & POLICY_MANY)) continue;
+    uint32_t field = ownership_field(s, s->prior_policies ? s->prior_policies : &s->policies, a);
+    df_values *v = output_owners(df_column_get(s, field), p.key);
+    if (v && !ct_map_get(changes, df_pair_key(v->single, field)) &&
         !df_box_equal(df_current(s, p.key), (df_box *)p.value))
       return df_fail(s, "cannot edit a producer-owned set");
   }
@@ -821,7 +858,7 @@ static bool commit(df_store *s, ct_map *changes, const uint64_t *expected, df_wr
       df_fail(s, "reserved storage class");
       goto done;
     }
-    if (!(uint32_t)p.key) {
+    if ((uint32_t)p.key < DF_FIRST_ATTRIBUTE) {
       df_fail(s, "attribute zero is reserved");
       goto done;
     }
@@ -1024,7 +1061,7 @@ static bool triples(df_store *s, df_reader *r, ct_map *changes, bool add) {
     df_bytes value = df_read_blob(r);
     if (r->failed)
       return df_fail(s, "truncated triples");
-    if (id > UINT32_MAX || !attr || (s->scoped && attr == DF_OUTPUTS) || value.size > DF_LOCAL_VALUE_MAX)
+    if (id > UINT32_MAX || !attr || (s->scoped && df_output_field(attr)) || value.size > DF_LOCAL_VALUE_MAX)
       return df_fail(s, "invalid triple");
     uint64_t key = df_pair_key((uint32_t)id, attr);
     if (add) {
@@ -1209,7 +1246,7 @@ int df_call(void *handle, const uint8_t *input, size_t size, df_buffer *out) {
   switch (op) {
   case 1: {
     uint64_t id;
-    if (!df_memory(s, df_reserve(&w, 8)) || !df_subscribe(s, r.data, &id))
+    if (!df_memory(s, df_reserve(&w, 8)) || !df_wire_subscribe(s, r.data, &id))
       goto done;
     df_u64(&w, id);
     ok = true;
@@ -1238,7 +1275,7 @@ int df_call(void *handle, const uint8_t *input, size_t size, df_buffer *out) {
     uint64_t id = df_read64(&r);
     if (!df_end(&r))
       goto done;
-    df_unsubscribe(s, id);
+    df_wire_unsubscribe(s, id);
     ok = true;
     break;
   }
@@ -1380,15 +1417,16 @@ fail:
 #include "producers.inc"
 
 #ifdef DATAFRIEND_IPC
-bool df_edit_outputs(df_edit *e, uint32_t id, df_value outputs) {
-  return edit_append(e, id, DF_OUTPUTS, outputs, EDIT_OUTPUTS);
+bool df_edit_outputs(df_edit *e, uint32_t id, uint32_t field, df_value outputs) {
+  if (field != DF_OUTPUTS && field != DF_INSTANCE_OUTPUTS) return false;
+  return edit_append(e, id, field, outputs, EDIT_OUTPUTS);
 }
 #endif
-bool df_edit_set(df_edit *e, uint32_t id, uint32_t a, df_value v) {
-  if (df_is_empty(v)) return df_edit_unset(e, id, a);
+bool df_set(df_edit *e, uint32_t id, uint32_t a, df_value v) {
+  if (df_is_empty(v)) return df_unset(e, id, a);
   return edit_append(e, id, a, v, EDIT_SET);
 }
-bool df_edit_unset(df_edit *e, uint32_t id, uint32_t a) {
+bool df_unset(df_edit *e, uint32_t id, uint32_t a) {
   return edit_append(e, id, a, df_encoded(NULL, 0), EDIT_UNSET);
 }
 bool df_edit_retract(df_edit *e, uint32_t id, uint32_t a, df_value v) {
@@ -1483,7 +1521,7 @@ df_status df_edit_apply_except(df_store *s, df_edit *e, const uint64_t *handled,
         goto done;
       }
       outputs = true;
-    } else if (s->scoped && items[i].attribute == DF_OUTPUTS) {
+    } else if (s->scoped && df_output_field(items[i].attribute)) {
       df_fail(s, "producer outputs are read-only");
       goto done;
     }
@@ -1511,14 +1549,15 @@ df_status df_edit_apply_except(df_store *s, df_edit *e, const uint64_t *handled,
       goto done;
     }
     if (item.op == EDIT_OUTPUTS) {
-      if (ct_map_get(&changes, key)) {
+      if (ct_map_get(&changes, df_pair_key(item.entity, DF_INSTANCE_OUTPUTS)) ||
+          ct_map_get(&changes, df_pair_key(item.entity, DF_OUTPUTS))) {
         df_fail(s, "producer applied more than once in one edit");
         goto done;
       }
       if (!change(s, &changes, key, bytes, bytes.size != 0)) goto done;
     } else if (item.op == EDIT_DELETE) {
-      if (s->scoped) {
-        uint64_t owned = df_pair_key(item.entity, DF_OUTPUTS);
+      for (uint32_t field = DF_OUTPUTS; s->scoped && field <= DF_INSTANCE_OUTPUTS; ++field) {
+        uint64_t owned = df_pair_key(item.entity, field);
         ct_pair *pending = ct_map_get(&changes, owned);
         if (pending && pending->value) {
           df_fail(s, "cannot delete a producer with pending outputs");

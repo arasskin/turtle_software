@@ -55,7 +55,7 @@ NaN/infinity are rejected and negative zero is normalized. Constructors borrow
 input. Edits copy caller spans and retain immutable set roots. Constants in a
 query are copied before subscription returns.
 
-`df_store_get`, `df_view_get` and `df_get_field` write a borrowed `df_value`
+`df_store_get`, `df_view_get` and `df_view_get_checked` write a borrowed `df_value`
 on success and an empty value on `DF_ABSENT`. Handle `DF_ERROR` and aggregate
 view `DF_UNKNOWN` separately from absence. Use the same value
 as an edit argument or a query constant. A read from a store or live view
@@ -65,7 +65,7 @@ alive until release. Copying the handle does not extend its lifetime.
 ```c
 df_value title;
 if (df_store_get(store, 1, DF_ATTR_TITLE, &title) == DF_OK)
-    df_edit_set(&edit, 2, DF_ATTR_TITLE, title);
+    df_set(&edit, 2, DF_ATTR_TITLE, title);
 ```
 
 `df_value_type` returns the field type, or zero for an unrecognized or invalid
@@ -101,7 +101,7 @@ df_status add_tags(df_store *store, uint32_t document, uint32_t tags,
 
     df_owned_value updated = df_union(current, inherited);
     df_edit edit = {0};
-    bool ok = df_edit_set(&edit, document, tags, df_borrow(&updated));
+    bool ok = df_set(&edit, document, tags, df_borrow(&updated));
     df_value_release(&updated);
     status = ok ? df_edit_apply(store, &edit) : DF_ERROR;
     df_edit_free(&edit);
@@ -256,7 +256,7 @@ uint32_t fields[] = {1};
 df_watch *title = df_watch_entity(desktop, 1, fields, 1, (df_closure){0});
 
 df_edit edit = {0};
-df_edit_set(&edit, 1, 1, df_string_z("Monday"));
+df_set(&edit, 1, 1, df_string_z("Monday"));
 df_edit_apply(calendar, &edit);
 df_edit_free(&edit);
 
@@ -302,10 +302,10 @@ df_store_close(calendar, &error);
 ```c
 df_edit edit = {0};
 uint32_t task = df_edit_create(&edit, db);
-df_edit_set(&edit, task, DF_ATTR_KIND, df_string_z("task"));
-df_edit_set(&edit, task, DF_ATTR_TITLE, df_string_z("Take a walk"));
-df_edit_set(&edit, task, DF_ATTR_DONE, df_bool(false));
-df_edit_set(&edit, task, DF_ATTR_ORDER, df_int(0));
+df_set(&edit, task, DF_ATTR_KIND, df_string_z("task"));
+df_set(&edit, task, DF_ATTR_TITLE, df_string_z("Take a walk"));
+df_set(&edit, task, DF_ATTR_DONE, df_bool(false));
+df_set(&edit, task, DF_ATTR_ORDER, df_int(0));
 df_status status = df_edit_apply(db, &edit);
 df_edit_free(&edit);
 ```
@@ -313,8 +313,8 @@ df_edit_free(&edit);
 Check the apply status; a failed append marks the whole batch failed. No subset
 is committed. A batch processes operations in append order:
 
-- `df_edit_set`: insert or replace a field.
-- `df_edit_unset`: remove a field regardless of its previous value.
+- `df_set`: insert or replace a field.
+- `df_unset`: remove a field regardless of its previous value.
 - `df_edit_retract`: remove only when its value equals the expected value.
 - `df_edit_delete`: remove all fields on an entity.
 
@@ -339,7 +339,7 @@ df_producer layout = df_producer_begin(store, &edit, Layout);
 df_producer_set(layout, Plus, X, df_int(100));
 df_producer_set(layout, Plus, Y, df_int(200));
 df_producer_apply(layout);
-df_edit_set(&edit, Model, Count, df_int(5));
+df_set(&edit, Model, Count, df_int(5));
 df_status result = df_edit_apply(store, &edit);
 df_edit_free(&edit);
 ```
@@ -359,9 +359,9 @@ its outputs. Ordinary writes do not claim ownership or release an existing
 claim. To change a produced value into independent state, omit it from the
 producer and set it directly in the same edit.
 
-The ordinary query API exposes both directions of ownership. Read
-`(Layout, DF_OUTPUTS)` to enumerate its keys, or match a packed key to
-find the producer.
+The ordinary query API exposes both directions of ownership. Read the
+producer's row for each lifetime, or match a packed key to find the producer.
+This query looks for a persistent output.
 
 ```c
 uint64_t key = ((uint64_t)Plus << 32) | (uint32_t)X;
@@ -379,12 +379,23 @@ and `DF_ATTRIBUTE_CARDINALITY` for local policy facts about attributes.
 Applications may set these fields on application attributes. They cannot
 redefine the policy of a reserved attribute.
 
-`DF_OUTPUTS` is a separate read-only, local, persistent integer set. Its
-subject is the producer entity. Its fixed policy is built into the store.
-Ownership survives a reopen and stays local even for published outputs.
-The output values retain their own lifetime and distribution. Keep producer
-IDs stable across reloads and release retired producers explicitly. Plain
-unscoped stores retain their original nonzero key space.
+The writer splits each producer's ownership keys by output lifetime. The
+three reserved attributes are local, read-only integer sets. Each subject is
+the producer entity. Distribution of the output is independent of ownership.
+
+| Output lifetime | Ownership attribute | Removed when |
+| --- | --- | --- |
+| `df_instance` | `DF_INSTANCE_OUTPUTS` | Host replaces the instance or closes the store |
+| `df_session` | `DF_SESSION_OUTPUTS` | Store closes |
+| `df_persistent` | `DF_OUTPUTS` | Producer withdraws the output |
+
+Use `df_producer_begin_instance` for reusable worker-local identities. The
+writer rejects any longer-lived output from this handle. Empty execution
+only withdraws instance outputs. Use `df_producer_begin` with a stable ID to
+own any combination of lifetimes. That execution replaces all three groups.
+Include the producer execution or release in the same edit when changing a
+claimed attribute's lifetime. Old ownership rows are cleaned of memory-only
+keys on cold open. Plain unscoped stores retain their nonzero key space.
 
 ## Queries and watches
 

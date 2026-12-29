@@ -61,7 +61,7 @@ static void put(uint32_t id, uint32_t a, uint64_t n, size_t payload) {
     buf[payload - 1] = n;
     v = df_bytes_value(buf, payload);
   }
-  assert(df_edit_set(&edit, id, a, v));
+  assert(df_set(&edit, id, a, v));
 }
 static df_watch *watch(df_store *s) {
   df_watch *w = df_watch_query(s, (df_query_spec){.all = true}, (df_closure){0});
@@ -151,7 +151,7 @@ static void stress(void) {
       put(j, DF_LOCAL | 1, j, 64);
     }
     put(5, 2, i, 32768);
-    assert(df_edit_set(&edit, 5, 3, df_string_z("hello")));
+    assert(df_set(&edit, 5, 3, df_string_z("hello")));
     apply(s[i]);
     snap[i] = df_query_once(s[i], (df_query_spec){.all = true});
     assert(snap[i]);
@@ -208,7 +208,7 @@ static void stress(void) {
         put(id, 2, rnd(), (rnd() % 8) ? 64 : 32768);
         break;
       case 5:
-        assert(df_edit_set(&edit, id, 3, df_string_z("text")));
+        assert(df_set(&edit, id, 3, df_string_z("text")));
         break;
       default:
         put(id, 1, rnd() % 7, 0);

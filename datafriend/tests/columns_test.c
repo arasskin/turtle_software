@@ -72,7 +72,7 @@ static void member_policy(df_store *s, df_store *r) {
                          .cardinality = df_one};
   df_edit e = {0};
   uint64_t ea = df_pair_key(1, scores.id), member = UINT64_C(1) << 63;
-  CHECK(df_declare_attribute(&e, &scores) && df_set_field(&e, 1, &scores, df_int(0)));
+  CHECK(df_declare_attribute(&e, &scores) && df_set_checked(&e, 1, &scores, df_int(0)));
   CHECK(df_edit_apply(s, &e) == DF_OK);
   check_physical(s, s->db, ea, 0, 17);
   scores.cardinality = df_many;
@@ -80,7 +80,7 @@ static void member_policy(df_store *s, df_store *r) {
   check_physical(s, s->db, ea, 0, -1);
   check_physical(s, s->db, ea, member, 9);
   df_owned_value v = df_union(df_int(0), df_int(INT64_MIN));
-  CHECK(df_set_field(&e, 1, &scores, df_borrow(&v)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set_checked(&e, 1, &scores, df_borrow(&v)) && df_edit_apply(s, &e) == DF_OK);
   df_value_release(&v);
   check_physical(s, s->db, ea, 0, 9);
   scores.cardinality = df_one;
@@ -105,7 +105,7 @@ static void member_policy(df_store *s, df_store *r) {
   df_writer_free(&delta);
   df_writer_free(&out);
   scores.cardinality = df_one;
-  CHECK(df_declare_attribute(&e, &scores) && df_set_field(&e, 1, &scores, df_int(1)) &&
+  CHECK(df_declare_attribute(&e, &scores) && df_set_checked(&e, 1, &scores, df_int(1)) &&
         df_edit_apply(s, &e) == DF_OK);
   check_physical(s, s->local, ea, member, -1);
   check_physical(s, s->local, ea, 0, 17);
@@ -124,18 +124,18 @@ static void policy_migration(void) {
   int64_t n;
   const df_attribute count={.id=4200,.type=df_integer_value,.lifetime=df_transient,.distribution=df_local};
   const df_attribute high={.id=UINT32_MAX,.type=df_text_value};
-  CHECK(s && r && df_field_key(&count)==4200 && df_field_key(&high)==UINT32_MAX);
-  CHECK(df_set_field(&e,1,&count,df_int(42)) && df_set_field(&e,2,&count,df_int(17)));
+  CHECK(s && r && df_attribute_key(&count)==4200 && df_attribute_key(&high)==UINT32_MAX);
+  CHECK(df_set_checked(&e,1,&count,df_int(42)) && df_set_checked(&e,2,&count,df_int(17)));
   CHECK(df_declare_attribute(&e,&count) && df_declare_attribute(&e,&high));
-  CHECK(df_set_field(&e,1,&high,df_string_z("durable")) && df_edit_apply(s,&e)==DF_OK);
+  CHECK(df_set_checked(&e,1,&high,df_string_z("durable")) && df_edit_apply(s,&e)==DF_OK);
   CHECK(!df_revision(s) && s->next_entity==2 && s->transient.size==2);
   CHECK(df_storage(s,4200)==DF_TRANSIENT && df_storage(s,UINT32_MAX)==DF_LOCAL);
-  CHECK(df_edit_set(&e,4200,DF_ATTRIBUTE_LIFETIME,df_int(df_persistent)));
+  CHECK(df_set(&e,4200,DF_ATTRIBUTE_LIFETIME,df_int(df_persistent)));
   df_test_commit_failure(s);
   CHECK(df_edit_apply(s,&e)==DF_ERROR && df_storage(s,4200)==DF_TRANSIENT);
   CHECK(df_store_get(s,1,4200,&raw)==DF_OK && df_value_int(raw,&n)==DF_OK && n==42);
-  CHECK(df_edit_set(&e,4200,DF_ATTRIBUTE_LIFETIME,df_int(df_persistent)));
-  CHECK(df_edit_set(&e,2,4200,df_int(18)) && df_edit_apply(s,&e)==DF_OK);
+  CHECK(df_set(&e,4200,DF_ATTRIBUTE_LIFETIME,df_int(df_persistent)));
+  CHECK(df_set(&e,2,4200,df_int(18)) && df_edit_apply(s,&e)==DF_OK);
   CHECK(s->transient.size==0 && df_database_close(db,&error)==DF_OK);
   db=df_database_open(dir,DF_BUFFERED,1u<<26,&error);
   s=df_namespace_find(db,"owner",&error);
@@ -143,17 +143,17 @@ static void policy_migration(void) {
   CHECK(s && r && df_storage(s,4200)==DF_LOCAL && !strcmp(df_store_text_z(s,1,UINT32_MAX),"durable"));
   CHECK(df_store_get(s,2,4200,&raw)==DF_OK && df_value_int(raw,&n)==DF_OK && n==18);
   CHECK(df_store_get(s,1,4200,&raw)==DF_OK && df_value_int(raw,&n)==DF_OK && n==42);
-  CHECK(df_edit_set(&e,4200,DF_ATTRIBUTE_TYPE,df_int(df_boolean)) && df_edit_apply(s,&e)==DF_ERROR);
-  CHECK(df_edit_set(&e,4200,DF_ATTRIBUTE_LIFETIME,df_int(9)) && df_edit_apply(s,&e)==DF_ERROR);
-  CHECK(df_edit_set(&e,1,4200,df_string_z("bad")) && df_edit_apply(s,&e)==DF_ERROR);
-  CHECK(df_edit_set(&e,DF_ATTRIBUTE_TYPE,DF_ATTRIBUTE_DISTRIBUTION,df_int(df_published)) &&
+  CHECK(df_set(&e,4200,DF_ATTRIBUTE_TYPE,df_int(df_boolean)) && df_edit_apply(s,&e)==DF_ERROR);
+  CHECK(df_set(&e,4200,DF_ATTRIBUTE_LIFETIME,df_int(9)) && df_edit_apply(s,&e)==DF_ERROR);
+  CHECK(df_set(&e,1,4200,df_string_z("bad")) && df_edit_apply(s,&e)==DF_ERROR);
+  CHECK(df_set(&e,DF_ATTRIBUTE_TYPE,DF_ATTRIBUTE_DISTRIBUTION,df_int(df_published)) &&
         df_edit_apply(s,&e)==DF_ERROR);
-  CHECK(df_edit_unset(&e,4200,DF_ATTRIBUTE_DISTRIBUTION) && df_edit_apply(s,&e)==DF_ERROR);
+  CHECK(df_unset(&e,4200,DF_ATTRIBUTE_DISTRIBUTION) && df_edit_apply(s,&e)==DF_ERROR);
   df_track(s);
   for (unsigned i=0;i<2;i++) {
     uint64_t revision=s->revision;
-    if (i) CHECK(df_edit_set(&e,1,4200,df_int(999)));
-    CHECK(df_edit_set(&e,4200,DF_ATTRIBUTE_DISTRIBUTION,df_int(i?df_local:df_published)));
+    if (i) CHECK(df_set(&e,1,4200,df_int(999)));
+    CHECK(df_set(&e,4200,DF_ATTRIBUTE_DISTRIBUTION,df_int(i?df_local:df_published)));
     CHECK(df_edit_apply(s,&e)==DF_OK && s->revision==revision+1);
     df_writer delta={0}, ids={0};
     bool available=false, mismatch=false;
@@ -166,10 +166,10 @@ static void policy_migration(void) {
     df_sync_cancel(s);
   }
   CHECK(df_store_get(s,1,4200,&raw)==DF_OK && df_value_int(raw,&n)==DF_OK && n==999);
-  CHECK(df_edit_set(&e,4200,DF_ATTRIBUTE_DISTRIBUTION,df_int(df_published)));
-  CHECK(df_edit_set(&e,4200,DF_ATTRIBUTE_LIFETIME,df_int(df_transient)) && df_edit_apply(s,&e)==DF_OK);
+  CHECK(df_set(&e,4200,DF_ATTRIBUTE_DISTRIBUTION,df_int(df_published)));
+  CHECK(df_set(&e,4200,DF_ATTRIBUTE_LIFETIME,df_int(df_transient)) && df_edit_apply(s,&e)==DF_OK);
   CHECK(s->presence_bytes==42 && s->presence_revision && s->transient.size==2);
-  CHECK(df_edit_set(&e,4200,DF_ATTRIBUTE_DISTRIBUTION,df_int(df_local)) && df_edit_apply(s,&e)==DF_OK);
+  CHECK(df_set(&e,4200,DF_ATTRIBUTE_DISTRIBUTION,df_int(df_local)) && df_edit_apply(s,&e)==DF_OK);
   CHECK(!s->presence_bytes && s->transient.size==2);
   CHECK(df_database_close(db,&error)==DF_OK);
   db=df_database_open(dir,DF_BUFFERED,1u<<26,&error);

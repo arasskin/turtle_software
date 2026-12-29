@@ -254,7 +254,7 @@ static void check_model(scenario *t) {
   t->alias_calls = 0;
 }
 static void set(scenario *t, uint32_t id, const char *a, bytes v) {
-  require(df_edit_set(&t->edit, id, attr(a), raw(v)), "model set");
+  require(df_set(&t->edit, id, attr(a), raw(v)), "model set");
   assign(&t->model, id, attr(a), v);
 }
 static void commit(scenario *t) {
@@ -321,7 +321,7 @@ static void incremental_queries(void) {
   set(&t, 0, "done", LIT("true"));
   set(&t, 1, "done", LIT("true"));
   commit(&t);
-  require(df_edit_unset(&t.edit, 1, DF_ATTR_TITLE), "unset");
+  require(df_unset(&t.edit, 1, DF_ATTR_TITLE), "unset");
   erase(&t.model, 1, DF_ATTR_TITLE);
   set(&t, 0, "done", LIT("false"));
   commit(&t);
@@ -453,13 +453,13 @@ static void planned_queries(void) {
   df_match wide[32];
   for (uint32_t i = 0; i < 32; i++) {
     uint32_t a = field(i);
-    require(df_edit_set(&t.edit, i, a, raw(LIT("v"))), "wide seed");
+    require(df_set(&t.edit, i, a, raw(LIT("v"))), "wide seed");
     wide[i] = (df_match){df_entity(i), a, df_var(i), i == 31};
   }
   commit(&t);
   df_watch *w = df_watch_query(t.db, (df_query_spec){wide, 32, false}, (df_closure){0});
   require(w && df_view_size(w->result) == 1, "32 groups");
-  require(df_edit_unset(&t.edit, 0, attr("field0")) && df_edit_apply(t.db, &t.edit) == DF_OK &&
+  require(df_unset(&t.edit, 0, attr("field0")) && df_edit_apply(t.db, &t.edit) == DF_OK &&
               !df_view_size(w->result),
           "unprojected existence");
   df_edit_free(&t.edit);
@@ -521,10 +521,10 @@ void semantics_and_sharing(void) {
           "shared query handles");
   df_view *retained = open->result;
   df_view_retain(retained);
-  require(df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("first"))) &&
-              df_edit_set(&edit, 1, DF_ATTR_DONE, raw(LIT("false"))) &&
-              df_edit_set(&edit, 1, DF_ATTR_OWNER, df_entity(10)) &&
-              df_edit_set(&edit, 10, DF_ATTR_NAME, raw(LIT("Alex"))),
+  require(df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("first"))) &&
+              df_set(&edit, 1, DF_ATTR_DONE, raw(LIT("false"))) &&
+              df_set(&edit, 1, DF_ATTR_OWNER, df_entity(10)) &&
+              df_set(&edit, 10, DF_ATTR_NAME, raw(LIT("Alex"))),
           "seed");
   require(df_edit_apply(db, &edit) == DF_OK, "seed commit");
   require(df_view_size(open->result) == 2 && df_view_size(owned->result) == 1 &&
@@ -532,7 +532,7 @@ void semantics_and_sharing(void) {
           "join/projection/invalidation");
   void *box = df_view_box(titles->result, pair_key(1, DF_ATTR_TITLE));
   require(box == df_view_box(all->result, pair_key(1, DF_ATTR_TITLE)), "shared value boxes");
-  require(df_edit_set(&edit, 1, DF_ATTR_DONE, raw(LIT("true"))) &&
+  require(df_set(&edit, 1, DF_ATTR_DONE, raw(LIT("true"))) &&
               df_edit_apply(db, &edit) == DF_OK,
           "predicate edit");
   require(!df_view_size(retained) && df_recomputed(db) == 2, "retained live predicate result");
@@ -542,12 +542,12 @@ void semantics_and_sharing(void) {
           "stale retract");
   require(has_value(titles->result, 1, DF_ATTR_TITLE, LIT("first")), "compare before retract");
   require(df_edit_retract(&edit, 1, DF_ATTR_TITLE, raw(LIT("first"))) &&
-              df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("new"))) &&
-              df_edit_set(&edit, 2, DF_ATTR_TITLE, raw(LIT("second"))) &&
+              df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("new"))) &&
+              df_set(&edit, 2, DF_ATTR_TITLE, raw(LIT("second"))) &&
               df_edit_apply(db, &edit) == DF_OK,
           "replace/add");
   uint64_t revision = df_revision(db);
-  require(df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("new"))) &&
+  require(df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("new"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_revision(db) == revision,
           "no-op revision");
   require(first_calls == alias_calls, "alias callbacks diverged");
@@ -556,16 +556,16 @@ void semantics_and_sharing(void) {
   require(filter && df_view_size(filter->result) == 1, "constant identity");
   facts before = contents(all->result);
   revision = df_revision(db);
-  require(df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("corrupt"))), "failure fixture");
+  require(df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("corrupt"))), "failure fixture");
   bytes big = filled(65535);
-  df_edit_set(&edit, 99, DF_ATTR_BIG, raw(big));
+  df_set(&edit, 99, DF_ATTR_BIG, raw(big));
   require(df_edit_apply(db, &edit) == DF_ERROR && same(contents(all->result), before) &&
               df_revision(db) == revision,
           "oversized batch rollback");
   // A late failure restores facts, query indexes, and retained views together.
   df_test_commit_failure(db);
-  require(df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("broken"))) &&
-              df_edit_set(&edit, 10, DF_ATTR_NAME, raw(LIT("Other"))),
+  require(df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("broken"))) &&
+              df_set(&edit, 10, DF_ATTR_NAME, raw(LIT("Other"))),
           "late failure fixture");
   require(df_edit_apply(db, &edit) == DF_ERROR && same(contents(all->result), before) &&
               df_revision(db) == revision,
@@ -582,13 +582,13 @@ void semantics_and_sharing(void) {
     require(!df_result_changes(w->result, &out) && out.size && out.data[0] == 1, "recovery reset");
     df_free(out.data);
   }
-  require(df_edit_set(&edit, 10, DF_ATTR_NAME, raw(LIT("Other"))) &&
+  require(df_set(&edit, 10, DF_ATTR_NAME, raw(LIT("Other"))) &&
               df_edit_apply(db, &edit) == DF_OK && !df_view_size(owned->result),
           "join index after recovery");
   df_watch_remove(db, &titles);
   df_watch_remove(db, &titles);
   for (uint32_t i = 0; i < 200; ++i) {
-    require(df_edit_set(&edit, 1000 + i, DF_ATTR_TITLE, raw(decimal(i))) &&
+    require(df_set(&edit, 1000 + i, DF_ATTR_TITLE, raw(decimal(i))) &&
                 df_edit_apply(db, &edit) == DF_OK,
             "serialized edits");
     require(df_view_size(alias->result) == 3 + i, "edit returned before publication");
@@ -618,8 +618,8 @@ void routing(void) {
         df_watch_query(db, (df_query_spec){q, 2, false}, (df_closure){notified, &changed});
     require(w, "fixed watch");
     rows[id] = w;
-    require(df_edit_set(&edit, id, DF_ATTR_TITLE, raw(LIT("task"))) &&
-                df_edit_set(&edit, id, DF_ATTR_DONE, raw(LIT("false"))),
+    require(df_set(&edit, id, DF_ATTR_TITLE, raw(LIT("task"))) &&
+                df_set(&edit, id, DF_ATTR_DONE, raw(LIT("false"))),
             "fixed seed");
   }
   require(df_edit_apply(db, &edit) == DF_OK, "seed");
@@ -629,17 +629,17 @@ void routing(void) {
       df_watch_query(db, (df_query_spec){q, 2, false}, (df_closure){notified, &alias_changed});
   require(alias && df_result_same(alias->result, rows[1]->result), "fixed alias");
   changed = alias_changed = 0;
-  require(df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("updated"))) &&
+  require(df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("updated"))) &&
               df_edit_apply(db, &edit) == DF_OK,
           "fixed edit");
   require(df_recomputed(db) == 1 && changed == 1 && alias_changed == 1, "fixed alias routing");
   df_test_commit_failure(db);
-  require(df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("bad"))) &&
+  require(df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("bad"))) &&
               df_edit_apply(db, &edit) == DF_ERROR,
           "fixed failure");
   require(has_value(alias->result, 1, DF_ATTR_TITLE, LIT("updated")), "fixed rollback");
-  require(df_edit_set(&edit, 0, DF_ATTR_TITLE, raw(LIT("zero"))) &&
-              df_edit_set(&edit, 2, DF_ATTR_DONE, raw(LIT("true"))) &&
+  require(df_set(&edit, 0, DF_ATTR_TITLE, raw(LIT("zero"))) &&
+              df_set(&edit, 2, DF_ATTR_DONE, raw(LIT("true"))) &&
               df_edit_apply(db, &edit) == DF_OK,
           "zero/batch edit");
   require(df_recomputed(db) == 2 && !df_view_size(rows[2]->result) &&
@@ -649,8 +649,8 @@ void routing(void) {
               !df_view_size(alias->result),
           "fixed deletion");
   df_watch_remove(db, &rows[1]);
-  require(df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("back"))) &&
-              df_edit_set(&edit, 1, DF_ATTR_DONE, raw(LIT("false"))) &&
+  require(df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("back"))) &&
+              df_set(&edit, 1, DF_ATTR_DONE, raw(LIT("false"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 1,
           "fixed alias lifetime");
   df_watch_remove(db, &alias);
@@ -661,8 +661,8 @@ void routing(void) {
   df_watch *t = df_watch_query(db, (df_query_spec){fixed_title, 1, false}, (df_closure){0}),
            *f = df_watch_query(db, (df_query_spec){fixed_done, 1, false}, (df_closure){0});
   require(t && f, "pair watches");
-  require(df_edit_set(&edit, 5, DF_ATTR_DONE, raw(LIT("true"))) &&
-              df_edit_set(&edit, 6, DF_ATTR_TITLE, raw(LIT("other"))) &&
+  require(df_set(&edit, 5, DF_ATTR_DONE, raw(LIT("true"))) &&
+              df_set(&edit, 6, DF_ATTR_TITLE, raw(LIT("other"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 0,
           "Cartesian product routing");
   df_watch_remove(db, &t);
@@ -671,42 +671,42 @@ void routing(void) {
                      {df_var(0), DF_ATTR_NAME, df_var(1), true}};
   df_watch *j = df_watch_query(db, (df_query_spec){join, 2, false}, (df_closure){0});
   require(j, "join");
-  require(df_edit_set(&edit, 1, DF_ATTR_OWNER, df_entity(2000)) &&
-              df_edit_set(&edit, 2000, DF_ATTR_NAME, raw(LIT("Alex"))) &&
+  require(df_set(&edit, 1, DF_ATTR_OWNER, df_entity(2000)) &&
+              df_set(&edit, 2000, DF_ATTR_NAME, raw(LIT("Alex"))) &&
               df_edit_apply(db, &edit) == DF_OK,
           "join seed");
-  require(df_edit_set(&edit, 2000, DF_ATTR_NAME, raw(LIT("New"))) &&
+  require(df_set(&edit, 2000, DF_ATTR_NAME, raw(LIT("New"))) &&
               df_edit_apply(db, &edit) == DF_OK &&
               has_value(j->result, 2000, DF_ATTR_NAME, LIT("New")),
           "variable side of fixed join");
-  require(df_edit_set(&edit, 2, DF_ATTR_OWNER, df_entity(2000)) &&
+  require(df_set(&edit, 2, DF_ATTR_OWNER, df_entity(2000)) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 0,
           "fixed join over-invalidation");
-  require(df_edit_set(&edit, 2001, DF_ATTR_NAME, raw(LIT("other"))) &&
+  require(df_set(&edit, 2001, DF_ATTR_NAME, raw(LIT("other"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 0,
           "unrelated joined attribute");
-  require(df_edit_set(&edit, 1, DF_ATTR_OWNER, df_entity(2002)) &&
+  require(df_set(&edit, 1, DF_ATTR_OWNER, df_entity(2002)) &&
               df_edit_apply(db, &edit) == DF_OK && !df_view_size(j->result),
           "retarget missing destination");
-  require(df_edit_set(&edit, 2000, DF_ATTR_NAME, raw(LIT("old"))) &&
+  require(df_set(&edit, 2000, DF_ATTR_NAME, raw(LIT("old"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 0,
           "old destination still routed");
-  require(df_edit_set(&edit, 2002, DF_ATTR_NAME, raw(LIT("arrived"))) &&
+  require(df_set(&edit, 2002, DF_ATTR_NAME, raw(LIT("arrived"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 1 &&
               has_value(j->result, 2002, DF_ATTR_NAME, LIT("arrived")),
           "missing read did not subscribe");
   df_test_commit_failure(db);
-  require(df_edit_set(&edit, 1, DF_ATTR_OWNER, df_entity(2000)) &&
+  require(df_set(&edit, 1, DF_ATTR_OWNER, df_entity(2000)) &&
               df_edit_apply(db, &edit) == DF_ERROR &&
               has_value(j->result, 2002, DF_ATTR_NAME, LIT("arrived")),
           "rolled back join");
-  require(df_edit_set(&edit, 2000, DF_ATTR_NAME, raw(LIT("ignored"))) &&
+  require(df_set(&edit, 2000, DF_ATTR_NAME, raw(LIT("ignored"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 0 &&
-              df_edit_set(&edit, 2002, DF_ATTR_NAME, raw(LIT("kept"))) &&
+              df_set(&edit, 2002, DF_ATTR_NAME, raw(LIT("kept"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 1 &&
               has_value(j->result, 2002, DF_ATTR_NAME, LIT("kept")),
           "rolled back routes");
-  require(df_edit_set(&edit, 1, DF_ATTR_OWNER, df_entity(2000)) &&
+  require(df_set(&edit, 1, DF_ATTR_OWNER, df_entity(2000)) &&
               df_edit_apply(db, &edit) == DF_OK &&
               has_value(j->result, 2000, DF_ATTR_NAME, LIT("ignored")),
           "rebind to existing destination");
@@ -722,19 +722,19 @@ void routing(void) {
                       {df_entity(1), DF_ATTR_NAME, df_var(2), true}};
   j = df_watch_query(db, (df_query_spec){chain, COUNT(chain), false}, (df_closure){0});
   require(j && !df_view_size(j->result), "unresolved multi-hop join");
-  require(df_edit_set(&edit, 2000, DF_ATTR_OWNER, df_entity(1)) &&
-              df_edit_set(&edit, 1, DF_ATTR_NAME, raw(LIT("root"))) &&
+  require(df_set(&edit, 2000, DF_ATTR_OWNER, df_entity(1)) &&
+              df_set(&edit, 1, DF_ATTR_NAME, raw(LIT("root"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_view_size(j->result) == 1,
           "aliased root and destination");
-  require(df_edit_set(&edit, 2000, DF_ATTR_OWNER, df_entity(2002)) &&
+  require(df_set(&edit, 2000, DF_ATTR_OWNER, df_entity(2002)) &&
               df_edit_apply(db, &edit) == DF_OK && df_view_size(j->result) == 2 &&
-              df_edit_set(&edit, 1, DF_ATTR_NAME, raw(LIT("root changed"))) &&
+              df_set(&edit, 1, DF_ATTR_NAME, raw(LIT("root changed"))) &&
               df_edit_apply(db, &edit) == DF_OK &&
               has_value(j->result, 1, DF_ATTR_NAME, LIT("root changed")),
           "root route lost on rebind");
-  require(df_edit_set(&edit, 2000, DF_ATTR_OWNER, df_int(2002)) &&
+  require(df_set(&edit, 2000, DF_ATTR_OWNER, df_int(2002)) &&
               df_edit_apply(db, &edit) == DF_OK && !df_view_size(j->result) &&
-              df_edit_set(&edit, 2002, DF_ATTR_NAME, raw(LIT("unused"))) &&
+              df_set(&edit, 2002, DF_ATTR_NAME, raw(LIT("unused"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 0,
           "invalid reference must detach destination");
   df_watch_remove(db, &j);
@@ -742,7 +742,7 @@ void routing(void) {
                           {df_entity(UINT32_MAX), DF_ATTR_TITLE, df_var(1), true}};
   df_watch *ends = df_watch_query(db, (df_query_spec){endpoints, 2, false}, (df_closure){0});
   require(ends, "endpoints");
-  require(df_edit_set(&edit, UINT32_MAX, DF_ATTR_TITLE, raw(LIT("last"))) &&
+  require(df_set(&edit, UINT32_MAX, DF_ATTR_TITLE, raw(LIT("last"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_view_size(ends->result) == 2,
           "multiple fixed endpoints");
   df_watch_remove(db, &ends);
@@ -757,34 +757,34 @@ void routing(void) {
     require(w, "predicate watch");
     groups[owner] = w;
   }
-  require(df_edit_set(&edit, 0, DF_ATTR_OWNER, df_entity(0)) &&
-              df_edit_set(&edit, 0, DF_ATTR_DONE, raw(LIT("false"))) &&
-              df_edit_set(&edit, 0, DF_ATTR_X, raw(LIT("a"))) && df_edit_apply(db, &edit) == DF_OK,
+  require(df_set(&edit, 0, DF_ATTR_OWNER, df_entity(0)) &&
+              df_set(&edit, 0, DF_ATTR_DONE, raw(LIT("false"))) &&
+              df_set(&edit, 0, DF_ATTR_X, raw(LIT("a"))) && df_edit_apply(db, &edit) == DF_OK,
           "predicate seed");
   require(df_recomputed(db) == 1 && df_view_size(groups[0]->result) == 1, "predicate seed routing");
-  require(df_edit_set(&edit, 0, DF_ATTR_OWNER, df_entity(1)) &&
-              df_edit_set(&edit, 0, DF_ATTR_X, raw(LIT("moved"))) &&
+  require(df_set(&edit, 0, DF_ATTR_OWNER, df_entity(1)) &&
+              df_set(&edit, 0, DF_ATTR_X, raw(LIT("moved"))) &&
               df_edit_apply(db, &edit) == DF_OK,
           "predicate move");
   require(df_recomputed(db) == 2 && !df_view_size(groups[0]->result) &&
               has_value(groups[1]->result, 0, DF_ATTR_X, LIT("moved")),
           "old/new predicate routing");
   df_test_commit_failure(db);
-  require(df_edit_set(&edit, 0, DF_ATTR_OWNER, df_entity(0)) &&
+  require(df_set(&edit, 0, DF_ATTR_OWNER, df_entity(0)) &&
               df_edit_apply(db, &edit) == DF_ERROR,
           "predicate failure");
-  require(df_edit_set(&edit, 0, DF_ATTR_X, raw(LIT("recovered"))) &&
+  require(df_set(&edit, 0, DF_ATTR_X, raw(LIT("recovered"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 1 &&
               has_value(groups[1]->result, 0, DF_ATTR_X, LIT("recovered")),
           "predicate rollback index");
-  require(df_edit_unset(&edit, 0, DF_ATTR_OWNER) && df_edit_apply(db, &edit) == DF_OK &&
+  require(df_unset(&edit, 0, DF_ATTR_OWNER) && df_edit_apply(db, &edit) == DF_OK &&
               !df_view_size(groups[1]->result),
           "predicate removal");
-  require(df_edit_set(&edit, 0, DF_ATTR_OWNER, df_entity(0)) && df_edit_apply(db, &edit) == DF_OK &&
+  require(df_set(&edit, 0, DF_ATTR_OWNER, df_entity(0)) && df_edit_apply(db, &edit) == DF_OK &&
               has_value(groups[0]->result, 0, DF_ATTR_X, LIT("recovered")),
           "added predicate uses existing fields");
   df_watch_remove(db, &groups[0]);
-  require(df_edit_set(&edit, 0, DF_ATTR_X, raw(LIT("unwatched"))) &&
+  require(df_set(&edit, 0, DF_ATTR_X, raw(LIT("unwatched"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 0,
           "predicate unsubscribe");
   for (uint32_t owner = 1; owner < 64; ++owner)
@@ -798,30 +798,30 @@ void routing(void) {
     groups[owner] = df_watch_query(db, (df_query_spec){join, 4, false}, (df_closure){0});
     require(groups[owner], "predicate join");
   }
-  require(df_edit_set(&edit, 0, DF_ATTR_ID, df_entity(9)) &&
-              df_edit_set(&edit, 9, DF_ATTR_TITLE, raw(LIT("title"))) &&
+  require(df_set(&edit, 0, DF_ATTR_ID, df_entity(9)) &&
+              df_set(&edit, 9, DF_ATTR_TITLE, raw(LIT("title"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_view_size(groups[0]->result) == 1,
           "join target without its own predicate");
-  require(df_edit_set(&edit, 0, DF_ATTR_X, raw(LIT("changed"))) &&
+  require(df_set(&edit, 0, DF_ATTR_X, raw(LIT("changed"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 1 &&
               has_value(groups[0]->result, 0, DF_ATTR_X, LIT("changed")),
           "only the matching join sees a source change");
-  require(df_edit_set(&edit, 0, DF_ATTR_OWNER, df_entity(1)) &&
-              df_edit_set(&edit, 0, DF_ATTR_X, raw(LIT("other"))) &&
+  require(df_set(&edit, 0, DF_ATTR_OWNER, df_entity(1)) &&
+              df_set(&edit, 0, DF_ATTR_X, raw(LIT("other"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 2 &&
               !df_view_size(groups[0]->result) &&
               has_value(groups[1]->result, 0, DF_ATTR_X, LIT("other")),
           "move between joined predicates");
-  require(df_edit_set(&edit, 9, DF_ATTR_TITLE, raw(LIT("renamed"))) &&
+  require(df_set(&edit, 9, DF_ATTR_TITLE, raw(LIT("renamed"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 0,
           "replacement preserves presence");
-  require(df_edit_unset(&edit, 9, DF_ATTR_TITLE) && df_edit_apply(db, &edit) == DF_OK &&
+  require(df_unset(&edit, 9, DF_ATTR_TITLE) && df_edit_apply(db, &edit) == DF_OK &&
               !df_view_size(groups[1]->result),
           "removed presence invalidates join");
-  require(df_edit_set(&edit, 9, DF_ATTR_TITLE, raw(LIT("again"))) &&
+  require(df_set(&edit, 9, DF_ATTR_TITLE, raw(LIT("again"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_view_size(groups[1]->result) == 1,
           "restored presence repairs join");
-  require(df_edit_set(&edit, 0, DF_ATTR_ID, df_entity(999999)) &&
+  require(df_set(&edit, 0, DF_ATTR_ID, df_entity(999999)) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 1 &&
               !df_view_size(groups[1]->result),
           "unprojected reference still binds the joined subject");
@@ -832,7 +832,7 @@ void routing(void) {
   df_match both[] = {{df_var(0), DF_ATTR_TITLE, df_var(1), true},
                      {df_var(0), DF_ATTR_TITLE, df_var(2), false}};
   df_watch *shared = df_watch_query(db, (df_query_spec){both, 2, false}, (df_closure){0});
-  require(shared && df_edit_set(&edit, 9, DF_ATTR_TITLE, raw(LIT("updated"))) &&
+  require(shared && df_set(&edit, 9, DF_ATTR_TITLE, raw(LIT("updated"))) &&
               df_edit_apply(db, &edit) == DF_OK &&
               has_value(shared->result, 9, DF_ATTR_TITLE, LIT("updated")),
           "presence check cannot mask a projection on the same route");
@@ -854,57 +854,57 @@ static void pulls(void) {
   df_watch *w = df_watch_query(db, spec, (df_closure){notified, &calls});
   require(w && calls == 1, "pull registration");
   df_view *v = w->result;
-  require(df_edit_set(&e, 1, DF_ATTR_OWNER, df_entity(42)) &&
-              df_edit_set(&e, 2, DF_ATTR_OWNER, df_entity(42)) &&
-              df_edit_set(&e, 9, DF_ATTR_TITLE, raw(LIT("unrelated"))) &&
+  require(df_set(&e, 1, DF_ATTR_OWNER, df_entity(42)) &&
+              df_set(&e, 2, DF_ATTR_OWNER, df_entity(42)) &&
+              df_set(&e, 9, DF_ATTR_TITLE, raw(LIT("unrelated"))) &&
               df_edit_apply(db, &e) == DF_OK && df_view_size(v) == 2 && calls == 2,
           "incomplete members survive without pulling unrelated facts");
-  require(df_edit_set(&e, 1, DF_ATTR_ID, df_entity(8)) &&
-              df_edit_set(&e, 1, DF_ATTR_X, df_int(1)) &&
-              df_edit_set(&e, 2, DF_ATTR_DONE, df_bool(false)) &&
+  require(df_set(&e, 1, DF_ATTR_ID, df_entity(8)) &&
+              df_set(&e, 1, DF_ATTR_X, df_int(1)) &&
+              df_set(&e, 2, DF_ATTR_DONE, df_bool(false)) &&
               df_edit_apply(db, &e) == DF_OK && df_view_size(v) == 5,
           "independent fields and a dangling reference");
-  require(df_edit_set(&e, 8, DF_ATTR_TITLE, raw(LIT("late"))) &&
+  require(df_set(&e, 8, DF_ATTR_TITLE, raw(LIT("late"))) &&
               df_edit_apply(db, &e) == DF_OK && has_value(v, 8, DF_ATTR_TITLE, LIT("late")),
           "missing nested field arrives");
-  require(df_edit_set(&e, 9, DF_ATTR_TITLE, raw(LIT("other"))) &&
+  require(df_set(&e, 9, DF_ATTR_TITLE, raw(LIT("other"))) &&
               df_edit_apply(db, &e) == DF_OK && df_recomputed(db) == 0,
           "unreachable pull replacement");
-  require(df_edit_set(&e, 8, DF_ATTR_TITLE, raw(LIT("revised"))) &&
+  require(df_set(&e, 8, DF_ATTR_TITLE, raw(LIT("revised"))) &&
               df_edit_apply(db, &e) == DF_OK && has_value(v, 8, DF_ATTR_TITLE, LIT("revised")),
           "reachable pull replacement");
   df_view *snapshot = df_query_once(db, spec);
   require(snapshot && df_view_size(snapshot) == 6, "pull snapshot");
-  require(df_edit_set(&e, 1, DF_ATTR_ID, df_entity(9)) &&
-              df_edit_set(&e, 1, DF_ATTR_DONE, df_bool(true)) &&
+  require(df_set(&e, 1, DF_ATTR_ID, df_entity(9)) &&
+              df_set(&e, 1, DF_ATTR_DONE, df_bool(true)) &&
               df_edit_apply(db, &e) == DF_OK && df_view_size(v) == 7 &&
               has_value(v, 9, DF_ATTR_TITLE, LIT("other")) &&
               has_value(snapshot, 8, DF_ATTR_TITLE, LIT("revised")),
           "retarget preserves siblings and snapshot");
   df_view_release(snapshot);
   df_test_commit_failure(db);
-  require(df_edit_unset(&e, 1, DF_ATTR_ID) && df_edit_apply(db, &e) == DF_ERROR &&
+  require(df_unset(&e, 1, DF_ATTR_ID) && df_edit_apply(db, &e) == DF_ERROR &&
               has_value(v, 9, DF_ATTR_TITLE, LIT("other")),
           "pull rollback");
-  require(df_edit_set(&e, 1, DF_ATTR_ID, df_int(9)) &&
+  require(df_set(&e, 1, DF_ATTR_ID, df_int(9)) &&
               df_edit_apply(db, &e) == DF_OK && df_view_size(v) == 6,
           "non-reference prunes descendants only");
-  require(df_edit_unset(&e, 1, DF_ATTR_OWNER) && df_edit_apply(db, &e) == DF_OK &&
+  require(df_unset(&e, 1, DF_ATTR_OWNER) && df_edit_apply(db, &e) == DF_OK &&
               df_view_size(v) == 2, "remove parent");
   df_match path[] = {{df_entity(2), DF_ATTR_OWNER, df_var(0), false},
                      {df_var(0), DF_ATTR_TITLE, df_var(1), DF_PULL}};
   df_watch *details = df_watch_query(db, (df_query_spec){path, 2, false}, (df_closure){0});
   require(details && !df_view_size(details->result), "all pulled fields initially absent");
-  require(df_edit_set(&e, 42, DF_ATTR_TITLE, raw(LIT("owner"))) &&
+  require(df_set(&e, 42, DF_ATTR_TITLE, raw(LIT("owner"))) &&
               df_edit_apply(db, &e) == DF_OK &&
               has_value(details->result, 42, DF_ATTR_TITLE, LIT("owner")),
           "required value binds the pull subject");
-  require(df_edit_set(&e, 2, DF_ATTR_OWNER, df_entity(9)) &&
+  require(df_set(&e, 2, DF_ATTR_OWNER, df_entity(9)) &&
               df_edit_apply(db, &e) == DF_OK && df_view_size(details->result) == 1 &&
               has_value(details->result, 9, DF_ATTR_TITLE, LIT("other")),
           "unprojected join retargets pulls");
   df_watch_remove(db, &details);
-  require(df_edit_set(&e, 2, DF_ATTR_OWNER, df_entity(42)) && df_edit_apply(db, &e) == DF_OK,
+  require(df_set(&e, 2, DF_ATTR_OWNER, df_entity(42)) && df_edit_apply(db, &e) == DF_OK,
           "restore member");
   df_watch_remove(db, &w);
 
@@ -916,9 +916,9 @@ static void pulls(void) {
   df_watch *required = df_watch_query(db, spec, (df_closure){0});
   require(w && required && df_view_size(w->result) == 1 && !df_view_size(required->result),
           "pull and required projections have distinct plans");
-  require(df_edit_set(&e, 2, DF_ATTR_X, df_int(4)) && df_edit_apply(db, &e) == DF_OK &&
+  require(df_set(&e, 2, DF_ATTR_X, df_int(4)) && df_edit_apply(db, &e) == DF_OK &&
               df_view_size(w->result) == 2 && df_view_size(required->result) == 2 &&
-              df_edit_unset(&e, 2, DF_ATTR_X) && df_edit_apply(db, &e) == DF_OK &&
+              df_unset(&e, 2, DF_ATTR_X) && df_edit_apply(db, &e) == DF_OK &&
               df_view_size(w->result) == 1 && !df_view_size(required->result),
           "local pull insertion and removal");
   df_watch_remove(db, &required);
@@ -940,16 +940,16 @@ void work_and_churn(void) {
   df_store *db = open_store(d);
   df_edit edit = {0};
   for (uint32_t id = 0; id < 1000; ++id) {
-    require(df_edit_set(&edit, id, DF_ATTR_KIND, raw(LIT("task"))) &&
-                df_edit_set(&edit, id, DF_ATTR_TITLE, raw(LIT("title"))) &&
-                df_edit_set(&edit, id, DF_ATTR_DONE, raw(LIT("false"))) &&
-                df_edit_set(&edit, id, DF_ATTR_ID, raw(decimal(id))) &&
-                df_edit_set(&edit, id, DF_ATTR_ORDER, raw(decimal(id))) &&
-                df_edit_set(&edit, id, DF_ATTR_OWNER, df_entity(10000 + id % 10)),
+    require(df_set(&edit, id, DF_ATTR_KIND, raw(LIT("task"))) &&
+                df_set(&edit, id, DF_ATTR_TITLE, raw(LIT("title"))) &&
+                df_set(&edit, id, DF_ATTR_DONE, raw(LIT("false"))) &&
+                df_set(&edit, id, DF_ATTR_ID, raw(decimal(id))) &&
+                df_set(&edit, id, DF_ATTR_ORDER, raw(decimal(id))) &&
+                df_set(&edit, id, DF_ATTR_OWNER, df_entity(10000 + id % 10)),
             "work seed");
   }
   for (uint32_t id = 10000; id < 10010; ++id)
-    require(df_edit_set(&edit, id, DF_ATTR_REGION, raw(LIT("common"))), "region seed");
+    require(df_set(&edit, id, DF_ATTR_REGION, raw(LIT("common"))), "region seed");
   require(df_edit_apply(db, &edit) == DF_OK, "work commit");
   df_match q[] = {{df_var(0), DF_ATTR_KIND, raw(LIT("task")), true},
                   {df_var(0), DF_ATTR_TITLE, df_var(1), true},
@@ -963,7 +963,7 @@ void work_and_churn(void) {
                df_watch_query(db, (df_query_spec){q, 5, false}, (df_closure){notified, &aliases});
   require(first && alias, "work watches");
   void *unchanged = df_view_box(first->result, pair_key(999, DF_ATTR_TITLE));
-  require(df_edit_set(&edit, 0, DF_ATTR_DONE, raw(LIT("true"))) &&
+  require(df_set(&edit, 0, DF_ATTR_DONE, raw(LIT("true"))) &&
               df_edit_apply(db, &edit) == DF_OK,
           "incremental edit");
   require(calls == 2 && aliases == 2 && df_recomputed(db) == 1 &&
@@ -975,10 +975,10 @@ void work_and_churn(void) {
                           {df_var(1), DF_ATTR_REGION, raw(LIT("rare")), false}};
   df_watch *select = df_watch_query(db, (df_query_spec){selective, 3, false}, (df_closure){0});
   require(select, "selective watch");
-  require(df_edit_set(&edit, 10000, DF_ATTR_REGION, raw(LIT("rare"))) &&
+  require(df_set(&edit, 10000, DF_ATTR_REGION, raw(LIT("rare"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_view_size(select->result) == 100,
           "selective join");
-  require(df_edit_set(&edit, 10000, DF_ATTR_REGION, raw(LIT("common"))) &&
+  require(df_set(&edit, 10000, DF_ATTR_REGION, raw(LIT("common"))) &&
               df_edit_apply(db, &edit) == DF_OK && !df_view_size(select->result),
           "empty planner anchor");
   df_edit_free(&edit);
@@ -1000,7 +1000,7 @@ void work_and_churn(void) {
       }
     } else {
       bytes value = decimal(draw(&gen) % 8);
-      require(df_edit_set(&edit, id, a, raw(value)), "churn set");
+      require(df_set(&edit, id, a, raw(value)), "churn set");
       assign(&expected, id, a, value);
     }
     require(df_edit_apply(db, &edit) == DF_OK && same(contents(all->result), expected),
@@ -1018,10 +1018,10 @@ void storage_and_failures(void) {
            *remote = df_watch_query(replica, (df_query_spec){NULL, 0, true}, (df_closure){0});
   require(all && remote, "storage watches");
   uint64_t title = pair_key(7, DF_ATTR_TITLE), done = pair_key(7, DF_ATTR_DONE);
-  require(df_edit_set(&edit, 7, DF_ATTR_TITLE, raw(LIT("first"))) &&
-              df_edit_set(&edit, 7, DF_ATTR_DONE, raw(LIT("false"))) &&
-              df_edit_set(&edit, UINT32_MAX, DF_ATTR_TITLE, raw(LIT("last"))) &&
-              df_edit_set(&edit, 0, DF_ATTR_BLOB, raw(LIT(""))) &&
+  require(df_set(&edit, 7, DF_ATTR_TITLE, raw(LIT("first"))) &&
+              df_set(&edit, 7, DF_ATTR_DONE, raw(LIT("false"))) &&
+              df_set(&edit, UINT32_MAX, DF_ATTR_TITLE, raw(LIT("last"))) &&
+              df_set(&edit, 0, DF_ATTR_BLOB, raw(LIT(""))) &&
               df_edit_apply(db, &edit) == DF_OK,
           "storage seed");
   records exported = export_records(db);
@@ -1053,21 +1053,21 @@ void storage_and_failures(void) {
   import_records(db, (records){&(record){.key = 7, .deleted = true}, 1}, 7, false);
   require(absent(all->result, 7, DF_ATTR_TITLE) && absent(all->result, 7, DF_ATTR_DONE),
           "entity prefix deletion");
-  require(df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("first"))) &&
+  require(df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("first"))) &&
               df_edit_apply(db, &edit) == DF_OK,
           "retract seed");
   require(df_edit_retract(&edit, 1, DF_ATTR_TITLE, raw(LIT("first"))) &&
               df_edit_retract(&edit, 1, DF_ATTR_TITLE, raw(LIT("first"))) &&
-              df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("third"))) &&
-              df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("final"))) &&
+              df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("third"))) &&
+              df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("final"))) &&
               df_edit_apply(db, &edit) == DF_OK &&
               has_value(all->result, 1, DF_ATTR_TITLE, LIT("final")),
           "retractions before additions/last wins");
   bytes wide = filled(4096);
   for (unsigned i = 0; i < 32; ++i)
-    require(df_edit_set(&edit, 8, field(i), raw(wide)), "wide entity");
+    require(df_set(&edit, 8, field(i), raw(wide)), "wide entity");
   require(df_edit_apply(db, &edit) == DF_OK &&
-              df_edit_set(&edit, 8, attr("field0"), raw(LIT("small"))) &&
+              df_set(&edit, 8, attr("field0"), raw(LIT("small"))) &&
               df_edit_apply(db, &edit) == DF_OK && has_value(all->result, 8, attr("field1"), wide),
           "wide entity edit");
   exported = export_records(db);
@@ -1138,18 +1138,18 @@ void storage_and_failures(void) {
   db = open_options(full, DF_BUFFERED, 1 << 20, "default", false);
   all = df_watch_query(db, (df_query_spec){NULL, 0, true}, (df_closure){0});
   require(all, "map watch");
-  require(df_edit_set(&edit, 1, DF_ATTR_A, raw(LIT("original"))) &&
+  require(df_set(&edit, 1, DF_ATTR_A, raw(LIT("original"))) &&
               df_edit_apply(db, &edit) == DF_OK,
           "map seed");
   uint64_t revision = df_revision(db);
   bytes large = filled(32000);
   for (uint32_t i = 1; i < 80; ++i)
-    require(df_edit_set(&edit, i, DF_ATTR_A, raw(large)), "map full fixture");
+    require(df_set(&edit, i, DF_ATTR_A, raw(large)), "map full fixture");
   require(df_edit_apply(db, &edit) == DF_ERROR && df_revision(db) == revision &&
               df_view_size(all->result) == 1 &&
               has_value(all->result, 1, DF_ATTR_A, LIT("original")),
           "map full rollback");
-  require(df_edit_set(&edit, 1, DF_ATTR_A, raw(LIT("after"))) &&
+  require(df_set(&edit, 1, DF_ATTR_A, raw(LIT("after"))) &&
               df_edit_apply(db, &edit) == DF_OK &&
               has_value(all->result, 1, DF_ATTR_A, LIT("after")),
           "writer after map full");
@@ -1169,7 +1169,7 @@ void identity_and_persistence(void) {
   require(all, "identity watch");
   df_view *retained = all->result;
   df_view_retain(retained);
-  require(df_edit_set(&edit, 3, DF_ATTR_TITLE, raw(LIT("value"))) &&
+  require(df_set(&edit, 3, DF_ATTR_TITLE, raw(LIT("value"))) &&
               df_edit_apply(db, &edit) == DF_OK,
           "explicit ID");
   void *box = df_view_box(retained, pair_key(3, DF_ATTR_TITLE));
@@ -1186,10 +1186,10 @@ void identity_and_persistence(void) {
   require(equal(lb_bytes_make(bytes, size), LIT("value")), "retained box after delete");
   require(df_store_flush(db) == DF_OK && df_test_flush_attempts(db) > 0, "async worker");
   df_test_flush_failure(db, 1);
-  require(df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("two"))) &&
+  require(df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("two"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_store_flush(db) == DF_ERROR,
           "flush failure");
-  require(df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("rejected"))) &&
+  require(df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("rejected"))) &&
               df_edit_apply(db, &edit) == DF_ERROR &&
               has_value(retained, 1, DF_ATTR_TITLE, LIT("two")),
           "flush error visible to writer");
@@ -1215,7 +1215,7 @@ void identity_and_persistence(void) {
   require(df_store_get(db, 1, DF_ATTR_TITLE, &value) == DF_OK &&
               equal(wire_bytes(value), LIT("two")),
           "async edit persisted");
-  require(df_edit_set(&edit, UINT32_MAX, DF_ATTR_TITLE, raw(LIT("last"))) &&
+  require(df_set(&edit, UINT32_MAX, DF_ATTR_TITLE, raw(LIT("last"))) &&
               df_edit_apply(db, &edit) == DF_OK,
           "max ID");
   require(df_edit_create(&edit, db) == 0 && df_edit_apply(db, &edit) == DF_ERROR,
@@ -1236,11 +1236,11 @@ void direct_reads(void) {
   require(all, "read watch");
   df_view *result = all->result;
   for (uint32_t id = 1; id <= 3; id++)
-    require(df_edit_set(&edit, id, DF_ATTR_ORDER, df_int(id == 2 ? -9 : 7)), "order seed");
-  require(df_edit_set(&edit, 1, DF_ATTR_PART, df_int(1)) &&
-              df_edit_set(&edit, 2, DF_ATTR_PART, df_int(0)) &&
-              df_edit_set(&edit, 3, DF_ATTR_PART, df_int(0)) &&
-              df_edit_set(&edit, 1, DF_ATTR_BLOB, df_encoded("a\0b", 3)) &&
+    require(df_set(&edit, id, DF_ATTR_ORDER, df_int(id == 2 ? -9 : 7)), "order seed");
+  require(df_set(&edit, 1, DF_ATTR_PART, df_int(1)) &&
+              df_set(&edit, 2, DF_ATTR_PART, df_int(0)) &&
+              df_set(&edit, 3, DF_ATTR_PART, df_int(0)) &&
+              df_set(&edit, 1, DF_ATTR_BLOB, df_encoded("a\0b", 3)) &&
               df_edit_apply(db, &edit) == DF_OK,
           "read seed");
   df_buffer out = {0};
@@ -1267,11 +1267,11 @@ void direct_reads(void) {
               df_result_count_value(result, DF_ATTR_BLOB, out.data, out.size) == 1,
           "find/count");
   require(df_result_value(result, 99, DF_ATTR_BLOB, &out) == 1 && !out.data, "absent value");
-  require(df_edit_set(&edit, 0, DF_ATTR_KIND, raw(LIT("other"))) &&
-              df_edit_set(&edit, 4, DF_ATTR_ORDER, df_int(INT64_MAX)) &&
-              df_edit_set(&edit, 5, DF_ATTR_ORDER, df_int(INT64_MIN)) &&
-              df_edit_set(&edit, 6, DF_ATTR_ORDER, df_int(7)) &&
-              df_edit_set(&edit, 7, DF_ATTR_KIND, raw(LIT("other"))) &&
+  require(df_set(&edit, 0, DF_ATTR_KIND, raw(LIT("other"))) &&
+              df_set(&edit, 4, DF_ATTR_ORDER, df_int(INT64_MAX)) &&
+              df_set(&edit, 5, DF_ATTR_ORDER, df_int(INT64_MIN)) &&
+              df_set(&edit, 6, DF_ATTR_ORDER, df_int(7)) &&
+              df_set(&edit, 7, DF_ATTR_KIND, raw(LIT("other"))) &&
               df_edit_apply(db, &edit) == DF_OK,
           "extreme sort fixture");
   ordered(result, &ids, DF_ATTR_ORDER, 0, (uint32_t[]){5, 2, 1, 3, 6, 4, 0, 7}, 8);
@@ -1280,8 +1280,8 @@ void direct_reads(void) {
   require(df_edit_retract(&edit, 1, DF_ATTR_ORDER, df_int(7)) && df_edit_apply(db, &edit) == DF_OK,
           "remove order");
   ordered(result, &ids, DF_ATTR_ORDER, 0, (uint32_t[]){5, 2, 3, 6, 4, 0, 1, 7}, 8);
-  require(df_edit_set(&edit, 1, DF_ATTR_BLOB, raw(LIT("replacement"))) &&
-              df_edit_set(&edit, 2, DF_ATTR_ORDER, raw(LIT("invalid"))) &&
+  require(df_set(&edit, 1, DF_ATTR_BLOB, raw(LIT("replacement"))) &&
+              df_set(&edit, 2, DF_ATTR_ORDER, raw(LIT("invalid"))) &&
               df_edit_apply(db, &edit) == DF_OK && !memcmp(kept, "a\0b", 3),
           "owned copy lifetime");
   require(df_view_entities(result, DF_ATTR_ORDER, 0, &ids) == DF_ERROR, "invalid sort accepted");
@@ -1326,28 +1326,28 @@ void repeated_projection(void) {
   df_buffer error = {0};
   df_view *view = df_result(db, id, &error);
   require(view, "repeated projection view");
-  require(df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("old"))) &&
-              df_edit_set(&edit, 2, DF_ATTR_GROUP, raw(LIT("g"))) &&
-              df_edit_set(&edit, 3, DF_ATTR_GROUP, raw(LIT("g"))) &&
+  require(df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("old"))) &&
+              df_set(&edit, 2, DF_ATTR_GROUP, raw(LIT("g"))) &&
+              df_set(&edit, 3, DF_ATTR_GROUP, raw(LIT("g"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_view_size(view) == 1,
           "duplicate facts from witnesses");
-  require(df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("new"))) &&
+  require(df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("new"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_view_size(view) == 1 &&
               has_value(view, 1, DF_ATTR_TITLE, LIT("new")),
           "duplicate replacement");
-  require(df_edit_unset(&edit, 2, DF_ATTR_GROUP) && df_edit_apply(db, &edit) == DF_OK &&
+  require(df_unset(&edit, 2, DF_ATTR_GROUP) && df_edit_apply(db, &edit) == DF_OK &&
               df_view_size(view) == 1,
           "fewer witnesses");
-  require(df_edit_unset(&edit, 3, DF_ATTR_GROUP) && df_edit_apply(db, &edit) == DF_OK &&
+  require(df_unset(&edit, 3, DF_ATTR_GROUP) && df_edit_apply(db, &edit) == DF_OK &&
               !df_view_size(view),
           "last witness");
-  require(df_edit_set(&edit, 2, DF_ATTR_GROUP, raw(LIT("g"))) &&
+  require(df_set(&edit, 2, DF_ATTR_GROUP, raw(LIT("g"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_view_size(view) == 1,
           "witness reinsertion");
   w = request(4);
   lb_u64(&w, id);
   call(db, &w);
-  require(df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("unsubscribed"))) &&
+  require(df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("unsubscribed"))) &&
               df_edit_apply(db, &edit) == DF_OK && df_recomputed(db) == 0 &&
               has_value(view, 1, DF_ATTR_TITLE, LIT("new")),
           "last unsubscribe retains view and removes dependencies");
@@ -1362,7 +1362,7 @@ void repeated_projection(void) {
   require(title && alias && done && df_result_same(title->result, alias->result) &&
               !df_result_same(title->result, done->result),
           "projection group identity");
-  require(df_edit_set(&edit, 1, DF_ATTR_DONE, raw(LIT("false"))) &&
+  require(df_set(&edit, 1, DF_ATTR_DONE, raw(LIT("false"))) &&
               df_edit_apply(db, &edit) == DF_OK &&
               has_value(done->result, 1, DF_ATTR_DONE, LIT("false")) &&
               absent(done->result, 1, DF_ATTR_TITLE),
@@ -1371,7 +1371,7 @@ void repeated_projection(void) {
   df_view_retain(kept);
   df_watch_remove(db, &title);
   df_watch_remove(db, &alias);
-  require(df_edit_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("later"))) &&
+  require(df_set(&edit, 1, DF_ATTR_TITLE, raw(LIT("later"))) &&
               df_edit_apply(db, &edit) == DF_OK &&
               has_value(kept, 1, DF_ATTR_TITLE, LIT("unsubscribed")),
           "alias unsubscribe lifetime");
@@ -1395,9 +1395,9 @@ void numeric_attributes(void) {
   df_watch *all = df_watch_query(db, (df_query_spec){NULL, 0, true}, (df_closure){0});
   df_edit edit = {0};
   for (uint32_t i = 0; i < 128; ++i) {
-    require(df_edit_set(&edit, i, flag, df_bool(true)) &&
-                df_edit_set(&edit, i, rank, df_int(128 - i)) &&
-                df_edit_set(&edit, i, UINT32_C(0x90000000) + i, df_string_z("opaque")),
+    require(df_set(&edit, i, flag, df_bool(true)) &&
+                df_set(&edit, i, rank, df_int(128 - i)) &&
+                df_set(&edit, i, UINT32_C(0x90000000) + i, df_string_z("opaque")),
             "sparse numeric batch");
   }
   require(df_edit_apply(db, &edit) == DF_OK && df_view_size(watch->result) == 128,
@@ -1408,10 +1408,10 @@ void numeric_attributes(void) {
           "sort by uint32 max attribute");
   df_entities_free(&ids);
   unsigned previous_calls = calls;
-  require(df_edit_set(&edit, 0, flag, df_bool(false)) && df_edit_apply(db, &edit) == DF_OK &&
+  require(df_set(&edit, 0, flag, df_bool(false)) && df_edit_apply(db, &edit) == DF_OK &&
               calls == previous_calls + 1 && df_view_size(watch->result) == 127,
           "unknown predicate invalidation");
-  require(df_edit_set(&edit, 1, link, df_entity(2)) && df_edit_apply(db, &edit) == DF_OK,
+  require(df_set(&edit, 1, link, df_entity(2)) && df_edit_apply(db, &edit) == DF_OK,
           "unknown reference attribute");
   df_match joined[] = {{df_entity(1), link, df_var(0), false}, {df_var(0), rank, df_var(1), true}};
   df_watch *join = df_watch_query(db, (df_query_spec){joined, 2, false}, (df_closure){0});
@@ -1423,7 +1423,7 @@ void numeric_attributes(void) {
   import_records(replica, export_records(db), 13, false);
   require(same_records(export_records(replica), before),
           "numeric fact import preserves unknown IDs");
-  require(df_edit_set(&edit, 999, UINT32_C(0x81234567), df_bool(true)) &&
+  require(df_set(&edit, 999, UINT32_C(0x81234567), df_bool(true)) &&
               df_edit_delete(&edit, 999) && df_edit_apply(db, &edit) == DF_OK,
           "delete attribute introduced in same batch");
   require(same_records(export_records(db), before), "no pending unknown field survives delete");

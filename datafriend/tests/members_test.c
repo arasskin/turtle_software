@@ -25,7 +25,7 @@ static void commit(void) {
   }
 }
 static void set(uint32_t id, uint32_t field, df_value v) {
-  CHECK(df_edit_set(&edit, id, field, v));
+  CHECK(df_set(&edit, id, field, v));
 }
 static void pair(uint32_t id, uint32_t field, df_value a, df_value b) {
   df_owned_value value = df_union(a, b);
@@ -170,7 +170,7 @@ static void paths(void) {
   commit();
   expect(red->result, DOC, 1);
   CHECK(!df_view_text_z(all->result, 22, TITLE));
-  CHECK(df_edit_unset(&edit, 20, TITLE));
+  CHECK(df_unset(&edit, 20, TITLE));
   commit();
   expect(join->result, DOC, 1);
   CHECK(df_equal_values(get(join->result, PERSONAL, RELATED), df_entity(21)));

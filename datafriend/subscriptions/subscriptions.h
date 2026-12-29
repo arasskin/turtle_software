@@ -6,48 +6,11 @@
 extern int strcmp(const char *,const char *);
 #define BOUND_QUERY (DF_TRANSIENT | 1317u)
 #define BOUND_FN (DF_TRANSIENT | 1318u)
-#define SUB_ERRORS (DF_TRANSIENT | 1329u)
-#define SUB_CYCLE (DF_TRANSIENT | 1328u)
-#define SUB_STALL (DF_TRANSIENT | 1330u)
-#ifdef DF_TRACE_WRITES
-// An optional recorder associates ranges of the supplied edit with calls.
-// Keep the evidence for exactly one delivery round. Never infer an edge
-// from the order of callbacks or a previous input sample.
-#define SUB_TRACE_CALLS 64
-typedef struct SubTrace SubTrace;
-typedef struct { int64_t sequence; size_t begin,end; } SubSpan;
-typedef struct {
-  SubSpan calls[SUB_TRACE_CALLS];
-  unsigned count;
-  void (*finish)(df_edit *,const SubTrace *);
-} SubBatch;
-struct SubTrace {
-  SubBatch batch;
-  df_edit_trace edit;
-  unsigned query[DF_TRACE_VIEWS];
-  bool overflow;
-};
-#endif
-typedef struct {
-#ifdef DF_TRACE_WRITES
-  SubBatch *batch;
-  const SubTrace *previous;
-  size_t begin;
-  df_view *view;
-#endif
-  char args[120],result[48];
-  // Delivery metadata for the optional recorder. Ordinal and round start at 1.
-  df_store *store;
-  unsigned query,round,ordinal;
-  size_t inputs,edits;
-  bool initial,event;
-} Report;
-typedef const char *(*Reaction)(df_edit *,unsigned,df_view *,Report *);
+#include "report.h"
 typedef struct { const char *name; Reaction run; } Handler;
 // Keep all view reads ahead of a single commit per round. A successful
 // callback may stage edits. On failure it must leave the edit unchanged.
 typedef Reaction (*SubResolve)(unsigned,const char *);
-typedef void (*SubReport)(df_edit *,unsigned,const char *,Report *);
 typedef struct {
   df_store *store;
   df_queries *queries;
@@ -136,7 +99,7 @@ static bool subSettle(Subscriptions *r,bool event) {
       // across worker reloads. Do not acknowledge or retry the input here.
       r->reporting=true;
       df_edit failure={0};
-      df_edit_set(&failure,0,SUB_STALL,df_string_z(event?
+      df_set(&failure,0,SUB_STALL,df_string_z(event?
         "Input stalled. Watches still pending after 16 propagation attempts.":
         "State stalled. Watches still pending after 16 propagation attempts."));
       if (!failure.failed) df_edit_apply(r->store,&failure);
@@ -159,7 +122,7 @@ static bool subSettle(Subscriptions *r,bool event) {
       prefix=e.count;
     }
 #endif
-    if (r->cold) df_edit_unset(&e,0,SUB_CYCLE);
+    if (r->cold) df_unset(&e,0,SUB_CYCLE);
     for (size_t i=0;i<r->ids.count;i++) {
       unsigned id=r->ids.data[i],last=0;
       Subscription b=subRead(r->definitions->result,id);
@@ -205,25 +168,25 @@ static bool subSettle(Subscriptions *r,bool event) {
           }
           int64_t n=0;
           if (!r->cold) df_value_int(subGet(r,id,SUB_CALLS),&n);
-          df_edit_set(&e,id,SUB_CALLS,df_int(n==INT64_MAX?1:n+1));
+          df_set(&e,id,SUB_CALLS,df_int(n==INT64_MAX?1:n+1));
         }
       }
 
       if (err) {
-        if (last) df_edit_unset(&e,id,BOUND_QUERY);
-        if (*subText(r,id,BOUND_FN)) df_edit_unset(&e,id,BOUND_FN);
+        if (last) df_unset(&e,id,BOUND_QUERY);
+        if (*subText(r,id,BOUND_FN)) df_unset(&e,id,BOUND_FN);
         const char *file=action && r->source?r->source(id,fn):NULL;
         if (r->cold || strcmp(err,subText(r,id,SUB_ISSUE)) ||
             strcmp(file?file:"",subText(r,id,SUB_FILE))) {
-          subStatus(&e,id,file,err);
+          df_sub_status(&e,id,file,err);
           int64_t version=0;
           df_value_int(subGet(r,1,SUB_ERRORS),&version);
-          df_edit_set(&e,1,SUB_ERRORS,df_int(version==INT64_MAX?1:version+1));
+          df_set(&e,1,SUB_ERRORS,df_int(version==INT64_MAX?1:version+1));
         }
       } else if (initial) {
-        df_edit_set(&e,id,BOUND_QUERY,df_entity(q));
-        df_edit_set(&e,id,BOUND_FN,df_string_z(fn));
-        subStatus(&e,id,r->source?r->source(id,fn):NULL,NULL);
+        df_set(&e,id,BOUND_QUERY,df_entity(q));
+        df_set(&e,id,BOUND_FN,df_string_z(fn));
+        df_sub_status(&e,id,r->source?r->source(id,fn):NULL,NULL);
       }
     }
     r->cold=r->overflow=false;
@@ -245,7 +208,7 @@ static bool subSettle(Subscriptions *r,bool event) {
 #ifdef DF_TRACE_WRITES
   if (r->trace.batch.finish) r->trace.batch.finish(&e,&r->trace);
 #endif
-  df_edit_set(&e,0,SUB_CYCLE,df_string_z("Subscriptions did not settle. Repair the bindings and reload."));
+  df_set(&e,0,SUB_CYCLE,df_string_z("Subscriptions did not settle. Repair the bindings and reload."));
   bool ok=!e.failed && df_edit_apply(r->store,&e)==DF_OK;
   df_edit_free(&e);
   return ok;

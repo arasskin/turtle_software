@@ -6,14 +6,14 @@ to a single process-wide mailbox. Each app decides when to request
 permission, where to publish the Firebase installation ID and how to
 handle taps. The library has no dependency on a routing or storage library.
 
-Configure a thread-safe scheduler with `notifications_wake` and drain
-`notifications_take()` on the owner thread. A changed registration carries
+Configure a thread-safe scheduler with `drawdo_notifications_wake` and drain
+`drawdo_notifications_take()` on the owner thread. A changed registration carries
 an FID or an empty string on revocation. A retry result indicates a
 temporary error. The application owns retry timing. Detach the scheduler
-with `notifications_wake(NULL)` on shutdown.
+with `drawdo_notifications_wake(NULL)` on shutdown.
 
-On mobile, `notifications_start(false)` checks current authorization and
-starts registration if allowed. Use `notifications_start(true)` in response
+On mobile, `drawdo_notifications_start(false)` checks current authorization and
+starts registration if allowed. Use `drawdo_notifications_start(true)` in response
 to an explicit user action to allow a system permission prompt.
 
 ## Apple
@@ -24,10 +24,10 @@ and link their SDKs into the app. The host supplies Firebase client
 configuration, APNs entitlements and the installation ID feature flag.
 The adapter forwards APNs tokens manually with delegate proxying disabled.
 
-During launch, call `notifications_apple_open(on_tap)` from
+During launch, call `drawdo_notifications_apple_open(on_tap)` from
 `notifications/apple.h`. Forward APNs token success or failure through
-`notifications_apple_device`. Forward the cold scene's notification response
-through `notifications_apple_response`. The callback receives a borrowed
+`drawdo_notifications_apple_device`. Forward the cold scene's notification response
+through `drawdo_notifications_apple_response`. The callback receives a borrowed
 userInfo dictionary for default taps. Deduplicate using the message ID if
 the system reports the same tap through multiple callbacks.
 

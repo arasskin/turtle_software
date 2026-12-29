@@ -29,15 +29,15 @@ typedef struct text_cache {
   void (*release)(cache_resource *);
 } text_cache;
 typedef bool (*cache_build)(void *, cache_resource *);
-cache_resource *cache_find_font(text_cache *, cache_font, const char *, float, float, int, int);
-cache_resource *cache_insert_font(text_cache *, cache_font, const char *, float, float, int, int,
+cache_resource *drawdo_cache_find_font(text_cache *, cache_font, const char *, float, float, int, int);
+cache_resource *drawdo_cache_insert_font(text_cache *, cache_font, const char *, float, float, int, int,
                                   size_t, cache_build, void *);
-void cache_init(text_cache *, size_t, size_t, void (*)(cache_resource *));
-cache_resource *cache_find(text_cache *, const char *, float, float, int, int);
-cache_resource *cache_insert(text_cache *, const char *, float, float, int, int, size_t,
+void drawdo_cache_init(text_cache *, size_t, size_t, void (*)(cache_resource *));
+cache_resource *drawdo_cache_find(text_cache *, const char *, float, float, int, int);
+cache_resource *drawdo_cache_insert(text_cache *, const char *, float, float, int, int, size_t,
                              cache_build, void *);
-size_t cache_begin_temporary(text_cache *);
-void cache_end_temporary(text_cache *, size_t retained);
-void cache_end_frame(text_cache *);
-void cache_clear(text_cache *);
+size_t drawdo_cache_begin_temporary(text_cache *);
+void drawdo_cache_end_temporary(text_cache *, size_t retained);
+void drawdo_cache_end_frame(text_cache *);
+void drawdo_cache_clear(text_cache *);
 #endif

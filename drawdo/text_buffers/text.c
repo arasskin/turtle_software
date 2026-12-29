@@ -25,7 +25,7 @@ static bool decode(const char *s, size_t n, size_t *at, uint32_t *value) {
   *value = cp;
   return true;
 }
-bool text_valid(const char *s, size_t n) {
+bool drawdo_text_valid(const char *s, size_t n) {
   if (n && !s)
     return false;
   size_t at = 0;
@@ -35,10 +35,10 @@ bool text_valid(const char *s, size_t n) {
       return false;
   return true;
 }
-bool text_boundary(const char *s, size_t n, size_t byte) {
+bool drawdo_text_boundary(const char *s, size_t n, size_t byte) {
   return byte <= n && (!byte || byte == n || (s && ((unsigned char)s[byte] & 192) != 128));
 }
-bool text_to_utf16(const char *s, size_t n, size_t byte, size_t *units) {
+bool drawdo_text_to_utf16(const char *s, size_t n, size_t byte, size_t *units) {
   if (byte > n || (n && !s))
     return false;
   size_t at = 0, count = 0;
@@ -51,7 +51,7 @@ bool text_to_utf16(const char *s, size_t n, size_t byte, size_t *units) {
   *units = count;
   return true;
 }
-bool text_from_utf16(const char *s, size_t n, size_t units, size_t *byte) {
+bool drawdo_text_from_utf16(const char *s, size_t n, size_t units, size_t *byte) {
   if (n && !s)
     return false;
   size_t at = 0, count = 0;
@@ -66,8 +66,8 @@ bool text_from_utf16(const char *s, size_t n, size_t units, size_t *byte) {
   *byte = at;
   return true;
 }
-bool text_buffer_set(text_buffer *b, const char *s, size_t n) {
-  if (n == SIZE_MAX || !text_valid(s, n) ||
+bool drawdo_text_buffer_set(text_buffer *b, const char *s, size_t n) {
+  if (n == SIZE_MAX || !drawdo_text_valid(s, n) ||
       !ct_array_reserve(&b->bytes.data, &b->bytes.capacity, n + 1, 1))
     return false;
   if (n)
@@ -81,9 +81,9 @@ bool text_buffer_set(text_buffer *b, const char *s, size_t n) {
   ++b->revision;
   return true;
 }
-bool text_buffer_select(text_buffer *b, size_t anchor, size_t caret) {
+bool drawdo_text_buffer_select(text_buffer *b, size_t anchor, size_t caret) {
   const char *s = ct_bytes_string(&b->bytes);
-  if (!text_boundary(s, b->bytes.size, anchor) || !text_boundary(s, b->bytes.size, caret))
+  if (!drawdo_text_boundary(s, b->bytes.size, anchor) || !drawdo_text_boundary(s, b->bytes.size, caret))
     return false;
   if (b->anchor != anchor || b->caret != caret)
     ++b->revision;
@@ -93,13 +93,13 @@ bool text_buffer_select(text_buffer *b, size_t anchor, size_t caret) {
   b->caret_affinity = caret < anchor ? TEXT_BEFORE : TEXT_AFTER;
   return true;
 }
-bool text_buffer_move_to(text_buffer *b, size_t byte, bool extend) {
-  return text_buffer_select(b, extend ? b->anchor : byte, byte);
+bool drawdo_text_buffer_move_to(text_buffer *b, size_t byte, bool extend) {
+  return drawdo_text_buffer_select(b, extend ? b->anchor : byte, byte);
 }
-bool text_buffer_mark(text_buffer *b, size_t start, size_t end, bool composing) {
+bool drawdo_text_buffer_mark(text_buffer *b, size_t start, size_t end, bool composing) {
   if (composing &&
-      (start > end || !text_boundary(ct_bytes_string(&b->bytes), b->bytes.size, start) ||
-       !text_boundary(ct_bytes_string(&b->bytes), b->bytes.size, end)))
+      (start > end || !drawdo_text_boundary(ct_bytes_string(&b->bytes), b->bytes.size, start) ||
+       !drawdo_text_boundary(ct_bytes_string(&b->bytes), b->bytes.size, end)))
     return false;
   if (b->composing != composing ||
       (composing && (start != b->marked_start || end != b->marked_end)))
@@ -119,11 +119,11 @@ static size_t remap(size_t position, text_affinity affinity, size_t start, size_
     return start + inserted;
   return start + (affinity == TEXT_AFTER ? inserted : 0);
 }
-bool text_buffer_replace(text_buffer *b, size_t start, size_t end, const char *s, size_t n) {
+bool drawdo_text_buffer_replace(text_buffer *b, size_t start, size_t end, const char *s, size_t n) {
   size_t old = b->bytes.size;
-  if (b->composing || start > end || !text_boundary(ct_bytes_string(&b->bytes), old, start) ||
-      !text_boundary(ct_bytes_string(&b->bytes), old, end) ||
-      n >= SIZE_MAX - (old - (end - start)) || !text_valid(s, n))
+  if (b->composing || start > end || !drawdo_text_boundary(ct_bytes_string(&b->bytes), old, start) ||
+      !drawdo_text_boundary(ct_bytes_string(&b->bytes), old, end) ||
+      n >= SIZE_MAX - (old - (end - start)) || !drawdo_text_valid(s, n))
     return false;
   size_t size = old - (end - start) + n;
   if (!ct_array_reserve(&b->bytes.data, &b->bytes.capacity, size + 1, 1))
@@ -138,12 +138,12 @@ bool text_buffer_replace(text_buffer *b, size_t start, size_t end, const char *s
   ++b->revision;
   return true;
 }
-bool text_buffer_insert(text_buffer *b, const char *s, size_t n) {
+bool drawdo_text_buffer_insert(text_buffer *b, const char *s, size_t n) {
   size_t start = b->anchor < b->caret ? b->anchor : b->caret;
   size_t end = b->anchor > b->caret ? b->anchor : b->caret;
-  return text_buffer_replace(b, start, end, s, n) && text_buffer_move_to(b, start + n, false);
+  return drawdo_text_buffer_replace(b, start, end, s, n) && drawdo_text_buffer_move_to(b, start + n, false);
 }
-void text_buffer_free(text_buffer *b) {
+void drawdo_text_buffer_free(text_buffer *b) {
   ct_bytes_free(&b->bytes);
   memset(b, 0, sizeof(*b));
 }

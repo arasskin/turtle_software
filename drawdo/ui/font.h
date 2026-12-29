@@ -21,7 +21,7 @@ typedef struct {
 
 // Copies a single OTF/TTF face. Each successful registration owns one
 // reference. Zero means invalid input or the process budget was reached.
-ui_font_id ui_font_register(const void *bytes, size_t length);
-void ui_font_unregister(ui_font_id face);
-bool ui_font_measure(ui_font font, ui_font_metrics *out);
+ui_font_id drawdo_font_register(const void *bytes, size_t length);
+void drawdo_font_unregister(ui_font_id face);
+bool drawdo_font_measure(ui_font font, ui_font_metrics *out);
 #endif

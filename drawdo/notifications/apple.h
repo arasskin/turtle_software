@@ -5,7 +5,7 @@
 /* Install once during launch. The payload is borrowed for the duration of
  * the callback. A cold launch can also deliver a response via scene options. */
 typedef void (*notification_tap)(NSDictionary *payload);
-void notifications_apple_open(notification_tap on_tap);
-void notifications_apple_response(UNNotificationResponse *response);
-void notifications_apple_device(NSData *token);
+void drawdo_notifications_apple_open(notification_tap on_tap);
+void drawdo_notifications_apple_response(UNNotificationResponse *response);
+void drawdo_notifications_apple_device(NSData *token);
 #endif

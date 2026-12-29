@@ -94,7 +94,7 @@ static df_writer packet(uint32_t request, unsigned status, uint64_t epoch,
 static df_writer update(fixture *f, uint32_t id, const char *text) {
   uint64_t before = f->owner->revision;
   df_edit edit = {0};
-  CHECK(df_edit_set(&edit, id, DF_ATTR_TITLE, df_string_z(text)));
+  CHECK(df_set(&edit, id, DF_ATTR_TITLE, df_string_z(text)));
   CHECK(df_edit_apply(f->owner, &edit) == DF_OK);
   df_edit_free(&edit);
   df_writer delta = {0};
@@ -330,8 +330,8 @@ static void presence_lifecycle(void) {
   CHECK(!df_network_enable_presence(n));
   df_edit edit = {0};
   const uint32_t cursor = DF_PRESENCE | 3;
-  CHECK(df_edit_set(&edit, 42, DF_TRANSIENT|3, df_int(7)));
-  CHECK(df_edit_set(&edit, 42, DF_LOCAL|3, df_int(8)));
+  CHECK(df_set(&edit, 42, DF_TRANSIENT|3, df_int(7)));
+  CHECK(df_set(&edit, 42, DF_LOCAL|3, df_int(8)));
   CHECK(df_edit_apply(s,&edit)==DF_OK);
   uint64_t tx = df_test_transaction_id(s);
   df_writer w = {0};
@@ -366,9 +366,9 @@ static void presence_lifecycle(void) {
   df_network_online(n,0);
   CHECK(!c->presence_at && df_store_get(s,42,cursor,&raw)==DF_ABSENT);
   uint8_t big[33000]={0};
-  CHECK(df_edit_set(&edit,1,2,df_int(1)));
-  CHECK(df_edit_set(&edit,1,cursor,df_bytes_value(big,sizeof big)));
-  CHECK(df_edit_set(&edit,2,cursor,df_bytes_value(big,sizeof big)));
+  CHECK(df_set(&edit,1,2,df_int(1)));
+  CHECK(df_set(&edit,1,cursor,df_bytes_value(big,sizeof big)));
+  CHECK(df_set(&edit,2,cursor,df_bytes_value(big,sizeof big)));
   CHECK(df_edit_apply(s,&edit)==DF_ERROR && df_store_get(s,1,2,&raw)==DF_ABSENT);
   CHECK(df_test_transaction_id(s)==tx && df_revision(s)==0);
   df_edit_free(&edit);

@@ -6,7 +6,7 @@ static app_link pending;
 static void (*notify)(void);
 static char seen[16][256];
 static unsigned cursor;
-void links_wake(void (*wake)(void)) {
+void drawdo_links_wake(void (*wake)(void)) {
   pthread_mutex_lock(&lock);
   notify = wake;
   bool waiting = pending.kind != 0;
@@ -14,7 +14,7 @@ void links_wake(void (*wake)(void)) {
   if (waiting && wake)
     wake();
 }
-bool links_post(uint32_t kind, const char *key, const char *event_id) {
+bool drawdo_links_post(uint32_t kind, const char *key, const char *event_id) {
   if (!kind || !key || strlen(key) >= sizeof(pending.key) ||
       (event_id && strlen(event_id) >= sizeof(seen[0])))
     return false;
@@ -36,7 +36,7 @@ bool links_post(uint32_t kind, const char *key, const char *event_id) {
   return true;
 }
 
-bool links_receive(const char *url, const link_rule *rules, size_t count) {
+bool drawdo_links_receive(const char *url, const link_rule *rules, size_t count) {
   if (!url || !rules)
     return false;
   for (size_t i = 0; i < count; ++i) {
@@ -46,13 +46,13 @@ bool links_receive(const char *url, const link_rule *rules, size_t count) {
     size_t n = strlen(r->prefix);
     if (!strncmp(url, r->prefix, n)) {
       const char *key = url + n;
-      return (!r->accept || r->accept(key)) && links_post(r->kind, key, NULL);
+      return (!r->accept || r->accept(key)) && drawdo_links_post(r->kind, key, NULL);
     }
   }
   return false;
 }
 
-bool links_take(app_link *target) {
+bool drawdo_links_take(app_link *target) {
   if (!target)
     return false;
   pthread_mutex_lock(&lock);

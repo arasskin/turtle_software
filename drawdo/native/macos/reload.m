@@ -22,7 +22,7 @@ static void finished(void) {
     unlink(path(@"ready").fileSystemRepresentation);
 }
 
-void mac_reload_start(df_store *store, bool (*accept)(uint32_t, uint32_t, df_slice)) {
+void drawdo_mac_reload_start(df_store *store, bool (*accept)(uint32_t, uint32_t, df_slice)) {
   NSDictionary *env = NSProcessInfo.processInfo.environment;
   launch = env[@"DRAWDO_LAUNCH"];
   if (!valid(launch) || ![env[@"DRAWDO_SESSION"] isAbsolutePath])
@@ -37,7 +37,7 @@ void mac_reload_start(df_store *store, bool (*accept)(uint32_t, uint32_t, df_sli
   if (!file)
     return;
   char frame[512];
-  if (fgets(frame, sizeof(frame), file) && ui_snapshot_read(file, store, accept)) {
+  if (fgets(frame, sizeof(frame), file) && drawdo_snapshot_read(file, store, accept)) {
     [window() setFrameFromString:@(frame)];
     status = @"restored";
     unlink(path(launch).fileSystemRepresentation);
@@ -53,7 +53,7 @@ static bool save(df_store *store, NSString *token) {
   if (!file)
     return false;
   bool ok = fprintf(file, "%s\n", window().stringWithSavedFrame.UTF8String) > 0 &&
-            ui_snapshot_write(file, store);
+            drawdo_snapshot_write(file, store);
   if (!fclose(file) && ok && !rename(temp.fileSystemRepresentation, path(token).fileSystemRepresentation))
     return true;
   unlink(temp.fileSystemRepresentation);
@@ -65,7 +65,7 @@ static bool report(NSString *name, NSString *token, NSString *state, uint64_t us
   return [record writeToFile:path(name) atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
-void mac_reload_frame(df_store *store, bool busy) {
+void drawdo_mac_reload_frame(df_store *store, bool busy) {
   if (!base)
     return;
   uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1000;

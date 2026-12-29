@@ -5,7 +5,7 @@
 #import <UIKit/UIKit.h>
 
 static __weak UIWindow *picker_window;
-void file_picker_apple_init(void *window) { picker_window = (__bridge UIWindow *)window; }
+void drawdo_file_picker_apple_init(void *window) { picker_window = (__bridge UIWindow *)window; }
 
 @interface FilePickerDelegate : NSObject <PHPickerViewControllerDelegate,
     UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>

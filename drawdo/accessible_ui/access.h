@@ -36,13 +36,13 @@ typedef struct access_event {
 } access_event;
 /* App thread only. Reuses storage; unchanged frames do not cross the native bridge.
  * Geometry-only changes move existing native nodes without rebuilding labels. */
-void access_begin(access_tree *);
-bool access_add(access_tree *, uint64_t, access_rect, const char *, const char *, unsigned);
-bool access_end(access_tree *);
-const access_node *access_find(const access_tree *, uint64_t);
-void access_free(access_tree *);
+void drawdo_access_begin(access_tree *);
+bool drawdo_access_add(access_tree *, uint64_t, access_rect, const char *, const char *, unsigned);
+bool drawdo_access_end(access_tree *);
+const access_node *drawdo_access_find(const access_tree *, uint64_t);
+void drawdo_access_free(access_tree *);
 /* Discrete actions, delivered on the app thread. Ignore removed/disabled IDs. */
-bool access_poll(access_event *);
+bool drawdo_access_poll(access_event *);
 /* Producer-thread notification: signal the app loop only. NULL unregisters. */
-void access_notify(void (*wake)(void));
+void drawdo_access_notify(void (*wake)(void));
 #endif

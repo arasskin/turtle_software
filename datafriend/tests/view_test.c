@@ -16,7 +16,7 @@ static df_store *store;
 static df_view *view;
 static void set(unsigned row, unsigned key, int n) {
   df_edit e = {0};
-  CHECK(n ? df_edit_set(&e, row, key, df_int(n)) : df_edit_unset(&e, row, key));
+  CHECK(n ? df_set(&e, row, key, df_int(n)) : df_unset(&e, row, key));
   CHECK(df_edit_apply(store, &e) == DF_OK);
   df_edit_free(&e);
 }

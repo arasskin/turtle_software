@@ -27,15 +27,15 @@ typedef struct file_picker_result {
 /* One selection per request. False: invalid kind, not initialized, or busy.
  * Accepted requests finish asynchronously. Consume the result before reopening.
  * Call from the app thread in response to a user action. */
-bool file_picker_open(file_picker_kind kind);
+bool drawdo_file_picker_open(file_picker_kind kind);
 /* Nonblocking. out must be zero-initialized or previously freed.
  * False leaves out unchanged; true transfers ownership to the caller. */
-bool file_picker_poll(file_picker_result *out);
+bool drawdo_file_picker_poll(file_picker_result *out);
 /* Deletes the temporary copy, frees metadata and zeros the result.
  * Move/copy the file into permanent storage first if you want to keep it. */
-void file_picker_free(file_picker_result *result);
+void drawdo_file_picker_free(file_picker_result *result);
 /* Optional wake signal, possibly called from a worker thread. Must not call
  * picker APIs or block. Unregister with NULL before closing your event loop. */
-void file_picker_notify(void (*wake)(void));
+void drawdo_file_picker_notify(void (*wake)(void));
 
 #endif

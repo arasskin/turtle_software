@@ -1,4 +1,49 @@
-# Subscription facts
+# Typed subscriptions
+
+For a C program in one translation unit include `datafriend/subscribe.h`.
+The following functions share one default runtime in that translation unit.
+
+```c
+static const Attribute count = {.id=100, .type=df_integer_value};
+static const Attribute total = {.id=101, .type=df_integer_value};
+static const Query counts = {.entity=1, .fields={&count}};
+
+static const char *copy_count(df_edit *edit, unsigned handle, df_view *view, Report *report) {
+  df_value value;
+  if (df_view_get_checked(view, 1, &count, &value) == DF_OK)
+    df_set_checked(edit, 1, &total, value);
+  return NULL;
+}
+
+bool start(df_store *store) {
+  return df_open_subscriptions(store, NULL) &&
+         df_subscribe(&counts, copy_count) && df_settle();
+}
+```
+
+Call `df_settle()` after edits or polling. Each round delivers pending
+reactions in registration order and commits their shared edit once. A
+reaction returns NULL on success. On error, leave the edit unchanged and
+return an error string. Keep query definitions alive while subscribed.
+Each registration returns a handle or zero on failure. Use
+`df_unsubscribe(handle)` to remove a reaction and `df_close_subscriptions()`
+before closing the store. A running reaction may remove itself or a later
+reaction. New registrations start in the next round.
+Use `df_reschedule(handle)` to run a state reaction again with its current
+view, for example when a builder receives new bounds. Repeated calls coalesce.
+
+`df_subscribe_to(source, query, reaction)` reads another open store and
+writes locally. Remove the watch before closing its source. Named stores
+and multi-store joins require a host that resolves them. Studio adds this
+and source reflection through its workspace subscription adapter.
+
+For multiple independent runtimes include `datafriend/subscriptions/reactions.h`.
+Keep a zero-initialized `DfSubscriptions` at a stable address and pass it to
+`df_subscriptions_open`, `df_subscribe_in` (NULL source for local reads),
+`df_sub_settle` (false for state), `df_unsubscribe_in` and
+`df_subscriptions_close`. Handles belong to their runtime.
+
+# Saved subscription facts
 
 Include `datafriend/subscriptions/bindings.h` for the shared definition watch.
 The headers run on the application's store thread. The caller supplies the kind

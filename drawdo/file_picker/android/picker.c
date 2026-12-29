@@ -8,7 +8,7 @@ static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 
 JNIEXPORT void JNICALL Java_dev_drawdo_filepicker_FilePicker_install(JNIEnv *e, jobject self) {
   pthread_mutex_lock(&mutex);
-  native_install(e, &peer, self);
+  drawdo_native_install(e, &peer, self);
   pthread_mutex_unlock(&mutex);
 }
 JNIEXPORT void JNICALL Java_dev_drawdo_filepicker_FilePicker_uninstall(JNIEnv *e, jobject self) {
@@ -22,19 +22,19 @@ JNIEXPORT void JNICALL Java_dev_drawdo_filepicker_FilePicker_uninstall(JNIEnv *e
 bool picker_platform_open(uint64_t id, file_picker_kind kind) {
   native_env j;
   pthread_mutex_lock(&mutex);
-  bool ready = native_acquire(&peer, &j);
+  bool ready = drawdo_native_acquire(&peer, &j);
   jobject object = ready ? (*j.e)->NewLocalRef(j.e, peer.object) : NULL;
   pthread_mutex_unlock(&mutex);
   if (!ready)
     return false;
   jclass cls = object ? (*j.e)->GetObjectClass(j.e, object) : NULL;
   jmethodID method = cls ? (*j.e)->GetMethodID(j.e, cls, "open", "(JI)Z") : NULL;
-  bool ok = native_checked(j.e) && method;
+  bool ok = drawdo_native_checked(j.e) && method;
   if (ok) {
     ok = (*j.e)->CallBooleanMethod(j.e, object, method, (jlong)id, (jint)kind);
-    ok = native_checked(j.e) && ok;
+    ok = drawdo_native_checked(j.e) && ok;
   }
-  native_release(&j);
+  drawdo_native_release(&j);
   return ok;
 }
 static char *bytes(JNIEnv *e, jbyteArray a) {
@@ -53,7 +53,7 @@ JNIEXPORT jboolean JNICALL Java_dev_drawdo_filepicker_FilePicker_complete(
     jbyteArray mime, jlong size, jbyteArray error) {
   (void)self;
   char *p = bytes(e, path), *n = bytes(e, name), *m = bytes(e, mime), *message = bytes(e, error);
-  bool ok = native_checked(e) && (!path || p) && (!name || n) && (!mime || m) && (!error || message);
+  bool ok = drawdo_native_checked(e) && (!path || p) && (!name || n) && (!mime || m) && (!error || message);
   if (ok)
     picker_finish((uint64_t)id, (file_picker_status)status, p, n, m,
                   size > 0 ? (uint64_t)size : 0, message);

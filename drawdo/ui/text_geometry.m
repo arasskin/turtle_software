@@ -13,7 +13,7 @@ static NSTextStorage *shape(const ui_styled_text_layout *line) {
   CGFloat height = floor(line->height * scale) / scale;
   NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
   style.lineBreakMode = height > 0 ? NSLineBreakByWordWrapping : NSLineBreakByTruncatingTail;
-  NSDictionary *attrs = text_font_attributes(line->font, style);
+  NSDictionary *attrs = drawdo_text_font_attributes(line->font, style);
   if (!attrs) return nil;
   NSTextStorage *storage = [[NSTextStorage alloc] initWithString:s attributes:attrs];
   NSLayoutManager *layout = [NSLayoutManager new];
@@ -44,7 +44,7 @@ static NSUInteger character(const ui_styled_text_layout *line, NSString *s, unsi
   return [s rangeOfComposedCharacterSequenceAtIndex:i].location;
 }
 
-bool ui_get_styled_text_hit(const ui_styled_text_layout *line, float x, float y, ui_text_hit *hit) {
+bool drawdo_get_styled_text_hit(const ui_styled_text_layout *line, float x, float y, ui_text_hit *hit) {
   @autoreleasepool {
     NSTextStorage *storage = shape(line);
     NSLayoutManager *layout = storage.layoutManagers.firstObject;
@@ -65,7 +65,7 @@ bool ui_get_styled_text_hit(const ui_styled_text_layout *line, float x, float y,
   }
 }
 
-bool ui_get_styled_text_caret(const ui_styled_text_layout *line, unsigned offset, ui_rect *caret) {
+bool drawdo_get_styled_text_caret(const ui_styled_text_layout *line, unsigned offset, ui_rect *caret) {
   @autoreleasepool {
     NSTextStorage *storage = shape(line);
     NSLayoutManager *layout = storage.layoutManagers.firstObject;
@@ -95,7 +95,7 @@ bool ui_get_styled_text_caret(const ui_styled_text_layout *line, unsigned offset
   }
 }
 
-unsigned ui_get_styled_text_rects(const ui_styled_text_layout *line, unsigned start, unsigned end,
+unsigned drawdo_get_styled_text_rects(const ui_styled_text_layout *line, unsigned start, unsigned end,
                            ui_rect *rects, unsigned capacity) {
   @autoreleasepool {
     if (end <= start) return 0;
@@ -126,16 +126,16 @@ static ui_styled_text_layout systemLayout(const ui_text_layout *line) {
   return (ui_styled_text_layout){line->text, line->length, {.size = line->font},
                                  line->scale, line->width, line->height};
 }
-bool ui_get_text_hit(const ui_text_layout *line, float x, float y, ui_text_hit *hit) {
+bool drawdo_get_text_hit(const ui_text_layout *line, float x, float y, ui_text_hit *hit) {
   ui_styled_text_layout styled = systemLayout(line);
-  return ui_get_styled_text_hit(&styled, x, y, hit);
+  return drawdo_get_styled_text_hit(&styled, x, y, hit);
 }
-bool ui_get_text_caret(const ui_text_layout *line, unsigned offset, ui_rect *caret) {
+bool drawdo_get_text_caret(const ui_text_layout *line, unsigned offset, ui_rect *caret) {
   ui_styled_text_layout styled = systemLayout(line);
-  return ui_get_styled_text_caret(&styled, offset, caret);
+  return drawdo_get_styled_text_caret(&styled, offset, caret);
 }
-unsigned ui_get_text_rects(const ui_text_layout *line, unsigned start, unsigned end,
+unsigned drawdo_get_text_rects(const ui_text_layout *line, unsigned start, unsigned end,
                            ui_rect *rects, unsigned capacity) {
   ui_styled_text_layout styled = systemLayout(line);
-  return ui_get_styled_text_rects(&styled, start, end, rects, capacity);
+  return drawdo_get_styled_text_rects(&styled, start, end, rects, capacity);
 }

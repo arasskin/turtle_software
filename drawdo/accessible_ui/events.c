@@ -5,12 +5,12 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static access_event events[16];
 static unsigned head, count;
 static void (*notify)(void);
-void access_notify(void (*wake)(void)) {
+void drawdo_access_notify(void (*wake)(void)) {
   pthread_mutex_lock(&lock);
   notify = wake;
   pthread_mutex_unlock(&lock);
 }
-bool platform_accessibility_send(uint64_t id, unsigned action) {
+bool drawdo_platform_accessibility_send(uint64_t id, unsigned action) {
   if (!id || action < ACCESS_ACTIVATE || action > ACCESS_BACKWARD)
     return false;
   pthread_mutex_lock(&lock);
@@ -22,7 +22,7 @@ bool platform_accessibility_send(uint64_t id, unsigned action) {
   pthread_mutex_unlock(&lock);
   return ok;
 }
-bool access_poll(access_event *event) {
+bool drawdo_access_poll(access_event *event) {
   pthread_mutex_lock(&lock);
   bool ok = count != 0;
   if (ok) {

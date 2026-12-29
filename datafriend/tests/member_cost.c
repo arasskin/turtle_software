@@ -6,9 +6,9 @@
 static df_store *open_peer(char *path) {
   df_store *s = open_options(path, DF_BUFFERED, 1 << 27, "cost", true);
   df_edit edit = {0};
-  require(df_edit_set(&edit, 99, DF_ATTRIBUTE_TYPE, df_int(df_integer_value)) &&
-          df_edit_set(&edit, 99, DF_ATTRIBUTE_CARDINALITY, df_int(df_many)) &&
-          df_edit_set(&edit, 99, DF_ATTRIBUTE_DISTRIBUTION, df_int(df_published)) &&
+  require(df_set(&edit, 99, DF_ATTRIBUTE_TYPE, df_int(df_integer_value)) &&
+          df_set(&edit, 99, DF_ATTRIBUTE_CARDINALITY, df_int(df_many)) &&
+          df_set(&edit, 99, DF_ATTRIBUTE_DISTRIBUTION, df_int(df_published)) &&
           df_edit_apply(s, &edit) == DF_OK, "schema");
   df_edit_free(&edit);
   return s;
@@ -23,8 +23,8 @@ static void measure(int n) {
     base = next;
   }
   df_edit edit = {0};
-  require(df_edit_set(&edit, 1, 99, df_borrow(&base)) && df_edit_apply(s, &edit) == DF_OK &&
-          df_edit_set(&edit, 1, 99, df_borrow(&base)) && df_edit_apply(peer, &edit) == DF_OK,
+  require(df_set(&edit, 1, 99, df_borrow(&base)) && df_edit_apply(s, &edit) == DF_OK &&
+          df_set(&edit, 1, 99, df_borrow(&base)) && df_edit_apply(peer, &edit) == DF_OK,
           "seed");
   df_value_release(&base);
   df_track(s);
@@ -38,7 +38,7 @@ static void measure(int n) {
     clock_t start = clock();
     require(df_store_get(s, 1, 99, &before) == DF_OK, "read");
     df_owned_value next = i % 2 ? df_remove(before, middle) : df_add(before, middle);
-    require(df_edit_set(&edit, 1, 99, df_borrow(&next)) &&
+    require(df_set(&edit, 1, 99, df_borrow(&next)) &&
             df_edit_apply(s, &edit) == DF_OK, "change");
     df_value_release(&next);
     clock_t committed = clock();

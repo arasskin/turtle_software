@@ -29,14 +29,14 @@ static napi_value facts(napi_env env, napi_callback_info info) {
     if (t == napi_number) {
       int32_t x;
       OK(napi_get_value_int32(env, args[0], &x));
-      CHECK(df_edit_set(&edit, 0, POINTER_X, df_int(x)));
+      CHECK(df_set(&edit, 0, POINTER_X, df_int(x)));
     } else {
       char s[60001];
       size_t len;
       OK(napi_get_value_string_utf8(env, args[0], NULL, 0, &len));
       CHECK(len < sizeof(s));
       OK(napi_get_value_string_utf8(env, args[0], s, sizeof(s), &len));
-      CHECK(df_edit_set(&edit, 42, SOURCE, df_string(s, len)));
+      CHECK(df_set(&edit, 42, SOURCE, df_string(s, len)));
     }
     CHECK(df_edit_apply(store, &edit) == DF_OK);
     df_edit_free(&edit);
@@ -86,10 +86,10 @@ NAPI_MODULE_INIT() {
     fprintf(stderr, "%.*s\n", (int)err.size, err.data);
   CHECK(store);
   df_edit e = {0};
-  CHECK(df_edit_set(&e, 0, POINTER_X, df_int(100)));
-  CHECK(df_edit_set(&e, 42, TITLE, df_string_z("Layout\n")));
-  CHECK(df_edit_set(&e, 42, SOURCE, df_string_z("int x = 1;\n")));
-  CHECK(df_edit_set(&e, 42, PRIVATE, df_string_z("hidden")));
+  CHECK(df_set(&e, 0, POINTER_X, df_int(100)));
+  CHECK(df_set(&e, 42, TITLE, df_string_z("Layout\n")));
+  CHECK(df_set(&e, 42, SOURCE, df_string_z("int x = 1;\n")));
+  CHECK(df_set(&e, 42, PRIVATE, df_string_z("hidden")));
   CHECK(df_edit_apply(store, &e) == DF_OK);
   df_edit_free(&e);
   watch = df_watch_query(store, (df_query_spec){.all = true}, (df_closure){0});

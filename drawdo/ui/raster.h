@@ -13,7 +13,7 @@ typedef struct text_bitmap {
  * renderer draws the foreground in magenta so intrinsic glyph colors can
  * be distinguished from tintable text, including white emoji details.
  * Compact a monochrome RGBA result in place before upload. */
-static inline void text_compact(text_bitmap *b) {
+static inline void drawdo_text_compact(text_bitmap *b) {
   if (!b->color)
     return;
   size_t n = b->size / 4;
@@ -27,13 +27,13 @@ static inline void text_compact(text_bitmap *b) {
   b->size = n;
   b->color = false;
 }
-bool text_raster_init(void);
+bool drawdo_text_raster_init(void);
 /* Height zero: ellipsized label. Positive height: wrapped paragraph, clipped to
  * the viewport, using the same metrics as the native multiline editor. */
-bool text_raster_render(const char *, float, int width, int height, bool alternate, float ratio,
+bool drawdo_text_raster_render(const char *, float, int width, int height, bool alternate, float ratio,
                         text_bitmap *);
-void text_raster_shutdown(void);
+void drawdo_text_raster_shutdown(void);
 
 #include "font.h"
-bool text_raster_styled(const char *, ui_font, float scale, int width, int height, text_bitmap *);
+bool drawdo_text_raster_styled(const char *, ui_font, float scale, int width, int height, text_bitmap *);
 #endif

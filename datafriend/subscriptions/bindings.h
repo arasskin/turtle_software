@@ -1,15 +1,12 @@
 #ifndef DF_SUBSCRIPTIONS_H
 #define DF_SUBSCRIPTIONS_H
-#include "datafriend/db.h"
+#include "status.h"
 // The same subscription facts drive saved queries and native watches.
 // Diagnostics never participate in the definition watch.
 #define SUB_QUERY    (DF_LOCAL | 1310u)
 #define SUB_CALLBACK (DF_LOCAL | 1311u)
 #define SUB_ENABLED  (DF_LOCAL | 1312u)
 #define SUB_EVENT    (DF_LOCAL | 1327u)
-#define SUB_CALLS    (DF_TRANSIENT | 1315u)
-#define SUB_ISSUE    (DF_TRANSIENT | 1316u)
-#define SUB_FILE     (DF_TRANSIENT | 1361u)
 
 typedef struct {
   unsigned query;
@@ -39,20 +36,14 @@ static inline Subscription subRead(df_view *v,unsigned id) {
   return b;
 }
 static inline void subDefine(df_edit *e,unsigned id,unsigned q,const char *fn) {
-  df_edit_set(e,id,SUB_QUERY,df_entity(q));
-  df_edit_set(e,id,SUB_CALLBACK,df_string_z(fn));
-  df_edit_set(e,id,SUB_ENABLED,df_bool(true));
-}
-static inline void subStatus(df_edit *e,unsigned id,const char *file,const char *issue) {
-  if (file) df_edit_set(e,id,SUB_FILE,df_string_z(file));
-  else df_edit_unset(e,id,SUB_FILE);
-  if (issue) df_edit_set(e,id,SUB_ISSUE,df_string_z(issue));
-  else df_edit_unset(e,id,SUB_ISSUE);
+  df_set(e,id,SUB_QUERY,df_entity(q));
+  df_set(e,id,SUB_CALLBACK,df_string_z(fn));
+  df_set(e,id,SUB_ENABLED,df_bool(true));
 }
 static inline void subReset(df_edit *e,unsigned id) {
-  df_edit_unset(e,id,SUB_CALLS);
+  df_sub_reset(e,id);
   // Discard transient data left by workers that recorded individual accesses.
-  df_edit_unset(e,id,DF_TRANSIENT|1360u);
-  for (unsigned a=1362;a<=1364;a++) df_edit_unset(e,id,DF_TRANSIENT|a);
+  df_unset(e,id,DF_TRANSIENT|1360u);
+  for (unsigned a=1362;a<=1364;a++) df_unset(e,id,DF_TRANSIENT|a);
 }
 #endif

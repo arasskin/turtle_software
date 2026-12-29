@@ -22,7 +22,7 @@ static void readable(CFFileDescriptorRef f, CFOptionFlags flags, void *unused) {
   (void)flags;
   dispatch(unused);
 }
-bool loop_open(void (*process)(void)) {
+bool drawdo_loop_open(void (*process)(void)) {
   pthread_mutex_lock(&lock);
   owner = CFRunLoopGetCurrent();
   CFRunLoopSourceContext context = {0};
@@ -31,7 +31,7 @@ bool loop_open(void (*process)(void)) {
   pthread_mutex_unlock(&lock);
   timer = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 1e9, 1e9, 0, 0, timed, NULL);
   if (!wake_source || !timer) {
-    loop_close();
+    drawdo_loop_close();
     return false;
   }
   CFRunLoopAddSource(owner, wake_source, kCFRunLoopCommonModes);
@@ -39,7 +39,7 @@ bool loop_open(void (*process)(void)) {
   process_events = process;
   return true;
 }
-void loop_wake(void) {
+void drawdo_loop_wake(void) {
   pthread_mutex_lock(&lock);
   if (wake_source) {
     CFRunLoopSourceSignal(wake_source);
@@ -47,7 +47,7 @@ void loop_wake(void) {
   }
   pthread_mutex_unlock(&lock);
 }
-bool loop_watch(df_network_watch w) {
+bool drawdo_loop_watch(df_network_watch w) {
   if (socket_fd != w.fd) {
     if (socket_source) {
       CFRunLoopSourceInvalidate(socket_source);
@@ -82,7 +82,7 @@ bool loop_watch(df_network_watch w) {
   CFRunLoopTimerSetNextFireDate(timer, CFAbsoluteTimeGetCurrent() + delay);
   return true;
 }
-void loop_close(void) {
+void drawdo_loop_close(void) {
   process_events = NULL;
   pthread_mutex_lock(&lock);
   if (wake_source) {

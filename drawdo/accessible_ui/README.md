@@ -8,18 +8,18 @@ layout system, database, or application dependency.
 #include "accessible_ui/access.h"
 static access_tree tree; /* One app-owned tree, zero-initialized. */
 
-access_begin(&tree);
-access_add(&tree, 1, (access_rect){20, 40, 180, 60}, "Save", "", ACCESS_BUTTON);
-access_end(&tree);
+drawdo_access_begin(&tree);
+drawdo_access_add(&tree, 1, (access_rect){20, 40, 180, 60}, "Save", "", ACCESS_BUTTON);
+drawdo_access_end(&tree);
 
 access_event event;
-while (access_poll(&event)) {
-  const access_node *node = access_find(&tree, event.id);
+while (drawdo_access_poll(&event)) {
+  const access_node *node = drawdo_access_find(&tree, event.id);
   if (node && !(node->flags & ACCESS_DISABLED) && event.action == ACCESS_ACTIVATE) {
     /* Dispatch to the corresponding app action. */
   }
 }
-/* At shutdown: access_free(&tree); */
+/* At shutdown: drawdo_access_free(&tree); */
 ```
 
 Check boolean results in application code. IDs must be unique, nonzero and stable

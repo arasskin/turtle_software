@@ -15,7 +15,7 @@ enum {
   TEXT_TRACE_COMMIT,
   TEXT_TRACE_REJECTED
 };
-uint64_t text_trace_clock(void);
-uint32_t text_trace_tag(const char *);
-void text_trace_record(uint32_t tag, unsigned stage, uint64_t ns);
+uint64_t drawdo_text_trace_clock(void);
+uint32_t drawdo_text_trace_tag(const char *);
+void drawdo_text_trace_record(uint32_t tag, unsigned stage, uint64_t ns);
 #endif

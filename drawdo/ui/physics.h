@@ -24,13 +24,13 @@ typedef struct world {
   double left, top, right, bottom, remainder;
   physics_config config;
 } world;
-physics_config physics_defaults(void);
-body *physics_find(world *, uint32_t);
-bool physics_add(world *, uint32_t, double, double, bool);
-void physics_remove(world *, uint32_t);
-void physics_wake(world *);
-void physics_drag(world *, uint32_t, bool, double, double);
-bool physics_awake(const world *);
-bool physics_step(world *, double);
-void physics_free(world *);
+physics_config drawdo_physics_defaults(void);
+body *drawdo_physics_find(world *, uint32_t);
+bool drawdo_physics_add(world *, uint32_t, double, double, bool);
+void drawdo_physics_remove(world *, uint32_t);
+void drawdo_physics_wake(world *);
+void drawdo_physics_drag(world *, uint32_t, bool, double, double);
+bool drawdo_physics_awake(const world *);
+bool drawdo_physics_step(world *, double);
+void drawdo_physics_free(world *);
 #endif

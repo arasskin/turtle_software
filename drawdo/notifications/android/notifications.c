@@ -9,7 +9,7 @@ JNIEXPORT void JNICALL Java_dev_drawdo_notifications_MessagingService_bind(
     JNIEnv *env, jclass cls, jobject host) {
   (void)cls;
   if (host)
-    native_install(env, &peer, host);
+    drawdo_native_install(env, &peer, host);
   else if (peer.object) {
     (*env)->DeleteGlobalRef(env, peer.object);
     peer = (native_peer){0};
@@ -21,21 +21,21 @@ JNIEXPORT void JNICALL Java_dev_drawdo_notifications_MessagingService_registrati
   (void)cls;
   const char *id = fid ? (*env)->GetStringUTFChars(env, fid, NULL) : NULL;
   if (id) {
-    notifications_registered(id);
+    drawdo_notifications_registered(id);
     (*env)->ReleaseStringUTFChars(env, fid, id);
   } else {
-    notifications_failed();
+    drawdo_notifications_failed();
   }
 }
 
-void notifications_start(bool ask) {
+void drawdo_notifications_start(bool ask) {
   native_env j;
-  if (!native_acquire(&peer, &j))
+  if (!drawdo_native_acquire(&peer, &j))
     return;
-  jmethodID start = native_method(&j, &peer, "start", "(Z)V");
-  if (native_checked(j.e) && start) {
+  jmethodID start = drawdo_native_method(&j, &peer, "start", "(Z)V");
+  if (drawdo_native_checked(j.e) && start) {
     (*j.e)->CallVoidMethod(j.e, peer.object, start, (jboolean)ask);
-    native_checked(j.e);
+    drawdo_native_checked(j.e);
   }
-  native_release(&j);
+  drawdo_native_release(&j);
 }

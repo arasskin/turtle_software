@@ -8,7 +8,7 @@
 #endif
 
 static notification_tap tap;
-void notifications_apple_response(UNNotificationResponse *response) {
+void drawdo_notifications_apple_response(UNNotificationResponse *response) {
   if (tap && [response.actionIdentifier isEqual:UNNotificationDefaultActionIdentifier])
     tap(response.notification.request.content.userInfo);
 }
@@ -23,7 +23,7 @@ void notifications_apple_response(UNNotificationResponse *response) {
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
  didReceiveNotificationResponse:(UNNotificationResponse *)response
          withCompletionHandler:(void (^)(void))done {
-  notifications_apple_response(response);
+  drawdo_notifications_apple_response(response);
   done();
 }
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
@@ -35,17 +35,17 @@ void notifications_apple_response(UNNotificationResponse *response) {
 #ifdef DRAWDO_NOTIFICATIONS_FCM
 - (void)messaging:(FIRMessaging *)messaging didReceiveRegistration:(NSString *)fid {
   if (fid.length)
-    notifications_registered(fid.UTF8String);
+    drawdo_notifications_registered(fid.UTF8String);
   else
-    notifications_failed();
+    drawdo_notifications_failed();
 }
 - (void)messaging:(FIRMessaging *)messaging didUnregister:(NSString *)fid {
-  notifications_registered("");
+  drawdo_notifications_registered("");
 }
 #endif
 @end
 
-void notifications_apple_open(notification_tap on_tap) {
+void drawdo_notifications_apple_open(notification_tap on_tap) {
   tap = on_tap;
   static DrawDoNotifications *delegate;
   if (delegate)
@@ -58,23 +58,23 @@ void notifications_apple_open(notification_tap on_tap) {
   FIRMessaging.messaging.delegate = delegate;
 #endif
 }
-void notifications_apple_device(NSData *token) {
+void drawdo_notifications_apple_device(NSData *token) {
 #ifdef DRAWDO_NOTIFICATIONS_FCM
   if (!token.length) {
     NSLog(@"DrawDo notifications APNs registration unavailable");
-    notifications_failed();
+    drawdo_notifications_failed();
     return;
   }
   FIRMessaging.messaging.APNSToken = token;
   [FIRMessaging.messaging registerWithCompletion:^(NSError *error) {
     if (error) {
       NSLog(@"DrawDo notifications FCM registration failed %ld", (long)error.code);
-      notifications_failed();
+      drawdo_notifications_failed();
     }
   }];
 #endif
 }
-void notifications_start(bool ask) {
+void drawdo_notifications_start(bool ask) {
 #ifdef DRAWDO_NOTIFICATIONS_FCM
   UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
   [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
@@ -83,9 +83,9 @@ void notifications_start(bool ask) {
                                              UNAuthorizationOptionBadge
                            completionHandler:^(BOOL allowed, NSError *error) {
         if (error)
-          notifications_failed();
+          drawdo_notifications_failed();
         else
-          notifications_start(false);
+          drawdo_notifications_start(false);
       }];
     } else if (settings.authorizationStatus == UNAuthorizationStatusAuthorized ||
                settings.authorizationStatus == UNAuthorizationStatusProvisional ||
@@ -95,7 +95,7 @@ void notifications_start(bool ask) {
       });
     } else {
       NSLog(@"DrawDo notifications permission inactive");
-      notifications_registered("");
+      drawdo_notifications_registered("");
     }
   }];
 #endif

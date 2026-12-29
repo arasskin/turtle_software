@@ -21,7 +21,7 @@ static uint64_t key_hash(cache_font font, const char *text, float pixels, float 
   memcpy(&bits, &font.scale, 4);
   return h ^ bits;
 }
-void cache_init(text_cache *c, size_t budget, size_t limit, void (*release)(cache_resource *)) {
+void drawdo_cache_init(text_cache *c, size_t budget, size_t limit, void (*release)(cache_resource *)) {
   *c = (text_cache){0};
   c->budget = budget;
   c->limit = limit;
@@ -47,7 +47,7 @@ static void prepend(text_cache *c, cache_entry *e) {
     c->last = e;
   c->first = e;
 }
-cache_resource *cache_find_font(text_cache *c, cache_font font, const char *text, float pixels, float ratio, int width,
+cache_resource *drawdo_cache_find_font(text_cache *c, cache_font font, const char *text, float pixels, float ratio, int width,
                            int height) {
   if (!c->bucket_count)
     return NULL;
@@ -100,9 +100,9 @@ static bool grow(text_cache *c) {
   c->bucket_count = n;
   return true;
 }
-cache_resource *cache_insert_font(text_cache *c, cache_font font, const char *text, float pixels, float ratio, int width,
+cache_resource *drawdo_cache_insert_font(text_cache *c, cache_font font, const char *text, float pixels, float ratio, int width,
                              int height, size_t bytes, cache_build build, void *ctx) {
-  cache_resource *hit = cache_find_font(c, font, text, pixels, ratio, width, height);
+  cache_resource *hit = drawdo_cache_find_font(c, font, text, pixels, ratio, width, height);
   if (hit)
     return hit;
   if (bytes > c->budget - c->pinned_bytes || c->pinned_count >= c->limit || !grow(c))
@@ -149,11 +149,11 @@ cache_resource *cache_insert_font(text_cache *c, cache_font font, const char *te
 }
 /* While preparing offscreen images, only newly pinned entries move to the
  * front. Release those pins after submission without retiring the live scene. */
-size_t cache_begin_temporary(text_cache *c) {
+size_t drawdo_cache_begin_temporary(text_cache *c) {
   c->temporary = true;
   return c->pinned_count;
 }
-void cache_end_temporary(text_cache *c, size_t retained) {
+void drawdo_cache_end_temporary(text_cache *c, size_t retained) {
   for (cache_entry *e = c->first; c->pinned_count > retained; e = e->next) {
     e->frame = 0;
     c->pinned_bytes -= e->bytes;
@@ -161,7 +161,7 @@ void cache_end_temporary(text_cache *c, size_t retained) {
   }
   c->temporary = false;
 }
-void cache_end_frame(text_cache *c) {
+void drawdo_cache_end_frame(text_cache *c) {
   c->pinned_bytes = c->pinned_count = 0;
   if (++c->frame == 0) {
     for (cache_entry *e = c->first; e; e = e->next)
@@ -169,20 +169,20 @@ void cache_end_frame(text_cache *c) {
     c->frame = 1;
   }
 }
-void cache_clear(text_cache *c) {
+void drawdo_cache_clear(text_cache *c) {
   while (c->last)
     erase(c, c->last);
   free(c->buckets);
   c->buckets = NULL;
   c->bucket_count = 0;
-  cache_end_frame(c);
+  drawdo_cache_end_frame(c);
 }
 
-cache_resource *cache_find(text_cache *c, const char *text, float pixels, float ratio, int width,
+cache_resource *drawdo_cache_find(text_cache *c, const char *text, float pixels, float ratio, int width,
                            int height) {
-  return cache_find_font(c, (cache_font){0}, text, pixels, ratio, width, height);
+  return drawdo_cache_find_font(c, (cache_font){0}, text, pixels, ratio, width, height);
 }
-cache_resource *cache_insert(text_cache *c, const char *text, float pixels, float ratio, int width,
+cache_resource *drawdo_cache_insert(text_cache *c, const char *text, float pixels, float ratio, int width,
                              int height, size_t bytes, cache_build build, void *ctx) {
-  return cache_insert_font(c, (cache_font){0}, text, pixels, ratio, width, height, bytes, build, ctx);
+  return drawdo_cache_insert_font(c, (cache_font){0}, text, pixels, ratio, width, height, bytes, build, ctx);
 }

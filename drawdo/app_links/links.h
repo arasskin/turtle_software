@@ -17,10 +17,10 @@ typedef struct {
 
 /* Literal prefixes in declaration order. The first match owns validation
  * of the entire suffix, without URL decoding or normalization. */
-bool links_receive(const char *url, const link_rule *rules, size_t count);
+bool drawdo_links_receive(const char *url, const link_rule *rules, size_t count);
 /* Keep the latest accepted navigation, including before startup. Nonempty
  * event IDs deduplicate the last 16 events. Inputs are copied. */
-bool links_post(uint32_t kind, const char *key, const char *event_id);
-bool links_take(app_link *target);
-void links_wake(void (*wake)(void));
+bool drawdo_links_post(uint32_t kind, const char *key, const char *event_id);
+bool drawdo_links_take(app_link *target);
+void drawdo_links_wake(void (*wake)(void));
 #endif

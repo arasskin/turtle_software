@@ -31,8 +31,8 @@ static int publish(Grant *grant, NSData *draft) {
     return EINVAL;
   // In production compile and trial the workspace before this atomic edit.
   df_edit e = {0};
-  bool ok = df_edit_set(&e, 42, SOURCE, df_string(draft.bytes, draft.length)) &&
-            df_edit_set(&e, 1, REVISION, df_int(grant->baseRevision + 1)) &&
+  bool ok = df_set(&e, 42, SOURCE, df_string(draft.bytes, draft.length)) &&
+            df_set(&e, 1, REVISION, df_int(grant->baseRevision + 1)) &&
             df_edit_apply(grant->store, &e) == DF_OK;
   df_edit_free(&e);
   return ok ? 0 : EIO;

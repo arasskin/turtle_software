@@ -102,7 +102,7 @@ static Janet put_record(int32_t argc, Janet *argv) {
     df_edit edit = {0};
     uint32_t id = (uint32_t)requested;
     if (!id) id = df_edit_create(&edit, s->db);
-    df_edit_set(&edit, id, CANVAS_DOCUMENT_STATE, df_string((const char *)text.bytes, (size_t)text.len));
+    df_set(&edit, id, CANVAS_DOCUMENT_STATE, df_string((const char *)text.bytes, (size_t)text.len));
     df_status status = df_edit_apply(s->db, &edit);
     df_edit_free(&edit);
     if (status != DF_OK) janet_panic(df_store_error(s->db));

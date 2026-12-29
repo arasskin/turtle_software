@@ -7,10 +7,10 @@
 #else
 #import <UIKit/UIKit.h>
 #endif
-bool text_raster_init(void) { return true; }
-void text_raster_shutdown(void) {
+bool drawdo_text_raster_init(void) { return true; }
+void drawdo_text_raster_shutdown(void) {
 #if TARGET_OS_OSX
-  text_font_shutdown();
+  drawdo_text_font_shutdown();
 #endif
 }
 static bool render(const char *text, ui_font font, float raster_scale, int width, int height,
@@ -28,7 +28,7 @@ static bool render(const char *text, ui_font font, float raster_scale, int width
     /* TextKit chooses optical font metrics in points. Making a font at the pixel
      * size changes its glyph widths; drawing it smaller later cannot undo that. */
 #if TARGET_OS_OSX
-    NSDictionary *base = text_font_attributes(font, paragraph);
+    NSDictionary *base = drawdo_text_font_attributes(font, paragraph);
     if (!base) return false;
     NSMutableDictionary *attrs = [base mutableCopy];
     if (alternate) {
@@ -113,7 +113,7 @@ static bool render(const char *text, ui_font font, float raster_scale, int width
 #endif
     CGContextRelease(context);
 #if TARGET_OS_OSX
-    // Preserve the common magenta marker used by text_compact and the GPU.
+    // Preserve the common magenta marker used by drawdo_text_compact and the GPU.
     if (color)
       for (size_t i = 0; i < stride * h; i += 4)
         if (!data[i] && !data[i + 1] && data[i + 2] == data[i + 3])
@@ -124,7 +124,7 @@ static bool render(const char *text, ui_font font, float raster_scale, int width
   }
 }
 
-bool text_raster_render(const char *text, float pixels, int width, int height, bool alternate,
+bool drawdo_text_raster_render(const char *text, float pixels, int width, int height, bool alternate,
                         float ratio, text_bitmap *out) {
 #if TARGET_OS_OSX
   float scale = sapp_dpi_scale();
@@ -134,7 +134,7 @@ bool text_raster_render(const char *text, float pixels, int width, int height, b
   return render(text, (ui_font){.size = pixels / scale}, scale, width, height, alternate, ratio, out);
 }
 #if TARGET_OS_OSX
-bool text_raster_styled(const char *text, ui_font font, float scale, int width, int height,
+bool drawdo_text_raster_styled(const char *text, ui_font font, float scale, int width, int height,
                         text_bitmap *out) {
   if (!text || !out || !(scale > 0 && isfinite(scale))) return false;
   return render(text, font, scale, width, height, false, 1, out);

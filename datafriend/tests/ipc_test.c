@@ -46,7 +46,7 @@ static void callback(void *ctx, df_view *v) {
     CHECK(!strcmp(df_view_text_z(v, 1, 1), "changed"));
     CHECK(number(c->other->result, 1, 2) == 45);
     df_edit e = {0};
-    CHECK(df_edit_set(&e, 1, 2, df_int(46)) && df_edit_apply(c->s, &e) == DF_OK);
+    CHECK(df_set(&e, 1, 2, df_int(46)) && df_edit_apply(c->s, &e) == DF_OK);
     CHECK(number(c->other->result, 1, 2) == 46);
     df_edit_free(&e);
   }
@@ -86,15 +86,15 @@ static void local_namespaces(df_database *db, df_store *s) {
   df_free(err.data);
   df_store *b = df_namespace_open(db, "w-b", &err);
   df_edit e = {0};
-  CHECK(b && df_edit_set(&e, 2, 1, df_string_z("offer")) && df_edit_set(&e, 2, 2, df_int(33)));
+  CHECK(b && df_set(&e, 2, 1, df_string_z("offer")) && df_set(&e, 2, 2, df_int(33)));
   CHECK(df_edit_apply(b, &e) == DF_OK && df_namespaces_poll(w) == DF_OK && count == 2);
   size_t i = 0;
   df_view *first = expect_origin(w, &i, "w-b");
   CHECK(number(first, 2, 2) == 33 && !df_namespaces_next(w, &i));
   CHECK(df_namespaces_poll(w) == DF_OK && count == 2);
   df_store *a = df_namespace_open(db, "w-a", &err);
-  CHECK(a && df_edit_set(&e, 2, 1, df_string_z("offer")) && df_edit_apply(a, &e) == DF_OK);
-  CHECK(df_edit_set(&e, 2, 2, df_int(42)) && df_edit_apply(b, &e) == DF_OK);
+  CHECK(a && df_set(&e, 2, 1, df_string_z("offer")) && df_edit_apply(a, &e) == DF_OK);
+  CHECK(df_set(&e, 2, 2, df_int(42)) && df_edit_apply(b, &e) == DF_OK);
   CHECK(number(first, 2, 2) == 42);
   CHECK(df_namespaces_poll(w) == DF_OK && count == 3);
   i = 0;
@@ -152,7 +152,7 @@ static void writer(int fd, int sync) {
   CHECK(df_edit_delete(&e, 1) && df_edit_apply(other, &e) == DF_ERROR);
   CHECK(df_store_close(other, &err) == DF_OK);
   wait_peer(sync);
-  CHECK(df_edit_set(&e, 1, 1, df_string_z("fail")) && df_edit_apply(s, &e) == DF_ERROR);
+  CHECK(df_set(&e, 1, 1, df_string_z("fail")) && df_edit_apply(s, &e) == DF_ERROR);
   CHECK(strstr(df_store_error(s), "injected commit failure"));
   df_producer producer = df_producer_begin(s, &e, 1);
   CHECK(df_producer_set(producer, 1, 88, df_int(8)) &&
@@ -163,6 +163,16 @@ static void writer(int fd, int sync) {
   CHECK(df_producer_apply(df_producer_begin(s, &e, 1)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(df_store_get(s, 1, 88, &outputs) == DF_ABSENT &&
         df_store_get(s, 1, 89, &outputs) == DF_ABSENT);
+  producer = df_producer_begin_instance(s, &e, 75);
+  CHECK(df_producer_set(producer, 75, 96, df_int(20)) && df_producer_apply(producer) &&
+        df_edit_apply(s, &e) == DF_ERROR);
+  producer = df_producer_begin_instance(s, &e, 75);
+  CHECK(df_set(&e, 96, DF_ATTRIBUTE_LIFETIME, df_int(df_instance)) &&
+        df_producer_set(producer, 75, 96, df_int(20)) && df_producer_apply(producer) &&
+        df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_store_get(s, 75, DF_INSTANCE_OUTPUTS, &outputs) == DF_OK);
+  CHECK(df_producer_apply(df_producer_begin_instance(s, &e, 75)) &&
+        df_edit_apply(s, &e) == DF_OK && df_store_get(s, 75, 96, &outputs) == DF_ABSENT);
   CHECK(!strcmp(df_store_text_z(s, 1, 1), "initial"));
   uint32_t a = 1, b = 2;
   state c = {.s = s};
@@ -182,12 +192,12 @@ static void writer(int fd, int sync) {
   uint8_t big[49152] = {0};
   big[sizeof big - 1] = 93;
   df_owned_value tags = df_union(df_entity(0), df_entity(42));
-  CHECK(df_edit_set(&e, 2, DF_LOCAL | 3, df_borrow(&tags)));
+  CHECK(df_set(&e, 2, DF_LOCAL | 3, df_borrow(&tags)));
   df_value_release(&tags);
-  CHECK(df_edit_set(&e, 2, 1, df_bytes_value(big, sizeof big)));
-  CHECK(df_edit_set(&e, 1, DF_LOCAL | 2, df_bytes_value(large, sizeof large)));
-  CHECK(df_edit_set(&e, 1, 1, df_string_z("changed")));
-  CHECK(df_edit_set(&e, 1, 2, df_int(45)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 2, 1, df_bytes_value(big, sizeof big)));
+  CHECK(df_set(&e, 1, DF_LOCAL | 2, df_bytes_value(large, sizeof large)));
+  CHECK(df_set(&e, 1, 1, df_string_z("changed")));
+  CHECK(df_set(&e, 1, 2, df_int(45)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(c.calls == 2 && number(range->result, 1, 2) == 46);
   CHECK(number(pull->result, 1, 2) == 46);
   df_value bytes; df_slice payload;
@@ -208,12 +218,12 @@ static void writer(int fd, int sync) {
   CHECK(df_view_get(df_store_view(s), 2, tags_attr, &bytes) == DF_UNKNOWN);
   CHECK(df_store_get(s, 2, 1, &bytes) == DF_OK && df_value_bytes(bytes, &payload) == DF_OK);
   CHECK(payload.size == sizeof big && payload.data[sizeof big - 1] == 93);
-  CHECK(df_edit_set(&e, 2, tags_attr, df_entity(0)));
-  CHECK(df_edit_set(&e, 1, 1, df_string_z("final")));
+  CHECK(df_set(&e, 2, tags_attr, df_entity(0)));
+  CHECK(df_set(&e, 1, 1, df_string_z("final")));
   CHECK(df_edit_apply_except(s, &e, &w->id, 1) == DF_OK && c.calls == 2);
   CHECK(!df_view_size(partial->result));
   tags = df_union(df_entity(9), df_entity(42));
-  CHECK(df_edit_set(&e, 2, tags_attr, df_borrow(&tags)));
+  CHECK(df_set(&e, 2, tags_attr, df_borrow(&tags)));
   df_value_release(&tags);
   CHECK(df_edit_apply(s, &e) == DF_OK);
   CHECK(df_view_get(partial->result, 2, tags_attr, &bytes) == DF_OK &&
@@ -229,15 +239,15 @@ static void writer(int fd, int sync) {
   CHECK(df_store_flush(s) == DF_OK);
   signal_peer(sync);
   wait_peer(sync);
-  CHECK(df_edit_set(&e, 88, DF_ATTRIBUTE_CARDINALITY, df_int(df_many)) &&
-        df_edit_set(&e, 88, DF_ATTRIBUTE_TYPE, df_int(df_integer_value)));
+  CHECK(df_set(&e, 88, DF_ATTRIBUTE_CARDINALITY, df_int(df_many)) &&
+        df_set(&e, 88, DF_ATTRIBUTE_TYPE, df_int(df_integer_value)));
   producer = df_producer_begin(s, &e, 1);
   CHECK(df_producer_set(producer, 1, 88, df_int(8)) && df_producer_apply(producer) &&
         df_edit_apply(s, &e) == DF_OK);
-  CHECK(df_edit_set(&e, 1, 88, df_int(7)) && df_edit_apply(s, &e) == DF_ERROR);
+  CHECK(df_set(&e, 1, 88, df_int(7)) && df_edit_apply(s, &e) == DF_ERROR);
   producer = df_producer_begin(s, &e, 1);
   CHECK(df_producer_set(producer, 1, 88, df_int(7)) && df_producer_apply(producer) &&
-        df_edit_set(&e, 1, 88, df_int(6)) && df_edit_apply(s, &e) == DF_ERROR);
+        df_set(&e, 1, 88, df_int(6)) && df_edit_apply(s, &e) == DF_ERROR);
   CHECK(df_producer_apply(df_producer_begin(s, &e, 1)) && df_edit_apply(s, &e) == DF_OK);
   df_edit_free(&e);
   df_watch_remove(s, &range);
@@ -264,10 +274,10 @@ static void reader(int fd, int sync) {
   check_large(all->result);
   CHECK(df_view_get(all->result, 1, DF_LOCAL | 2, &a) == DF_OK);
   CHECK(df_store_get(other, 1, DF_LOCAL | 2, &b) == DF_OK && df_borrow_encoded(a).data == df_borrow_encoded(b).data);
-  CHECK(df_view_size(all->result) == 2 && !strcmp(df_view_text_z(all->result, 1, 1), "final"));
+  CHECK(df_view_size(all->result) == 3 && number(all->result, 96, DF_ATTRIBUTE_LIFETIME) == df_instance && !strcmp(df_view_text_z(all->result, 1, 1), "final"));
   CHECK(!strcmp(df_view_text_z(old, 1, 1), "initial"));
   df_edit e = {0};
-  CHECK(df_edit_unset(&e, 1, 1) && df_edit_apply(other, &e) == DF_ERROR);
+  CHECK(df_unset(&e, 1, 1) && df_edit_apply(other, &e) == DF_ERROR);
   CHECK(df_store_close(other, &err) == DF_OK);
   CHECK(!strcmp(df_view_text_z(old, 1, 1), "initial"));
   signal_peer(sync);
@@ -304,13 +314,13 @@ static void restricted(int fd, int sync) {
   df_store *desktop = df_store_sibling(s, "desktop", &err);
   CHECK(desktop && !strcmp(df_store_text_z(desktop, 1, 1), "desktop"));
   df_edit e = {0};
-  CHECK(df_edit_unset(&e, 1, 1) && df_edit_apply(desktop, &e) == DF_ERROR);
+  CHECK(df_unset(&e, 1, 1) && df_edit_apply(desktop, &e) == DF_ERROR);
   df_edit_free(&e);
   df_watch *watch = df_watch_query(s, (df_query_spec){.all = true}, (df_closure){0});
   CHECK(watch && !strcmp(df_view_text_z(watch->result, 1, 1), "final"));
   check_large(watch->result);
   e = (df_edit){0};
-  CHECK(df_edit_set(&e, 1, 2, df_int(72)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 1, 2, df_int(72)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(number(watch->result, 1, 2) == 72);
   unsigned count = 0;
   df_namespace_watch *w = df_watch_namespaces(desktop, (df_query_spec){.all = true},
@@ -344,7 +354,7 @@ static void restricted(int fd, int sync) {
   df_namespaces_remove(&w);
   df_value value;
   CHECK(df_store_get(s, 1, 1, &value) != DF_OK && df_store_poll(s) == DF_ERROR);
-  CHECK(df_edit_unset(&e, 1, 1) && df_edit_apply(s, &e) == DF_ERROR);
+  CHECK(df_unset(&e, 1, 1) && df_edit_apply(s, &e) == DF_ERROR);
   df_edit_free(&e);
   CHECK(df_store_close(s, &err) == DF_OK);
   CHECK(!strcmp(df_store_text_z(desktop, 1, 1), "desktop"));
@@ -404,7 +414,7 @@ int main(void) {
   df_edit e = {0};
   CHECK(archive);
   for (unsigned i = 1; i <= 8192; ++i)
-    CHECK(df_edit_set(&e, i, 1, df_int(i)));
+    CHECK(df_set(&e, i, 1, df_int(i)));
   CHECK(df_edit_apply(archive, &e) == DF_OK && df_database_close(db, &err) == DF_OK);
   db = df_database_open(path, DF_BUFFERED, 1 << 24, &err);
   if (df_host_enable(db, 1 << 20, &err) != DF_OK) {
@@ -414,11 +424,11 @@ int main(void) {
   df_store *a = df_namespace_open(db, "calendar", &err),
            *b = df_namespace_open(db, "desktop", &err);
   CHECK(a && b);
-  CHECK(df_edit_set(&e, 1, 1, df_string_z("initial")) && df_edit_set(&e, 1, 2, df_int(10)));
+  CHECK(df_set(&e, 1, 1, df_string_z("initial")) && df_set(&e, 1, 2, df_int(10)));
   CHECK(df_edit_apply(a, &e) == DF_OK);
-  CHECK(df_edit_set(&e, 1, 1, df_string_z("desktop")));
-  CHECK(df_edit_set(&e, 1, DF_LOCAL | 1, df_string_z("local")));
-  CHECK(df_edit_set(&e, 1, DF_TRANSIENT | 1, df_string_z("transient")));
+  CHECK(df_set(&e, 1, 1, df_string_z("desktop")));
+  CHECK(df_set(&e, 1, DF_LOCAL | 1, df_string_z("local")));
+  CHECK(df_set(&e, 1, DF_TRANSIENT | 1, df_string_z("transient")));
   CHECK(df_edit_apply(b, &e) == DF_OK);
   df_test_commit_failure(a);
   for (int i = 0; i < 2; ++i) {
@@ -439,7 +449,7 @@ int main(void) {
   for (unsigned i = 0; i < 100; ++i) {
     uint8_t block[98304] = {0};
     block[0] = i;
-    CHECK(df_edit_set(&e, 2, DF_TRANSIENT | 1, df_bytes_value(block, sizeof block)));
+    CHECK(df_set(&e, 2, DF_TRANSIENT | 1, df_bytes_value(block, sizeof block)));
     CHECK(df_edit_apply(b, &e) == DF_OK);
   }
   df_edit_free(&e);
@@ -456,12 +466,12 @@ int main(void) {
     if (recv(ctl[0], &b, 1, MSG_DONTWAIT) == 1) {
       if (access == DF_ACCESS_WRITE) {
         df_store *newer = df_namespace_open(db, "newer", &err);
-        CHECK(newer && df_edit_set(&e, 1, 2, df_int(87)) && df_edit_apply(newer, &e) == DF_OK);
+        CHECK(newer && df_set(&e, 1, 2, df_int(87)) && df_edit_apply(newer, &e) == DF_OK);
         access = DF_ACCESS_NONE;
       } else if (access == DF_ACCESS_NONE) {
         df_store *newer = df_namespace_find(db, "newer", &err);
         CHECK(newer && df_edit_delete(&e, 1) && df_edit_apply(newer, &e) == DF_OK);
-        CHECK(df_edit_set(&e, 1, 2, df_int(73)) && df_edit_apply(a, &e) == DF_OK);
+        CHECK(df_set(&e, 1, 2, df_int(73)) && df_edit_apply(a, &e) == DF_OK);
         access = DF_ACCESS_READ;
       } else
         access = DF_ACCESS_NONE;

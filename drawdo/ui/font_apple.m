@@ -16,7 +16,7 @@ static size_t used;
 static NSFont *lastFont;
 static ui_font lastStyle;
 
-ui_font_id ui_font_register(const void *bytes, size_t length) {
+ui_font_id drawdo_font_register(const void *bytes, size_t length) {
   if (!bytes || !length || length > FontBudget - used || lastID == UINT32_MAX) return 0;
   unsigned i = 0;
   while (i < FaceCount && faces[i].id) ++i;
@@ -34,7 +34,7 @@ ui_font_id ui_font_register(const void *bytes, size_t length) {
   used += length;
   return faces[i].id = ++lastID;
 }
-void ui_font_unregister(ui_font_id face) {
+void drawdo_font_unregister(ui_font_id face) {
   if (!face) return;
   for (unsigned i = 0; i < FaceCount; ++i) {
     if (faces[i].id != face) continue;
@@ -45,9 +45,9 @@ void ui_font_unregister(ui_font_id face) {
     return;
   }
 }
-void text_font_shutdown(void) {
+void drawdo_text_font_shutdown(void) {
   lastFont = nil;
-  for (unsigned i = 0; i < FaceCount; ++i) ui_font_unregister(faces[i].id);
+  for (unsigned i = 0; i < FaceCount; ++i) drawdo_font_unregister(faces[i].id);
 }
 static CGFontRef lookup(ui_font_id face) {
   if (face)
@@ -55,7 +55,7 @@ static CGFontRef lookup(ui_font_id face) {
       if (faces[i].id == face) return faces[i].font;
   return NULL;
 }
-bool text_font_normalize(ui_font *font) {
+bool drawdo_text_font_normalize(ui_font *font) {
   if (!(font->size > 0 && font->size <= 4096) || font->family > UI_FONT_MONOSPACE ||
       font->weight > 900 || font->weight % 100) return false;
   if (!lookup(font->face)) font->face = 0;
@@ -95,9 +95,9 @@ static NSFont *resolveFont(ui_font font) {
 static CGFloat advance(NSFont *face) {
   return [@"0" sizeWithAttributes:@{NSFontAttributeName:face}].width;
 }
-bool ui_font_measure(ui_font font, ui_font_metrics *out) {
+bool drawdo_font_measure(ui_font font, ui_font_metrics *out) {
   @autoreleasepool {
-    if (!out || !text_font_normalize(&font)) return false;
+    if (!out || !drawdo_text_font_normalize(&font)) return false;
     NSFont *face = resolveFont(font);
     if (!face) return false;
     *out = (ui_font_metrics){advance(face), [[NSLayoutManager new] defaultLineHeightForFont:face],
@@ -105,8 +105,8 @@ bool ui_font_measure(ui_font font, ui_font_metrics *out) {
     return true;
   }
 }
-NSDictionary *text_font_attributes(ui_font font, NSMutableParagraphStyle *style) {
-  if (!text_font_normalize(&font)) return nil;
+NSDictionary *drawdo_text_font_attributes(ui_font font, NSMutableParagraphStyle *style) {
+  if (!drawdo_text_font_normalize(&font)) return nil;
   NSFont *face = resolveFont(font);
   if (!face) return nil;
   if (font.family == UI_FONT_MONOSPACE) {

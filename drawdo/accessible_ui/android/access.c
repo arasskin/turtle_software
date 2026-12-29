@@ -26,7 +26,7 @@ static bool store_bounds(const access_snapshot *s) {
   return ok;
 }
 JNIEXPORT void JNICALL Java_dev_drawdo_accessibleui_Accessibility_install(JNIEnv *e, jobject self) {
-  native_install(e, &peer, self);
+  drawdo_native_install(e, &peer, self);
   jclass cls = (*e)->GetObjectClass(e, self);
   move_method = (*e)->GetMethodID(e, cls, "moveBounds", "(JFFFF)V");
   schedule_method = (*e)->GetMethodID(e, cls, "scheduleBounds", "()Z");
@@ -54,16 +54,16 @@ JNIEXPORT void JNICALL Java_dev_drawdo_accessibleui_Accessibility_applyBounds(JN
       break;
   }
 }
-bool platform_accessibility_bounds(const access_snapshot *s) {
+bool drawdo_platform_accessibility_bounds(const access_snapshot *s) {
   if (!store_bounds(s))
     return false;
   native_env j;
-  if (!native_acquire(&peer, &j))
+  if (!drawdo_native_acquire(&peer, &j))
     return false;
   bool ok = schedule_method &&
             (*j.e)->CallBooleanMethod(j.e, peer.object, schedule_method) == JNI_TRUE;
-  ok = native_checked(j.e) && ok;
-  native_release(&j);
+  ok = drawdo_native_checked(j.e) && ok;
+  drawdo_native_release(&j);
   return ok;
 }
 JNIEXPORT jboolean JNICALL Java_dev_drawdo_accessibleui_Accessibility_activate(JNIEnv *e,
@@ -72,24 +72,24 @@ JNIEXPORT jboolean JNICALL Java_dev_drawdo_accessibleui_Accessibility_activate(J
                                                                                jint action) {
   (void)e;
   (void)cls;
-  return platform_accessibility_send((uint64_t)key, (unsigned)action);
+  return drawdo_platform_accessibility_send((uint64_t)key, (unsigned)action);
 }
-bool platform_accessibility_set(const access_snapshot *s) {
+bool drawdo_platform_accessibility_set(const access_snapshot *s) {
   if (s->count > INT32_MAX / 4)
     return false;
   native_env j;
-  if (!native_acquire(&peer, &j))
+  if (!drawdo_native_acquire(&peer, &j))
     return false;
   JNIEnv *e = j.e;
   jsize count = (jsize)s->count;
-  jmethodID method = native_method(&j, &peer, "update", "([J[F[I[[B[[B)V");
+  jmethodID method = drawdo_native_method(&j, &peer, "update", "([J[F[I[[B[[B)V");
   jlongArray keys = (*e)->NewLongArray(e, count);
   jfloatArray rects = (*e)->NewFloatArray(e, count * 4);
   jintArray flags = (*e)->NewIntArray(e, count);
   jclass bytes = (*e)->FindClass(e, "[B");
   jobjectArray labels = bytes ? (*e)->NewObjectArray(e, count, bytes, NULL) : NULL;
   jobjectArray values = bytes ? (*e)->NewObjectArray(e, count, bytes, NULL) : NULL;
-  bool ok = native_checked(e) && method && keys && rects && flags && labels && values;
+  bool ok = drawdo_native_checked(e) && method && keys && rects && flags && labels && values;
   for (jsize i = 0; ok && i < count; i++) {
     const access_node *n = &s->nodes[i];
     jlong key = (jlong)n->id;
@@ -98,13 +98,13 @@ bool platform_accessibility_set(const access_snapshot *s) {
     (*e)->SetLongArrayRegion(e, keys, i, 1, &key);
     (*e)->SetIntArrayRegion(e, flags, i, 1, &f);
     (*e)->SetFloatArrayRegion(e, rects, i * 4, 4, r);
-    jbyteArray label = native_utf8(e, (const char *)s->strings.data + n->label);
-    jbyteArray value = native_utf8(e, (const char *)s->strings.data + n->value);
-    ok = native_checked(e) && label && value;
+    jbyteArray label = drawdo_native_utf8(e, (const char *)s->strings.data + n->label);
+    jbyteArray value = drawdo_native_utf8(e, (const char *)s->strings.data + n->value);
+    ok = drawdo_native_checked(e) && label && value;
     if (ok) {
       (*e)->SetObjectArrayElement(e, labels, i, label);
       (*e)->SetObjectArrayElement(e, values, i, value);
-      ok = native_checked(e);
+      ok = drawdo_native_checked(e);
     }
     if (label)
       (*e)->DeleteLocalRef(e, label);
@@ -115,8 +115,8 @@ bool platform_accessibility_set(const access_snapshot *s) {
     ok = store_bounds(s);
   if (ok) {
     (*e)->CallVoidMethod(e, peer.object, method, keys, rects, flags, labels, values);
-    ok = native_checked(e);
+    ok = drawdo_native_checked(e);
   }
-  native_release(&j);
+  drawdo_native_release(&j);
   return ok;
 }

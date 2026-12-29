@@ -4,6 +4,6 @@
 /* Synchronous UTF-8 text operations. Get only in response to a paste action.
  * No text returns an empty string; failure preserves out. Caller frees out.
  * Input must be valid UTF-8 without embedded NUL. Apple: main thread only. */
-bool clipboard_set(const char *utf8);
-bool clipboard_get(ct_bytes *out);
+bool drawdo_clipboard_set(const char *utf8);
+bool drawdo_clipboard_get(ct_bytes *out);
 #endif

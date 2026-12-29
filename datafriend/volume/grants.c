@@ -74,10 +74,10 @@ static bool put(df_permissions *p, df_edit *e, uint32_t sid, const char *name, d
     return !id || df_edit_delete(e, id);
   if (!id)
     id = df_edit_create(e, p->store);
-  return id && df_edit_set(e, id, SESSION, df_int(sid)) &&
-         df_edit_set(e, id, NAME, df_string_z(name)) &&
-         df_edit_set(e, id, READ_GRANT, df_bool(*name && access != DF_ACCESS_NONE)) &&
-         df_edit_set(e, id, WRITE_GRANT, df_bool(access == DF_ACCESS_WRITE));
+  return id && df_set(e, id, SESSION, df_int(sid)) &&
+         df_set(e, id, NAME, df_string_z(name)) &&
+         df_set(e, id, READ_GRANT, df_bool(*name && access != DF_ACCESS_NONE)) &&
+         df_set(e, id, WRITE_GRANT, df_bool(access == DF_ACCESS_WRITE));
 }
 bool df_grant(df_permissions *p, uint32_t sid, const char *name, df_access access) {
   df_access limit = df_session_access_limit(name);

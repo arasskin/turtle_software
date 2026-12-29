@@ -10,13 +10,13 @@ static size_t limit;
 static bool suppress, embedded, multiline, submitReturn, retain, finished;
 static void (*notify)(void);
 
-void editor_apple_init(void *handle) { window = (__bridge NSWindow *)handle; }
-void editor_native_notify(void (*wake)(void)) { notify = wake; }
-void editor_macos_focus(void) {
+void drawdo_editor_apple_init(void *handle) { window = (__bridge NSWindow *)handle; }
+void drawdo_editor_native_notify(void (*wake)(void)) { notify = wake; }
+void drawdo_editor_macos_focus(void) {
   if (view && !finished)
     [window makeFirstResponder:view];
 }
-void editor_macos_limit(size_t bytes) { limit = bytes; }
+void drawdo_editor_macos_limit(size_t bytes) { limit = bytes; }
 
 static void publish(unsigned flags) {
   if (suppress || !view || finished)
@@ -104,7 +104,7 @@ static NSColor *rgba(uint32_t c) {
                               blue:((c >> 8) & 255) / 255.0
                              alpha:(c & 255) / 255.0];
 }
-bool platform_editor_layout(uint64_t generation, editor_rect r) {
+bool drawdo_platform_editor_layout(uint64_t generation, editor_rect r) {
   if (!view || generation != token || !window)
     return false;
   NSView *root = window.contentView;
@@ -113,7 +113,7 @@ bool platform_editor_layout(uint64_t generation, editor_rect r) {
   box.frame = NSMakeRect(r.x / scale, y, r.w / scale, r.h / scale);
   return true;
 }
-bool platform_editor_open(uint64_t generation, const char *s, editor_options o) {
+bool drawdo_platform_editor_open(uint64_t generation, const char *s, editor_options o) {
   if (!window.contentView || !s || o.axis_y != 0 || o.axis_x < 0)
     return false;
   NSString *text = [NSString stringWithUTF8String:s];
@@ -163,7 +163,7 @@ bool platform_editor_open(uint64_t generation, const char *s, editor_options o) 
     [view setAccessibilityLabel:@(o.label)];
   box.documentView = view;
   [window.contentView addSubview:box];
-  platform_editor_layout(token, o.bounds);
+  drawdo_platform_editor_layout(token, o.bounds);
   NSUInteger index = text.length;
   if (o.place_at_point) {
     CGFloat scale = window.backingScaleFactor;
@@ -178,18 +178,18 @@ bool platform_editor_open(uint64_t generation, const char *s, editor_options o) 
     delegate = [DrawDoMacEditor new];
   view.delegate = delegate;
   if (!embedded)
-    editor_macos_focus();
+    drawdo_editor_macos_focus();
   publish(0);
   return true;
 }
-bool platform_editor_poll(editor_snapshot *out) {
+bool drawdo_platform_editor_poll(editor_snapshot *out) {
   if (!pending.revision)
     return false;
   *out = pending;
   pending = (editor_snapshot){0};
   return true;
 }
-bool platform_editor_set(uint64_t generation, uint64_t expected, const char *s, size_t anchor, size_t caret) {
+bool drawdo_platform_editor_set(uint64_t generation, uint64_t expected, const char *s, size_t anchor, size_t caret) {
   if (!view || generation != token || finished)
     return false;
   if (revision != expected || view.hasMarkedText) {
@@ -210,11 +210,11 @@ bool platform_editor_set(uint64_t generation, uint64_t expected, const char *s, 
   publish(EDITOR_ACK);
   return true;
 }
-void platform_editor_submit(uint64_t generation) {
+void drawdo_platform_editor_submit(uint64_t generation) {
   if (generation == token)
     finish(false);
 }
-void platform_editor_close(uint64_t generation) {
+void drawdo_platform_editor_close(uint64_t generation) {
   if (generation != token)
     return;
   detach();

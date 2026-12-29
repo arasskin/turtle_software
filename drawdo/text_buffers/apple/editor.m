@@ -7,13 +7,13 @@
 @implementation TracedTextView
 - (void)layoutSubviews {
   [super layoutSubviews];
-  text_trace_record(text_trace_tag(self.text.UTF8String ?: ""), TEXT_TRACE_DRAW,
-                    text_trace_clock());
+  drawdo_text_trace_record(drawdo_text_trace_tag(self.text.UTF8String ?: ""), TEXT_TRACE_DRAW,
+                    drawdo_text_trace_clock());
 }
 @end
 #endif
 static __weak UIWindow *editor_window;
-void editor_apple_init(void *window) { editor_window = (__bridge UIWindow *)window; }
+void drawdo_editor_apple_init(void *window) { editor_window = (__bridge UIWindow *)window; }
 static UITextField *field;
 static UITextView *multiline_field;
 static uint64_t token, revision;
@@ -22,7 +22,7 @@ static bool suppress, live, embedded, retain_on_submit, retained;
 static editor_snapshot mailbox;
 static bool present;
 static void (*notify)(void);
-void editor_native_notify(void (*wake)(void)) { notify = wake; }
+void drawdo_editor_native_notify(void (*wake)(void)) { notify = wake; }
 static id<UITextInput> input(void) {
   return field ? (id<UITextInput>)field : (id<UITextInput>)multiline_field;
 }
@@ -166,7 +166,7 @@ static void position_editor(UIView *view, editor_rect r) {
   view.bounds = local;
   view.layer.position = rect.origin;
 }
-bool platform_editor_open(uint64_t generation, const char *text, editor_options o) {
+bool drawdo_platform_editor_open(uint64_t generation, const char *text, editor_options o) {
   close_control(true);
   UIWindow *window = editor_window;
   if (!window)
@@ -273,7 +273,7 @@ bool platform_editor_open(uint64_t generation, const char *text, editor_options 
   publish(0);
   return true;
 }
-bool platform_editor_poll(editor_snapshot *out) {
+bool drawdo_platform_editor_poll(editor_snapshot *out) {
   if (!present)
     return false;
   *out = mailbox;
@@ -281,18 +281,18 @@ bool platform_editor_poll(editor_snapshot *out) {
   present = false;
   return true;
 }
-bool platform_editor_set(uint64_t generation, uint64_t expected, const char *text, size_t anchor,
+bool drawdo_platform_editor_set(uint64_t generation, uint64_t expected, const char *text, size_t anchor,
                          size_t caret) {
 #ifdef TEXT_BUFFERS_TRACE
-  uint32_t trace_tag = text_trace_tag(text);
-  text_trace_record(trace_tag, TEXT_TRACE_NATIVE_BEGIN, text_trace_clock());
+  uint32_t trace_tag = drawdo_text_trace_tag(text);
+  drawdo_text_trace_record(trace_tag, TEXT_TRACE_NATIVE_BEGIN, drawdo_text_trace_clock());
 #endif
   id<UITextInput> control = input();
   if (!control || generation != token)
     return false;
   if (expected != revision || control.markedTextRange) {
 #ifdef TEXT_BUFFERS_TRACE
-    text_trace_record(trace_tag, TEXT_TRACE_REJECTED, text_trace_clock());
+    drawdo_text_trace_record(trace_tag, TEXT_TRACE_REJECTED, drawdo_text_trace_clock());
 #endif
     publish(EDITOR_ACK | EDITOR_REJECTED);
     return true;
@@ -347,22 +347,22 @@ bool platform_editor_set(uint64_t generation, uint64_t expected, const char *tex
   }
   suppress = false;
 #ifdef TEXT_BUFFERS_TRACE
-  text_trace_record(trace_tag, TEXT_TRACE_NATIVE_SET, text_trace_clock());
+  drawdo_text_trace_record(trace_tag, TEXT_TRACE_NATIVE_SET, drawdo_text_trace_clock());
 #endif
   publish(EDITOR_ACK);
   return true;
 }
-bool platform_editor_layout(uint64_t generation, editor_rect r) {
+bool drawdo_platform_editor_layout(uint64_t generation, editor_rect r) {
   if (!input() || generation != token)
     return false;
   position_editor(field ? (UIView *)field : multiline_field, r);
   return true;
 }
-void platform_editor_submit(uint64_t generation) {
+void drawdo_platform_editor_submit(uint64_t generation) {
   if (generation == token)
     close_control(false);
 }
-void platform_editor_close(uint64_t generation) {
+void drawdo_platform_editor_close(uint64_t generation) {
   if (generation == token)
     close_control(true);
 }

@@ -1,5 +1,6 @@
 #ifndef DRAWDO_UI_SETTINGS_H
 #define DRAWDO_UI_SETTINGS_H
+#include "ids.h"
 #include "datafriend/spaces.h"
 #include <math.h>
 
@@ -19,7 +20,7 @@ typedef struct {
   ui_setting_value min, max;
 } ui_setting_args;
 
-static inline bool ui_setting_accepts(const ui_setting_args *b, ui_setting_value v) {
+static inline bool drawdo_setting_accepts(const ui_setting_args *b, ui_setting_value v) {
   switch (b->attribute->type) {
     case df_integer_value:
       return !v.text && !v.real && !v.boolean &&
@@ -35,16 +36,16 @@ static inline bool ui_setting_accepts(const ui_setting_args *b, ui_setting_value
   }
 }
 
-static inline bool ui_setting_valid(const ui_setting_args *b) {
-  if (!b || !df_field_key(b->attribute) || b->attribute->store ||
-      !ui_setting_accepts(b,b->initial)) return false;
-  if (b->bounded) return ui_setting_accepts(b,b->min) && ui_setting_accepts(b,b->max);
+static inline bool drawdo_setting_valid(const ui_setting_args *b) {
+  if (!b || !df_attribute_key(b->attribute) || b->attribute->store ||
+      !drawdo_setting_accepts(b,b->initial)) return false;
+  if (b->bounded) return drawdo_setting_accepts(b,b->min) && drawdo_setting_accepts(b,b->max);
   return !b->min.integer && !b->min.real && !b->min.text && !b->min.boolean &&
          !b->max.integer && !b->max.real && !b->max.text && !b->max.boolean;
 }
 
 // Only store/view text is borrowed here. A stale override leaves the raw fact intact.
-static inline ui_setting_value ui_setting_resolve(const ui_setting_args *b, df_value raw) {
+static inline ui_setting_value drawdo_setting_resolve(const ui_setting_args *b, df_value raw) {
   ui_setting_value value = {0};
   switch (b->attribute->type) {
     case df_integer_value:
@@ -62,10 +63,10 @@ static inline ui_setting_value ui_setting_resolve(const ui_setting_args *b, df_v
       break;
     default: return b->initial;
   }
-  return ui_setting_accepts(b,value) ? value : b->initial;
+  return drawdo_setting_accepts(b,value) ? value : b->initial;
 }
 
-static inline bool ui_setting_allows(const ui_setting_args *b, df_value raw) {
+static inline bool drawdo_setting_allows(const ui_setting_args *b, df_value raw) {
   if (!b || df_value_type(raw) != b->attribute->type) return false;
   ui_setting_value v = {0};
   switch (b->attribute->type) {
@@ -75,6 +76,6 @@ static inline bool ui_setting_allows(const ui_setting_args *b, df_value raw) {
     case df_text_value: return !b->bounded && df_text_without_nul(raw);
     default: return false;
   }
-  return ui_setting_accepts(b,v);
+  return drawdo_setting_accepts(b,v);
 }
 #endif

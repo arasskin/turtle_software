@@ -3,14 +3,14 @@
 #include <string.h>
 static native_peer peer;
 JNIEXPORT void JNICALL Java_dev_drawdo_textbuffers_TextEditor_install(JNIEnv *e, jobject self) {
-  native_install(e, &peer, self);
+  drawdo_native_install(e, &peer, self);
 }
 #include <pthread.h>
 static pthread_mutex_t mailbox_lock = PTHREAD_MUTEX_INITIALIZER;
 static editor_snapshot mailbox;
 static bool present;
 static void (*notify)(void);
-void editor_native_notify(void (*wake)(void)) {
+void drawdo_editor_native_notify(void (*wake)(void)) {
   pthread_mutex_lock(&mailbox_lock);
   notify = wake;
   pthread_mutex_unlock(&mailbox_lock);
@@ -24,7 +24,7 @@ JNIEXPORT void JNICALL Java_dev_drawdo_textbuffers_TextEditor_finishEditor(
   if (n < 0 || !ct_array_reserve(&next.text.data, &next.text.capacity, (size_t)n + 1, 1))
     return;
   (*e)->GetByteArrayRegion(e, bytes, 0, n, (jbyte *)next.text.data);
-  if (!native_checked(e)) {
+  if (!drawdo_native_checked(e)) {
     ct_bytes_free(&next.text);
     return;
   }
@@ -47,7 +47,7 @@ JNIEXPORT void JNICALL Java_dev_drawdo_textbuffers_TextEditor_finishEditor(
     notify();
   pthread_mutex_unlock(&mailbox_lock);
 }
-bool platform_editor_poll(editor_snapshot *out) {
+bool drawdo_platform_editor_poll(editor_snapshot *out) {
   pthread_mutex_lock(&mailbox_lock);
   bool found = present;
   if (found) {
@@ -67,15 +67,15 @@ static jbyteArray utf8(JNIEnv *e, const char *text) {
     (*e)->SetByteArrayRegion(e, bytes, 0, (jsize)n, (const jbyte *)text);
   return bytes;
 }
-bool platform_editor_open(uint64_t id, const char *text, editor_options o) {
+bool drawdo_platform_editor_open(uint64_t id, const char *text, editor_options o) {
   native_env j;
-  if (!native_acquire(&peer, &j))
+  if (!drawdo_native_acquire(&peer, &j))
     return false;
   JNIEnv *e = j.e;
   jclass cls = (*e)->GetObjectClass(e, peer.object);
   jmethodID method = cls ? (*e)->GetMethodID(e, cls, "openEditor", "(J[BIIIIFIIZZ[BZFFZZFFZZ)V") : NULL;
   jbyteArray bytes = utf8(e, text), label = utf8(e, o.label ? o.label : "Text");
-  bool ok = native_checked(e) && method && bytes && label;
+  bool ok = drawdo_native_checked(e) && method && bytes && label;
   if (ok) {
     (*e)->CallVoidMethod(e, peer.object, method, (jlong)id, bytes, (jint)o.bounds.x,
                          (jint)o.bounds.y, (jint)o.bounds.w, (jint)o.bounds.h,
@@ -85,62 +85,62 @@ bool platform_editor_open(uint64_t id, const char *text, editor_options o) {
                          (jboolean)o.retain_on_submit, (jfloat)o.axis_x, (jfloat)o.axis_y,
                          (jboolean)(o.font_name && !strcmp(o.font_name, "Dekko")),
                          (jboolean)o.centered);
-    ok = native_checked(e);
+    ok = drawdo_native_checked(e);
   }
-  native_release(&j);
+  drawdo_native_release(&j);
   return ok;
 }
-bool platform_editor_set(uint64_t id, uint64_t expected, const char *text, size_t anchor,
+bool drawdo_platform_editor_set(uint64_t id, uint64_t expected, const char *text, size_t anchor,
                          size_t caret) {
   if (anchor > INT32_MAX || caret > INT32_MAX)
     return false;
   native_env j;
-  if (!native_acquire(&peer, &j))
+  if (!drawdo_native_acquire(&peer, &j))
     return false;
   JNIEnv *e = j.e;
   jclass cls = (*e)->GetObjectClass(e, peer.object);
   jmethodID method = cls ? (*e)->GetMethodID(e, cls, "updateEditor", "(JJ[BII)V") : NULL;
   jbyteArray bytes = utf8(e, text);
-  bool ok = native_checked(e) && method && bytes;
+  bool ok = drawdo_native_checked(e) && method && bytes;
   if (ok) {
     (*e)->CallVoidMethod(e, peer.object, method, (jlong)id, (jlong)expected, bytes, (jint)anchor,
                          (jint)caret);
-    ok = native_checked(e);
+    ok = drawdo_native_checked(e);
   }
-  native_release(&j);
+  drawdo_native_release(&j);
   return ok;
 }
-bool platform_editor_layout(uint64_t id, editor_rect r) {
+bool drawdo_platform_editor_layout(uint64_t id, editor_rect r) {
   native_env j;
-  if (!native_acquire(&peer, &j))
+  if (!drawdo_native_acquire(&peer, &j))
     return false;
   JNIEnv *e = j.e;
   jclass cls = (*e)->GetObjectClass(e, peer.object);
   jmethodID method = cls ? (*e)->GetMethodID(e, cls, "layoutEditor", "(JIIII)V") : NULL;
-  bool ok = native_checked(e) && method;
+  bool ok = drawdo_native_checked(e) && method;
   if (ok) {
     (*e)->CallVoidMethod(e, peer.object, method, (jlong)id, (jint)r.x, (jint)r.y, (jint)r.w,
                          (jint)r.h);
-    ok = native_checked(e);
+    ok = drawdo_native_checked(e);
   }
-  native_release(&j);
+  drawdo_native_release(&j);
   return ok;
 }
 static void finish_editor(uint64_t id, const char *method_name) {
   native_env j;
-  if (!native_acquire(&peer, &j))
+  if (!drawdo_native_acquire(&peer, &j))
     return;
   JNIEnv *e = j.e;
   jclass cls = (*e)->GetObjectClass(e, peer.object);
   jmethodID method = cls ? (*e)->GetMethodID(e, cls, method_name, "(J)V") : NULL;
-  if (native_checked(e) && method) {
+  if (drawdo_native_checked(e) && method) {
     (*e)->CallVoidMethod(e, peer.object, method, (jlong)id);
-    native_checked(e);
+    drawdo_native_checked(e);
   }
-  native_release(&j);
+  drawdo_native_release(&j);
 }
-void platform_editor_submit(uint64_t id) { finish_editor(id, "submitEditor"); }
-void platform_editor_close(uint64_t id) { finish_editor(id, "cancelEditor"); }
+void drawdo_platform_editor_submit(uint64_t id) { finish_editor(id, "submitEditor"); }
+void drawdo_platform_editor_close(uint64_t id) { finish_editor(id, "cancelEditor"); }
 
 #ifdef TEXT_BUFFERS_TRACE
 #include "text_buffers/trace.h"
@@ -160,7 +160,7 @@ JNIEXPORT void JNICALL Java_dev_drawdo_textbuffers_TextEditor_trace(JNIEnv *e, j
   (void)e;
   (void)c;
 #ifdef TEXT_BUFFERS_TRACE
-  text_trace_record((uint32_t)tag, (unsigned)stage, (uint64_t)ns);
+  drawdo_text_trace_record((uint32_t)tag, (unsigned)stage, (uint64_t)ns);
 #else
   (void)tag;
   (void)stage;

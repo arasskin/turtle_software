@@ -13,7 +13,7 @@ typedef struct native_env {
   JNIEnv *e;
   bool attached, frame;
 } native_env;
-static inline bool native_checked(JNIEnv *e) {
+static inline bool drawdo_native_checked(JNIEnv *e) {
   if (!(*e)->ExceptionCheck(e))
     return true;
   (*e)->ExceptionDescribe(e);
@@ -21,19 +21,19 @@ static inline bool native_checked(JNIEnv *e) {
   return false;
 }
 /* Install before starting the app loop; dispose after stopping it. */
-static inline void native_install(JNIEnv *e, native_peer *p, jobject object) {
+static inline void drawdo_native_install(JNIEnv *e, native_peer *p, jobject object) {
   if (p->object)
     (*e)->DeleteGlobalRef(e, p->object);
   (*e)->GetJavaVM(e, &p->vm);
   p->object = (*e)->NewGlobalRef(e, object);
 }
-static inline void native_release(native_env *j) {
+static inline void drawdo_native_release(native_env *j) {
   if (j->frame)
     (*j->e)->PopLocalFrame(j->e, NULL);
   if (j->attached)
     (*j->vm)->DetachCurrentThread(j->vm);
 }
-static inline bool native_acquire(native_peer *p, native_env *j) {
+static inline bool drawdo_native_acquire(native_peer *p, native_env *j) {
   memset(j, 0, sizeof(*j));
   if (!p->object)
     return false;
@@ -44,19 +44,19 @@ static inline bool native_acquire(native_peer *p, native_env *j) {
     j->attached = true;
   }
   if ((*j->e)->PushLocalFrame(j->e, 16) != JNI_OK) {
-    native_checked(j->e);
-    native_release(j);
+    drawdo_native_checked(j->e);
+    drawdo_native_release(j);
     return false;
   }
   j->frame = true;
   return true;
 }
-static inline jmethodID native_method(native_env *j, native_peer *p, const char *name,
+static inline jmethodID drawdo_native_method(native_env *j, native_peer *p, const char *name,
                                       const char *signature) {
   jclass cls = (*j->e)->GetObjectClass(j->e, p->object);
   return cls ? (*j->e)->GetMethodID(j->e, cls, name, signature) : NULL;
 }
-static inline jbyteArray native_utf8(JNIEnv *e, const char *s) {
+static inline jbyteArray drawdo_native_utf8(JNIEnv *e, const char *s) {
   size_t n = strlen(s);
   if (n > INT32_MAX)
     return NULL;

@@ -15,7 +15,7 @@ enum {
 };
 static void set(df_store *s, unsigned entity, unsigned attr, df_value value) {
   df_edit e = {0};
-  assert(df_edit_set(&e, entity, attr, value) && df_edit_apply(s, &e) == DF_OK);
+  assert(df_set(&e, entity, attr, value) && df_edit_apply(s, &e) == DF_OK);
   df_edit_free(&e);
 }
 static df_store *sampleStore(char *dir) {

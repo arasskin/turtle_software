@@ -48,7 +48,7 @@ static void count(void *p, df_view *v) {
   c->added = df_watch_entity(c->s, 1, &a, 1, (df_closure){0});
   CHECK(c->added);
   df_edit e = {0};
-  CHECK(df_edit_set(&e, 1, a, df_int(999)));
+  CHECK(df_set(&e, 1, a, df_int(999)));
   CHECK(df_edit_apply(c->s, &e) == DF_OK);
   CHECK(number(c->s, 1, a) == 999);
   df_edit_free(&e);
@@ -85,17 +85,17 @@ static void opaque_values(void) {
   df_buffer err = {0};
   df_store *s = df_store_open(&opts, &err);
   df_edit e = {0};
-  CHECK(s && df_edit_set(&e, 1, 1, df_bytes_value(bytes, sizeof bytes)));
+  CHECK(s && df_set(&e, 1, 1, df_bytes_value(bytes, sizeof bytes)));
   CHECK(df_edit_apply(s, &e) == DF_OK);
   df_value value;
   CHECK(df_store_get(s, 1, 1, &value) == DF_OK && df_value_type(value) == df_binary);
   df_match m = {df_entity(1), 1, value, true};
   df_view *snapshot = df_query_once(s, (df_query_spec){&m, 1, false});
   CHECK(snapshot && df_view_size(snapshot) == 1);
-  CHECK(df_edit_set(&e, 2, 1, value) && df_edit_retract(&e, 1, 1, value));
+  CHECK(df_set(&e, 2, 1, value) && df_edit_retract(&e, 1, 1, value));
   CHECK(df_edit_apply(s, &e) == DF_OK && df_store_get(s, 1, 1, &value) == DF_ABSENT);
   CHECK(df_view_get(snapshot, 1, 1, &value) == DF_OK);
-  CHECK(df_edit_set(&e, 3, 1, value));
+  CHECK(df_set(&e, 3, 1, value));
   df_view_release(snapshot);
   CHECK(df_edit_apply(s, &e) == DF_OK);
   for (unsigned row = 2; row <= 3; ++row) {
@@ -104,10 +104,10 @@ static void opaque_values(void) {
   }
   /* Unknown codecs must survive forwarding without typed interpretation. */
   const uint8_t custom[] = {91, 0, 2, 8};
-  CHECK(df_edit_set(&e, 1, 1, df_encoded(custom, sizeof custom)));
+  CHECK(df_set(&e, 1, 1, df_encoded(custom, sizeof custom)));
   CHECK(df_edit_apply(s, &e) == DF_OK && df_store_get(s, 1, 1, &value) == DF_OK);
   CHECK(!df_value_type(value) && df_read(value, 0, buf, 1) == DF_ERROR);
-  CHECK(df_edit_set(&e, 2, 1, value) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 2, 1, value) && df_edit_apply(s, &e) == DF_OK);
   CHECK(df_store_get(s, 2, 1, &value) == DF_OK);
   df_slice wire = df_borrow_encoded(value);
   CHECK(wire.size == sizeof custom && !memcmp(wire.data, custom, sizeof custom));
@@ -132,22 +132,22 @@ static void reverse_index(void) {
   df_buffer error = {0};
   df_store *s = df_store_open(&opts, &error);
   df_edit e = {0};
-  CHECK(s && df_edit_set(&e, 0, DF_ATTR_ORDER, df_int(7)));
+  CHECK(s && df_set(&e, 0, DF_ATTR_ORDER, df_int(7)));
   CHECK(df_edit_apply(s, &e) == DF_OK);
   check_sevens(s, true, false);
-  CHECK(df_edit_set(&e, UINT32_MAX, DF_ATTR_ORDER, df_int(7)));
+  CHECK(df_set(&e, UINT32_MAX, DF_ATTR_ORDER, df_int(7)));
   CHECK(df_edit_apply(s, &e) == DF_OK);
   check_sevens(s, true, true);
-  CHECK(df_edit_set(&e, 0, DF_ATTR_ORDER, df_int(8)));
+  CHECK(df_set(&e, 0, DF_ATTR_ORDER, df_int(8)));
   CHECK(df_edit_apply(s, &e) == DF_OK);
   check_sevens(s, false, true);
-  CHECK(df_edit_set(&e, 0, DF_ATTR_ORDER, df_int(7)));
+  CHECK(df_set(&e, 0, DF_ATTR_ORDER, df_int(7)));
   CHECK(df_edit_apply(s, &e) == DF_OK);
   check_sevens(s, true, true);
-  CHECK(df_edit_unset(&e, UINT32_MAX, DF_ATTR_ORDER));
+  CHECK(df_unset(&e, UINT32_MAX, DF_ATTR_ORDER));
   CHECK(df_edit_apply(s, &e) == DF_OK);
   check_sevens(s, true, false);
-  CHECK(df_edit_unset(&e, 0, DF_ATTR_ORDER));
+  CHECK(df_unset(&e, 0, DF_ATTR_ORDER));
   CHECK(df_edit_apply(s, &e) == DF_OK);
   check_sevens(s, false, false);
   df_edit_free(&e);
@@ -163,7 +163,7 @@ static void local_batches(void) {
   df_edit e = {0};
   const uint32_t y = DF_LOCAL | 1, link = DF_TRANSIENT | 2;
   df_store *s = df_store_open_scoped(&opts, &err);
-  CHECK(s && df_edit_set(&e, 100, DF_ATTR_TITLE, df_string_z("last")));
+  CHECK(s && df_set(&e, 100, DF_ATTR_TITLE, df_string_z("last")));
   CHECK(df_edit_apply(s, &e) == DF_OK);
   context c = {.s = s};
   df_match rows[] = {{df_var(0), y, df_var(1), true}};
@@ -172,7 +172,7 @@ static void local_batches(void) {
   uint64_t tx = df_test_transaction_id(s), revision = df_revision(s);
   CHECK(df_local_batch_begin(s) == DF_OK && df_local_batch_begin(s) == DF_ERROR);
   for (uint32_t i = 1; i <= 100; ++i) {
-    CHECK(df_edit_set(&e, i, y, df_int(i * 10)) && df_edit_apply(s, &e) == DF_OK);
+    CHECK(df_set(&e, i, y, df_int(i * 10)) && df_edit_apply(s, &e) == DF_OK);
     CHECK(c.calls == i + 1 && df_view_size(w->result) == i && number(s, i, y) == i * 10);
     CHECK(df_test_transaction_id(s) == tx);
   }
@@ -182,8 +182,8 @@ static void local_batches(void) {
   CHECK(df_test_transaction_id(s) == tx);
   /* A failed storage commit has to undo every published row in this pass. */
   CHECK(df_local_batch_begin(s) == DF_OK);
-  CHECK(df_edit_unset(&e, 2, y) && df_edit_apply(s, &e) == DF_OK);
-  CHECK(df_edit_set(&e, 1, y, df_int(999)) && df_edit_set(&e, 1, link, df_int(5)));
+  CHECK(df_unset(&e, 2, y) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 1, y, df_int(999)) && df_set(&e, 1, link, df_int(5)));
   CHECK(df_edit_apply(s, &e) == DF_OK && df_view_size(w->result) == 99);
   df_test_commit_failure(s);
   CHECK(df_local_batch_end(s) == DF_ERROR && df_test_transaction_id(s) == tx);
@@ -192,12 +192,12 @@ static void local_batches(void) {
   /* A shared edit from a callback must be able to acquire the writer. */
   CHECK(df_local_batch_begin(s) == DF_OK);
   c.mutate = true;
-  CHECK(df_edit_set(&e, 1, y, df_int(11)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 1, y, df_int(11)) && df_edit_apply(s, &e) == DF_OK);
   tx += 2;
   CHECK(df_test_transaction_id(s) == tx && df_revision(s) == revision + 1);
-  CHECK(df_edit_set(&e, 2, y, df_int(22)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 2, y, df_int(22)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(df_store_flush(s) == DF_OK && df_test_transaction_id(s) == ++tx);
-  CHECK(df_edit_set(&e, 3, y, df_int(33)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 3, y, df_int(33)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(df_local_batch_end(s) == DF_OK && df_test_transaction_id(s) == ++tx);
   df_watch_remove(s, &w);
   df_watch_remove(s, &c.added);
@@ -224,28 +224,28 @@ static void large_values(void) {
 
   /* The high bits are ordinary attribute IDs in an unscoped store. */
   df_store *s = df_store_open(&opts, &err);
-  CHECK(s && df_edit_set(&e, 1, local, df_bytes_value(data, published + 1)));
+  CHECK(s && df_set(&e, 1, local, df_bytes_value(data, published + 1)));
   CHECK(df_edit_apply(s, &e) == DF_ERROR && df_store_get(s, 1, local, &encoded) == DF_ABSENT);
   CHECK(df_store_close(s, &err) == DF_OK);
 
   s = df_store_open_scoped(&opts, &err);
-  CHECK(s && df_edit_set(&e, 1, local, df_bytes_value(data, max)));
-  CHECK(df_edit_set(&e, 1, temp, df_string((char *)data, 432000)));
+  CHECK(s && df_set(&e, 1, local, df_bytes_value(data, max)));
+  CHECK(df_set(&e, 1, temp, df_string((char *)data, 432000)));
   CHECK(df_edit_apply(s, &e) == DF_OK && df_revision(s) == 0);
   df_match m = {df_entity(1), temp, df_string((char *)data, 432000), true};
   df_view *view = df_query_once(s, (df_query_spec){&m, 1, false});
   CHECK(view && df_view_size(view) == 1);
   df_view_release(view);
-  CHECK(!df_edit_set(&e, 1, local, df_bytes_value(data, 1u << 24)));
+  CHECK(!df_set(&e, 1, local, df_bytes_value(data, 1u << 24)));
   CHECK(df_edit_apply(s, &e) == DF_ERROR);
-  CHECK(!df_edit_set(&e, 1, local, df_bytes_value(data, max + 1)));
+  CHECK(!df_set(&e, 1, local, df_bytes_value(data, max + 1)));
   CHECK(df_edit_apply(s, &e) == DF_ERROR);
-  CHECK(df_edit_set(&e, 1, 1, df_bytes_value(data, published)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 1, 1, df_bytes_value(data, published)) && df_edit_apply(s, &e) == DF_OK);
   uint32_t attrs[] = {1, DF_PRESENCE | 1};
   for (unsigned i = 0; i < 2; ++i) {
-    CHECK(df_edit_unset(&e, 1, local));
+    CHECK(df_unset(&e, 1, local));
     /* Only the destination knows the resolved policy. */
-    CHECK(df_edit_set(&e, 1, attrs[i], df_bytes_value(data, published + 1)));
+    CHECK(df_set(&e, 1, attrs[i], df_bytes_value(data, published + 1)));
     CHECK(df_edit_apply(s, &e) == DF_ERROR && df_revision(s) == 1);
   }
   CHECK(df_store_close(s, &err) == DF_OK);
@@ -268,7 +268,7 @@ static void scoped_facts(void) {
   df_edit e = {0};
   const uint32_t width = DF_LOCAL | 1, scroll = DF_TRANSIENT | 1;
   df_store *s = df_store_open(&opts, &err);
-  CHECK(s && !df_store_is_scoped(s) && df_edit_set(&e, 1, DF_ATTR_TITLE, df_string_z("existing")));
+  CHECK(s && !df_store_is_scoped(s) && df_set(&e, 1, DF_ATTR_TITLE, df_string_z("existing")));
   CHECK(df_edit_apply(s, &e) == DF_OK && df_store_close(s, &err) == DF_OK);
   s = df_store_open_scoped(&opts, &err);
   CHECK(s && df_store_is_scoped(s) && !strcmp(df_store_text_z(s, 1, DF_ATTR_TITLE), "existing"));
@@ -278,27 +278,27 @@ static void scoped_facts(void) {
                         {df_entity(1), DF_ATTR_TITLE, df_var(2), true}};
   df_watch *w = df_watch_query(s, (df_query_spec){matches, 3, false}, (df_closure){count, &c});
   CHECK(w && c.calls == 1);
-  CHECK(df_edit_set(&e, 0, width, df_int(380)) && df_edit_set(&e, 0, scroll, df_int(2)));
+  CHECK(df_set(&e, 0, width, df_int(380)) && df_set(&e, 0, scroll, df_int(2)));
   CHECK(df_edit_apply(s, &e) == DF_OK && c.calls == 2 && df_view_size(w->result) == 3 &&
         df_revision(s) == 0);
-  CHECK(df_edit_set(&e, 0, scroll, df_int(3)));
+  CHECK(df_set(&e, 0, scroll, df_int(3)));
   CHECK(df_edit_apply(s, &e) == DF_OK && c.calls == 3 && df_revision(s) == 0);
-  CHECK(df_edit_set(&e, 0, scroll, df_int(4)) && df_edit_set(&e, 0, width, df_int(420)) &&
-        df_edit_set(&e, 1, DF_ATTR_TITLE, df_string_z("mixed")));
+  CHECK(df_set(&e, 0, scroll, df_int(4)) && df_set(&e, 0, width, df_int(420)) &&
+        df_set(&e, 1, DF_ATTR_TITLE, df_string_z("mixed")));
   df_test_commit_failure(s);
   CHECK(df_edit_apply(s, &e) == DF_ERROR);
   CHECK(number(s, 0, scroll) == 3 && number(s, 0, width) == 380 &&
         !strcmp(df_view_text_z(w->result, 1, DF_ATTR_TITLE), "existing"));
-  CHECK(df_edit_set(&e, 0, scroll, df_int(4)) && df_edit_set(&e, 0, width, df_int(420)) &&
-        df_edit_set(&e, 1, DF_ATTR_TITLE, df_string_z("mixed")));
+  CHECK(df_set(&e, 0, scroll, df_int(4)) && df_set(&e, 0, width, df_int(420)) &&
+        df_set(&e, 1, DF_ATTR_TITLE, df_string_z("mixed")));
   CHECK(df_edit_apply(s, &e) == DF_OK && df_revision(s) == 1 && number(s, 0, scroll) == 4);
-  CHECK(df_edit_set(&e, 1, DF_SCOPE_MASK | 1, df_int(8)) && df_edit_apply(s, &e) == DF_ERROR);
+  CHECK(df_set(&e, 1, DF_SCOPE_MASK | 1, df_int(8)) && df_edit_apply(s, &e) == DF_ERROR);
   df_watch_remove(s, &w);
   CHECK(df_store_close(s, &err) == DF_OK);
   s = df_store_open(&opts, &err);
   df_value v;
   CHECK(s && number(s, 0, width) == 420 && df_store_get(s, 0, scroll, &v) == DF_ABSENT);
-  CHECK(df_edit_set(&e, 0, scroll, df_int(2)) && df_edit_delete(&e, 0));
+  CHECK(df_set(&e, 0, scroll, df_int(2)) && df_edit_delete(&e, 0));
   CHECK(df_edit_apply(s, &e) == DF_OK && df_store_get(s, 0, width, &v) == DF_ABSENT &&
         df_store_get(s, 0, scroll, &v) == DF_ABSENT);
   CHECK(df_store_close(s, &err) == DF_OK);
@@ -310,7 +310,7 @@ static void scoped_facts(void) {
   CHECK(mkdtemp(legacy));
   opts.directory = legacy;
   s = df_store_open(&opts, &err);
-  CHECK(s && df_edit_set(&e, 0, scroll, df_int(44)) && df_edit_apply(s, &e) == DF_OK &&
+  CHECK(s && df_set(&e, 0, scroll, df_int(44)) && df_edit_apply(s, &e) == DF_OK &&
         df_store_close(s, &err) == DF_OK);
   CHECK(!df_store_open_scoped(&opts, &err) && err.size);
   df_free(err.data);
@@ -349,8 +349,8 @@ static void moving_ranges(void) {
   CHECK(s && df_range_set(NULL, df_int(1), df_int(2)) == DF_ERROR);
   df_edit e = {0};
   for (uint32_t i = 1; i <= 64; i++) {
-    CHECK(df_edit_set(&e, i, y, df_int(((i + 1) / 2) * 10)));
-    CHECK(df_edit_set(&e, i, title, df_string_z("row")));
+    CHECK(df_set(&e, i, y, df_int(((i + 1) / 2) * 10)));
+    CHECK(df_set(&e, i, title, df_string_z("row")));
   }
   CHECK(df_edit_apply(s, &e) == DF_OK);
   df_match columns[] = {{df_var(0), y, df_var(1), true}, {df_var(0), title, df_var(2), true}};
@@ -383,10 +383,10 @@ static void moving_ranges(void) {
   df_watch_remove(s, &prev);
   /* A silent bounds change still determines which subsequent edits enter. */
   CHECK(df_range_set(w, df_int(19), df_real(31.5)) == DF_OK && c.calls == 2);
-  CHECK(df_edit_set(&e, 65, y, df_int(-3)) && df_edit_set(&e, 65, title, df_string_z("before")) &&
+  CHECK(df_set(&e, 65, y, df_int(-3)) && df_set(&e, 65, title, df_string_z("before")) &&
         df_edit_apply(s, &e) == DF_OK && c.calls == 2);
   CHECK(df_range_set(w, df_int(20), df_real(31.5)) == DF_OK && c.calls == 2);
-  CHECK(df_edit_set(&e, 66, y, df_real(31.5)) && df_edit_set(&e, 66, title, df_string_z("edge")) &&
+  CHECK(df_set(&e, 66, y, df_real(31.5)) && df_set(&e, 66, title, df_string_z("edge")) &&
         df_edit_apply(s, &e) == DF_OK && c.calls == 3);
   expect_ids(w, (uint32_t[]){3, 4, 5, 6, 66}, 5);
   CHECK(df_range_set(w, df_int(-30), df_int(-29)) == DF_OK && c.calls == 4);
@@ -474,8 +474,8 @@ static void ranges(void) {
   expect_ids(prev, NULL, 0);
   df_edit e = {0};
   for (uint32_t id = 1; id <= 4; ++id) {
-    CHECK(df_edit_set(&e, id, y, id == 2 ? df_real(20.5) : df_int(id == 4 ? 10 : id * 10)));
-    CHECK(df_edit_set(&e, id, title, df_string_z("a")));
+    CHECK(df_set(&e, id, y, id == 2 ? df_real(20.5) : df_int(id == 4 ? 10 : id * 10)));
+    CHECK(df_set(&e, id, title, df_string_z("a")));
   }
   CHECK(df_edit_apply(s, &e) == DF_OK);
   expect_ids(fixed, (uint32_t[]){1, 4, 2}, 3);
@@ -487,14 +487,14 @@ static void ranges(void) {
   expect_ids(prev, (uint32_t[]){4}, 1);
   expect_ids(window, (uint32_t[]){4, 2, 3}, 3);
   CHECK(c.calls == 2 && p.calls == 2 && !df_view_text_z(prev->result, 1, title));
-  CHECK(df_edit_set(&e, 3, title, df_string_z("outside")) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 3, title, df_string_z("outside")) && df_edit_apply(s, &e) == DF_OK);
   CHECK(c.calls == 2 && p.calls == 2);
-  CHECK(df_edit_set(&e, 4, title, df_string_z("inside")) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 4, title, df_string_z("inside")) && df_edit_apply(s, &e) == DF_OK);
   CHECK(c.calls == 3 && p.calls == 3 && !strcmp(df_view_text_z(prev->result, 4, title), "inside"));
-  CHECK(df_edit_set(&e, 4, title, df_string_z("handled")) &&
+  CHECK(df_set(&e, 4, title, df_string_z("handled")) &&
         df_edit_apply_except(s, &e, &prev->id, 1) == DF_OK);
   CHECK(c.calls == 4 && p.calls == 3 && !strcmp(df_view_text_z(prev->result, 4, title), "handled"));
-  CHECK(df_edit_set(&e, 2, y, df_int(50)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 2, y, df_int(50)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(p.calls == 4);
   expect_ids(prev, (uint32_t[]){3}, 1);
   expect_ids(window, (uint32_t[]){3, 2}, 2);
@@ -505,20 +505,20 @@ static void ranges(void) {
   expect_ids(prev, (uint32_t[]){3}, 1);
   CHECK(df_edit_delete(&e, 2) && df_edit_apply(s, &e) == DF_OK);
   expect_ids(prev, NULL, 0);
-  CHECK(df_edit_set(&e, 2, y, df_int(40)) && df_edit_set(&e, 2, title, df_string_z("back")) &&
+  CHECK(df_set(&e, 2, y, df_int(40)) && df_set(&e, 2, title, df_string_z("back")) &&
         df_edit_apply(s, &e) == DF_OK);
   expect_ids(prev, (uint32_t[]){3}, 1);
   df_watch_remove(s, &source);
   df_watch_remove(s, &alias);
-  CHECK(df_edit_unset(&e, 3, title) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_unset(&e, 3, title) && df_edit_apply(s, &e) == DF_OK);
   expect_ids(prev, (uint32_t[]){4}, 1);
-  CHECK(df_edit_set(&e, 1, y, df_int(INT64_MAX)) && df_edit_set(&e, 4, y, df_real(0x1p63)) &&
+  CHECK(df_set(&e, 1, y, df_int(INT64_MAX)) && df_set(&e, 4, y, df_real(0x1p63)) &&
         df_edit_apply(s, &e) == DF_OK);
   df_watch *exact = df_watch_range(idx, df_int(INT64_MAX), df_int(INT64_MAX), (df_closure){0});
   expect_ids(exact, (uint32_t[]){1}, 1);
   df_watch_remove(s, &exact);
   /* Numeric keys may disappear without the entity leaving the source view. */
-  CHECK(df_edit_set(&e, 1, y, df_string_z("no position")) && df_edit_set(&e, 4, y, df_int(-10)) &&
+  CHECK(df_set(&e, 1, y, df_string_z("no position")) && df_set(&e, 4, y, df_int(-10)) &&
         df_edit_apply(s, &e) == DF_OK);
   expect_ids(window, (uint32_t[]){4, 2}, 2);
   df_watch *next = df_watch_relative(idx, 4, 1, 1, (df_closure){0});
@@ -527,7 +527,7 @@ static void ranges(void) {
   df_view *snapshot = next->result;
   df_view_retain(snapshot);
   df_watch_remove(s, &next);
-  CHECK(df_edit_set(&e, 1, y, df_int(0)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 1, y, df_int(0)) && df_edit_apply(s, &e) == DF_OK);
   expect_ids(prev, (uint32_t[]){1}, 1);
   df_entities retained = {0};
   CHECK(df_view_entities(snapshot, 0, 0, &retained) == DF_OK && retained.count == 1 &&
@@ -543,20 +543,20 @@ static void ranges(void) {
   CHECK(df_index_enable(idx) == DF_OK && df_index_count(idx) == 3);
   CHECK(df_index_rank(idx, 4, &rank) == DF_OK && rank == 0);
   for (uint32_t id = 1; id <= 5000; ++id) {
-    CHECK(df_edit_set(&e, id, y, df_int(id)));
-    CHECK(df_edit_set(&e, id, title, df_string_z("test")));
+    CHECK(df_set(&e, id, y, df_int(id)));
+    CHECK(df_set(&e, id, title, df_string_z("test")));
   }
   CHECK(df_edit_apply(s, &e) == DF_OK);
   context many = {0};
   for (uint32_t id = 1; id <= 5000; ++id)
     CHECK(df_watch_relative(idx, id, -1, -1, (df_closure){count, &many}));
   CHECK(many.calls == 5000);
-  CHECK(df_edit_set(&e, 1234, title, df_string_z("edited")) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 1234, title, df_string_z("edited")) && df_edit_apply(s, &e) == DF_OK);
   CHECK(many.calls == 5001);
-  CHECK(df_edit_set(&e, 1234, y, df_int(6000)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 1234, y, df_int(6000)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(many.calls == 5003);
   for (uint32_t id = 1; id <= 5000; ++id)
-    CHECK(df_edit_set(&e, id, y, df_int(6000 - id)));
+    CHECK(df_set(&e, id, y, df_int(6000 - id)));
   CHECK(df_edit_apply(s, &e) == DF_OK && many.calls == 10003);
   df_edit_free(&e);
   CHECK(df_store_close(s, &err) == DF_OK);
@@ -579,7 +579,7 @@ static void react(void *ctx, df_view *v) {
   if (!r->output || value >= r->limit)
     return;
   df_edit e = {0};
-  CHECK(df_edit_set(&e, 0, r->output, df_int(value + 1)));
+  CHECK(df_set(&e, 0, r->output, df_int(value + 1)));
   CHECK(df_edit_apply(r->store, &e) == DF_OK);
   if (r->direct)
     CHECK(*r->direct == 1);
@@ -605,12 +605,12 @@ static void propagation(void) {
   CHECK(x && y && z && gone && sibling.calls == 1 && removed.calls == 1);
   df_edit e = {0};
   first.direct = &second.calls;
-  CHECK(df_edit_set(&e, 0, a, df_int(1)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 0, a, df_int(1)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(first.calls == 1 && second.calls == 1 && sibling.calls == 2 && removed.calls == 2);
   first.direct = NULL;
   /* Only the follow-up callbacks are delayed. The write is already committed. */
   budget.remaining_us = 0;
-  CHECK(df_edit_set(&e, 0, a, df_int(2)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 0, a, df_int(2)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(number(s, 0, b) == 3 && first.calls == 2 && second.calls == 1 && df_propagate(s));
   df_watch_remove(s, &gone);
   budget.remaining_us = 1000000;
@@ -622,7 +622,7 @@ static void propagation(void) {
   first.output = a;
   first.limit = INT64_MAX;
   budget.remaining_us = 100;
-  CHECK(df_edit_set(&e, 0, a, df_int(0)) && df_edit_apply(s, &e) == DF_OK);
+  CHECK(df_set(&e, 0, a, df_int(0)) && df_edit_apply(s, &e) == DF_OK);
   CHECK(!budget.remaining_us && df_propagate(s));
   int64_t stopped = number(s, 0, a);
   CHECK(stopped > 0);
@@ -654,9 +654,9 @@ static void namespaces(void) {
   for (unsigned i = 0; i < 2; ++i) {
     df_store *s = i ? b : a;
     CHECK(df_edit_create(&e, s) == 1);
-    CHECK(df_edit_set(&e, 1, shared, df_int(10 + i)));
-    CHECK(df_edit_set(&e, 1, local, df_int(20 + i)));
-    CHECK(df_edit_set(&e, 1, temp, df_int(30 + i)));
+    CHECK(df_set(&e, 1, shared, df_int(10 + i)));
+    CHECK(df_set(&e, 1, local, df_int(20 + i)));
+    CHECK(df_set(&e, 1, temp, df_int(30 + i)));
     CHECK(df_edit_apply(s, &e) == DF_OK);
   }
   CHECK(number(a, 1, temp) == 30 && number(b, 1, temp) == 31);
@@ -670,12 +670,12 @@ static void namespaces(void) {
   CHECK(df_local_batch_begin(b) == DF_ERROR && df_database_close(db, &err) == DF_ERROR);
   df_free(err.data);
   c.mutate = true;
-  CHECK(df_edit_set(&e, 1, local, df_int(22)) && df_edit_apply(a, &e) == DF_OK);
+  CHECK(df_set(&e, 1, local, df_int(22)) && df_edit_apply(a, &e) == DF_OK);
   CHECK(c.calls == 2 && number(b, 1, shared) == 999 && number(a, 1, shared) == 10);
   CHECK(df_revision(a) == 1 && df_revision(b) == 2);
-  CHECK(df_edit_set(&e, 1, local, df_int(23)) && df_edit_apply(a, &e) == DF_OK);
+  CHECK(df_set(&e, 1, local, df_int(23)) && df_edit_apply(a, &e) == DF_OK);
   df_test_commit_failure(a);
-  CHECK(df_edit_set(&e, 1, shared, df_int(77)) && df_edit_apply(b, &e) == DF_ERROR);
+  CHECK(df_set(&e, 1, shared, df_int(77)) && df_edit_apply(b, &e) == DF_ERROR);
   CHECK(number(a, 1, local) == 22 && number(b, 1, shared) == 999);
   CHECK(df_local_batch_end(a) == DF_OK);
   df_watch_remove(a, &w);
@@ -711,7 +711,7 @@ static void namespaces(void) {
     char name[32];
     snprintf(name, sizeof(name), "workspace-%u", i);
     df_store *s = df_namespace_open(db, name, &err);
-    CHECK(s && df_edit_set(&e, 1, shared, df_int(i)) && df_edit_apply(s, &e) == DF_OK);
+    CHECK(s && df_set(&e, 1, shared, df_int(i)) && df_edit_apply(s, &e) == DF_OK);
   }
   df_edit_free(&e);
   CHECK(df_database_close(db, &err) == DF_OK);
@@ -761,9 +761,9 @@ int main(void) {
   uint32_t id = df_edit_create(&e, s);
   CHECK(id == 1);
   char text[] = "first";
-  CHECK(df_edit_set(&e, id, DF_ATTR_TITLE, df_string_z(text)));
+  CHECK(df_set(&e, id, DF_ATTR_TITLE, df_string_z(text)));
   text[0] = 'X'; /* Builder owns its input. */
-  CHECK(df_edit_set(&e, id, DF_ATTR_ORDER, df_int(7)));
+  CHECK(df_set(&e, id, DF_ATTR_ORDER, df_int(7)));
   c.mutate = true;
   CHECK(df_edit_apply(s, &e) == DF_OK && c.calls == 3 && !c.remove && c.added);
   CHECK(number(s, 1, DF_ATTR_ORDER) == 999);
@@ -779,7 +779,7 @@ int main(void) {
   CHECK(df_store_watch_count(s) == 2);
   CHECK(df_edit_retract(&e, 1, DF_ATTR_TITLE, df_string_z("wrong")));
   CHECK(df_edit_apply(s, &e) == DF_OK && c.calls == 3);
-  CHECK(df_edit_set(&e, 1, DF_ATTR_ORDER, df_int(8)));
+  CHECK(df_set(&e, 1, DF_ATTR_ORDER, df_int(8)));
   CHECK(df_edit_apply(s, &e) == DF_OK && c.calls == 4);
   CHECK(df_view_order_changed(w->result, DF_ATTR_ORDER, 0));
   uint32_t only;
@@ -796,35 +796,35 @@ int main(void) {
   df_watch *subset =
       df_watch_query(s, (df_query_spec){filter, 2, false}, (df_closure){count, &filtered});
   CHECK(subset && filtered.calls == 1);
-  CHECK(df_edit_set(&e, 0, DF_ATTR_TITLE, df_string_z("outside filter")));
+  CHECK(df_set(&e, 0, DF_ATTR_TITLE, df_string_z("outside filter")));
   CHECK(df_edit_apply(s, &e) == DF_OK && filtered.calls == 1);
-  CHECK(df_edit_unset(&e, 0, DF_ATTR_TITLE));
+  CHECK(df_unset(&e, 0, DF_ATTR_TITLE));
   CHECK(df_edit_apply(s, &e) == DF_OK && filtered.calls == 1);
   df_watch_remove(s, &subset);
   /* Set/unset/delete/retract are evaluated in batch order. */
-  CHECK(df_edit_unset(&e, 1, DF_ATTR_ORDER));
-  CHECK(df_edit_set(&e, 1, DF_ATTR_ORDER, df_int(9)));
+  CHECK(df_unset(&e, 1, DF_ATTR_ORDER));
+  CHECK(df_set(&e, 1, DF_ATTR_ORDER, df_int(9)));
   CHECK(df_edit_delete(&e, 1));
-  CHECK(df_edit_set(&e, 1, DF_ATTR_ORDER, df_int(10)));
+  CHECK(df_set(&e, 1, DF_ATTR_ORDER, df_int(10)));
   CHECK(df_edit_apply(s, &e) == DF_OK);
   CHECK(number(s, 1, DF_ATTR_ORDER) == 10);
   CHECK(df_store_get(s, 1, DF_ATTR_TITLE, &b) == DF_ABSENT);
   CHECK(!df_view_text_z(w->result, 1, DF_ATTR_TITLE));
   CHECK(df_view_order_changed(w->result, 0, 0));
   CHECK(!strcmp(df_view_text_z(snapshot, 1, DF_ATTR_TITLE), "first"));
-  CHECK(df_edit_set(&e, 1, DF_ATTR_TITLE, df_string_z("")));
+  CHECK(df_set(&e, 1, DF_ATTR_TITLE, df_string_z("")));
   CHECK(df_edit_apply(s, &e) == DF_OK);
   CHECK(!strcmp(df_view_text_z(w->result, 1, DF_ATTR_TITLE), ""));
-  CHECK(df_edit_set(&e, 1, DF_ATTR_TITLE, df_string("a\0b", 3)));
+  CHECK(df_set(&e, 1, DF_ATTR_TITLE, df_string("a\0b", 3)));
   CHECK(df_edit_apply(s, &e) == DF_OK);
   CHECK(df_view_get(w->result, 1, DF_ATTR_TITLE, &b) == DF_OK && df_borrow_encoded(b).size == 8);
   CHECK(df_value_text(b, &t) == DF_OK && t.size == 3 && !memcmp(t.data, "a\0b", 4));
-  CHECK(df_edit_set(&e, 1, DF_ATTR_TITLE, df_string_z("restored")));
+  CHECK(df_set(&e, 1, DF_ATTR_TITLE, df_string_z("restored")));
   CHECK(df_edit_apply(s, &e) == DF_OK);
   /* Counter and fields roll back together on a failed commit. */
   id = df_edit_create(&e, s);
   CHECK(id == 2);
-  CHECK(df_edit_set(&e, id, DF_ATTR_ORDER, df_int(20)));
+  CHECK(df_set(&e, id, DF_ATTR_ORDER, df_int(20)));
   df_test_commit_failure(s);
   CHECK(df_edit_apply(s, &e) == DF_ERROR);
   CHECK(df_store_get(s, 2, DF_ATTR_ORDER, &b) == DF_ABSENT);
@@ -851,7 +851,7 @@ int main(void) {
    * same retained watch and makes a later edit usable again. */
   bool succeeded = false;
   for (int fail = 0; fail < 160; ++fail) {
-    CHECK(df_edit_set(&e, 1, DF_ATTR_ORDER, df_int(100)));
+    CHECK(df_set(&e, 1, DF_ATTR_ORDER, df_int(100)));
     df_test_allocation_failure(fail);
     df_status status = df_edit_apply(s, &e);
     df_test_allocation_failure(-1);
@@ -864,8 +864,8 @@ int main(void) {
   }
   CHECK(succeeded);
   /* Native joins and constants use the same planner as the wire adapter. */
-  CHECK(df_edit_set(&e, 1, DF_ATTR_PARENT, df_entity(5)));
-  CHECK(df_edit_set(&e, 5, DF_ATTR_TITLE, df_string_z("parent")));
+  CHECK(df_set(&e, 1, DF_ATTR_PARENT, df_entity(5)));
+  CHECK(df_set(&e, 5, DF_ATTR_TITLE, df_string_z("parent")));
   CHECK(df_edit_apply(s, &e) == DF_OK);
   df_match join[] = {{df_entity(1), DF_ATTR_PARENT, df_var(0), false},
                      {df_var(0), DF_ATTR_TITLE, df_string_z("parent"), true}};
@@ -874,8 +874,8 @@ int main(void) {
   CHECK(df_view_get(joined, 5, DF_ATTR_TITLE, &b) == DF_OK);
   df_view_release(joined);
   /* Invalid values fail the entire batch. */
-  CHECK(df_edit_set(&e, 1, DF_ATTR_ORDER, df_int(200)));
-  CHECK(!df_edit_set(&e, 1, 0, df_int(0)));
+  CHECK(df_set(&e, 1, DF_ATTR_ORDER, df_int(200)));
+  CHECK(!df_set(&e, 1, 0, df_int(0)));
   CHECK(df_edit_apply(s, &e) == DF_ERROR && number(s, 1, DF_ATTR_ORDER) == 100);
   df_edit_free(&e);
   df_view_retain(w->result);

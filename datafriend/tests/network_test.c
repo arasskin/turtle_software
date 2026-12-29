@@ -135,9 +135,9 @@ static void namespace_sync(lb_test_cache *server) {
   require(!export_records(middle).n, "empty namespace leaked adjacent records");
   df_edit edit = {0};
   for (uint32_t i = 0; i < 1500; ++i)
-    require(df_edit_set(&edit, i, DF_ATTR_TITLE, raw(LIT("shared"))), "middle fixture");
-  require(df_edit_set(&edit, UINT32_MAX, DF_LOCAL - 1, raw(LIT("last"))) &&
-              df_edit_set(&edit, 1, DF_LOCAL | 1, raw(LIT("private"))) &&
+    require(df_set(&edit, i, DF_ATTR_TITLE, raw(LIT("shared"))), "middle fixture");
+  require(df_set(&edit, UINT32_MAX, DF_LOCAL - 1, raw(LIT("last"))) &&
+              df_set(&edit, 1, DF_LOCAL | 1, raw(LIT("private"))) &&
               df_edit_apply(middle, &edit) == DF_OK, "middle edit");
   df_edit_free(&edit);
   push(&x, middle);
@@ -169,9 +169,9 @@ static void namespace_sync(lb_test_cache *server) {
 #ifdef LB_MEMBER_IDS
 static void declare_many(df_store *s, uint32_t a, unsigned type) {
   df_edit edit = {0};
-  require(df_edit_set(&edit, a, DF_ATTRIBUTE_TYPE, df_int(type)) &&
-          df_edit_set(&edit, a, DF_ATTRIBUTE_CARDINALITY, df_int(df_many)) &&
-          df_edit_set(&edit, a, DF_ATTRIBUTE_DISTRIBUTION, df_int(df_published)) &&
+  require(df_set(&edit, a, DF_ATTRIBUTE_TYPE, df_int(type)) &&
+          df_set(&edit, a, DF_ATTRIBUTE_CARDINALITY, df_int(df_many)) &&
+          df_set(&edit, a, DF_ATTRIBUTE_DISTRIBUTION, df_int(df_published)) &&
           df_edit_apply(s, &edit) == DF_OK, "declare many");
   df_edit_free(&edit);
 }
@@ -196,8 +196,8 @@ static void member_sync(lb_test_cache *server) {
     v = next;
   }
   df_edit edit = {0};
-  require(df_edit_set(&edit, entity, ints, df_borrow(&v)) &&
-          df_edit_set(&edit, 0, refs, df_entity(0)) && df_edit_apply(a, &edit) == DF_OK,
+  require(df_set(&edit, entity, ints, df_borrow(&v)) &&
+          df_set(&edit, 0, refs, df_entity(0)) && df_edit_apply(a, &edit) == DF_OK,
           "publish endpoints");
   df_value_release(&v);
   push(&x, a);
@@ -211,11 +211,11 @@ static void member_sync(lb_test_cache *server) {
   df_track(a);
   uint64_t cursor = df_revision(a);
   v = df_remove(current, df_int(INT64_MAX));
-  require(df_edit_set(&edit, entity, ints, df_borrow(&v)), "stage delete");
+  require(df_set(&edit, entity, ints, df_borrow(&v)), "stage delete");
   df_test_commit_failure(a);
   require(df_edit_apply(a, &edit) == DF_ERROR && df_revision(a) == cursor && converged(a,b),
           "failed member commit published");
-  require(df_edit_set(&edit, entity, ints, df_borrow(&v)) && df_edit_apply(a, &edit) == DF_OK,
+  require(df_set(&edit, entity, ints, df_borrow(&v)) && df_edit_apply(a, &edit) == DF_OK,
           "remove endpoint");
   df_value_release(&v);
   bytes delta = delta_packet(a, cursor);
@@ -227,7 +227,7 @@ static void member_sync(lb_test_cache *server) {
   require(only(apply_delta(b, delta), all->id) && converged(a,b), "apply one delete");
   cursor = df_revision(a);
   v = df_union(df_entity(0), df_entity(UINT32_MAX));
-  require(df_edit_set(&edit, 0, refs, df_borrow(&v)) && df_edit_apply(a, &edit) == DF_OK,
+  require(df_set(&edit, 0, refs, df_borrow(&v)) && df_edit_apply(a, &edit) == DF_OK,
           "extend reference singleton");
   df_value_release(&v);
   delta = delta_packet(a, cursor);
@@ -249,7 +249,7 @@ static void member_sync(lb_test_cache *server) {
   require(a && b && converged(a,b) && df_store_get(a, entity, ints, &current) == DF_OK &&
           df_value_count(current) == 257 && !df_contains(current, df_int(INT64_MAX)),
           "reopen member records");
-  require(df_edit_set(&edit, 0, refs, df_entity(0)) && df_edit_unset(&edit, entity, ints) &&
+  require(df_set(&edit, 0, refs, df_entity(0)) && df_unset(&edit, entity, ints) &&
           df_edit_apply(a, &edit) == DF_OK, "remove members");
   push(&x, a);
   pull(&x, b);
@@ -275,11 +275,11 @@ int main(void) {
   for (uint32_t i = 0; i < 4000; i++) {
     char title[32];
     snprintf(title, sizeof(title), "task%u", i);
-    require(df_edit_set(&edit, i, DF_ATTR_TITLE, raw(str(title))) &&
-                df_edit_set(&edit, i, DF_ATTR_DONE, raw(LIT("false"))),
+    require(df_set(&edit, i, DF_ATTR_TITLE, raw(str(title))) &&
+                df_set(&edit, i, DF_ATTR_DONE, raw(LIT("false"))),
             "fixture");
   }
-  require(df_edit_set(&edit, UINT32_MAX, DF_ATTR_TITLE, raw(LIT("last"))) &&
+  require(df_set(&edit, UINT32_MAX, DF_ATTR_TITLE, raw(LIT("last"))) &&
               df_edit_apply(owner, &edit) == DF_OK,
           "initial batch");
   push(&x, owner);
@@ -426,7 +426,7 @@ int main(void) {
   char large[60000];
   memset(large, 'x', sizeof(large));
   for (uint32_t i = 10000; i < 10160; i++)
-    require(df_edit_set(&edit, i, DF_ATTR_TITLE, raw(lb_bytes_make(large, sizeof(large)))),
+    require(df_set(&edit, i, DF_ATTR_TITLE, raw(lb_bytes_make(large, sizeof(large)))),
             "large title");
   require(df_edit_apply(owner, &edit) == DF_OK, "large batch");
   push(&x, owner);
@@ -530,7 +530,7 @@ int main(void) {
   // Bounded journal drops to ordinary reconciliation, never loses an edit.
   baseline = df_revision(fast);
   for (unsigned i = 100; i < 4300; ++i)
-    require(df_edit_set(&edit, i, DF_ATTR_TITLE, raw(LIT("x"))), "churn");
+    require(df_set(&edit, i, DF_ATTR_TITLE, raw(LIT("x"))), "churn");
   require(df_edit_apply(fast, &edit) == DF_OK, "churn batch");
   df_edit_free(&edit);
   require(!delta_packet(fast, baseline).data, "journal cap did not fall back");

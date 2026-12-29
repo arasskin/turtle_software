@@ -34,7 +34,7 @@ static void commit(void) {
 static void reset(void) {
   const double values[] = {.18, .02, .82, .98};
   for (int i = 0; i < 4; i++)
-    df_edit_set(&changes, 0, coords[i], df_real(values[i]));
+    df_set(&changes, 0, coords[i], df_real(values[i]));
   commit();
 }
 
@@ -42,17 +42,17 @@ static void init(void) {
   sg_setup(&(sg_desc){.environment = sglue_environment(), .logger.func = slog_func,
                      .image_pool_size = 512, .view_pool_size = 512});
   df_buffer error = {0};
-  const char *dir = mac_data_directory();
+  const char *dir = drawdo_mac_data_directory();
   if (dir)
     store = df_store_open_scoped(&(df_options){dir, "curves", DF_ASYNC, 0}, &error);
-  if (!store || !ui_gpu_open()) {
+  if (!store || !drawdo_gpu_open()) {
     fprintf(stderr, "Cannot initialize Curves: %.*s\n", (int)error.size,
             error.data ? (const char *)error.data : "");
     exit(1);
   }
   reset();
 #ifdef DRAWDO_RELOAD
-  mac_reload_start(store, NULL);
+  drawdo_mac_reload_start(store, NULL);
 #endif
   curve = df_watch_entity(store, 0, coords, 4, (df_closure){changed, NULL});
   if (!curve) {
@@ -67,14 +67,14 @@ static ui_rect plot(void) {
 }
 
 static ui_point handle(ui_rect box, df_view *view, int i) {
-  return (ui_point){box.x + box.w * view_real(view, coords[i]),
-                    box.y + box.h * view_real(view, coords[i + 1])};
+  return (ui_point){box.x + box.w * drawdo_view_real(view, coords[i]),
+                    box.y + box.h * drawdo_view_real(view, coords[i + 1])};
 }
 
 static void label(ui_canvas c, const char *text, float x, float y, float size, uint32_t tint) {
   ui_label l;
-  if (ui_text(&l, text, size, sapp_dpi_scale(), c.clip.w - x, 0))
-    ui_draw_label(c, l, x, roundf(y - l.h / 2), tint);
+  if (drawdo_text(&l, text, size, sapp_dpi_scale(), c.clip.w - x, 0))
+    drawdo_draw_label(c, l, x, roundf(y - l.h / 2), tint);
 }
 
 static ui_point mix(ui_point a, ui_point b, float t) {
@@ -89,9 +89,9 @@ static void draw(ui_canvas c, df_view *view) {
   float foot = c.clip.h - 48;
   for (float y = 24; y < foot - 8; y += 20)
     for (float x = 24; x < c.clip.w - 8; x += 20)
-      ui_draw_dot(c, (ui_point){x, y}, 1, 0xd7d7d8ff);
-  ui_draw_line(c, a, p, 1.5f, orange);
-  ui_draw_line(c, b, q, 1.5f, orange);
+      drawdo_draw_dot(c, (ui_point){x, y}, 1, 0xd7d7d8ff);
+  drawdo_draw_line(c, a, p, 1.5f, orange);
+  drawdo_draw_line(c, b, q, 1.5f, orange);
   /* Interpolate from a straight chord to the editable cubic. */
   for (int j = 0; j <= 16; j++) {
     ui_point path[101];
@@ -101,21 +101,21 @@ static void draw(ui_canvas c, df_view *view) {
       ui_point right = mix(mix(p, q, t), mix(q, b, t), t);
       path[i] = mix(mix(a, b, t), mix(left, right, t), j / 16.f);
     }
-    ui_draw_path(c, path, 101, j == 16 ? 4 : 1.2f, j == 16 ? 0x4937cdff : 0x7053ed30 + 8 * j);
+    drawdo_draw_path(c, path, 101, j == 16 ? 4 : 1.2f, j == 16 ? 0x4937cdff : 0x7053ed30 + 8 * j);
   }
-  ui_draw_dot(c, a, 6, ink);
-  ui_draw_dot(c, b, 6, ink);
+  drawdo_draw_dot(c, a, 6, ink);
+  drawdo_draw_dot(c, b, 6, ink);
   for (int i = 0; i <= 2; i += 2) {
     ui_point pos = i ? q : p;
-    ui_draw_dot(c, pos, drag == i ? 14 : 10, orange);
-    ui_draw_dot(c, pos, 5, 0xffffffff);
+    drawdo_draw_dot(c, pos, drag == i ? 14 : 10, orange);
+    drawdo_draw_dot(c, pos, 5, 0xffffffff);
     char text[48];
-    snprintf(text, sizeof(text), "%.2f, %.2f", view_real(view, coords[i]),
-             1 - view_real(view, coords[i + 1]));
+    snprintf(text, sizeof(text), "%.2f, %.2f", drawdo_view_real(view, coords[i]),
+             1 - drawdo_view_real(view, coords[i + 1]));
     label(c, text, pos.x + (pos.x > c.clip.w - 110 ? -80 : 17), pos.y, 13, ink);
   }
-  ui_draw_rect(c, (ui_rect){0, foot, c.clip.w, 48}, 0xffffffff);
-  ui_draw_rect(c, (ui_rect){0, foot, c.clip.w, 1}, 0xe2e1eaff);
+  drawdo_draw_rect(c, (ui_rect){0, foot, c.clip.w, 48}, 0xffffffff);
+  drawdo_draw_rect(c, (ui_rect){0, foot, c.clip.w, 1}, 0xe2e1eaff);
   label(c, "Cubic Bézier", 22, foot + 24, 16, ink);
   if (c.clip.w > 450)
     label(c, "Drag the orange handles", 145, foot + 24, 14, 0x676476ff);
@@ -127,14 +127,14 @@ static void frame(void) {
   float k = sapp_dpi_scale();
   if (dirty) {
     dirty = false;
-    ui_text_begin();
+    drawdo_text_begin();
     ui_rect bounds = {0, 0, sapp_widthf() / k, sapp_heightf() / k};
-    draw(ui_begin_scene(&scene, bounds), curve->result);
+    draw(drawdo_begin_scene(&scene, bounds), curve->result);
   }
   sg_begin_pass(&(sg_pass){.action.colors[0] = {.load_action = SG_LOADACTION_CLEAR,
                                                 .clear_value = {.98f, .98f, .99f, 1}},
                            .swapchain = sglue_swapchain()});
-  bool ok = ui_render_to_screen(&scene, sapp_widthf(), sapp_heightf(), k);
+  bool ok = drawdo_render_to_screen(&scene, sapp_widthf(), sapp_heightf(), k);
   sg_end_pass();
   sg_commit();
   if (!ok) {
@@ -143,7 +143,7 @@ static void frame(void) {
     return;
   }
 #ifdef DRAWDO_RELOAD
-  mac_reload_frame(store, drag >= 0);
+  drawdo_mac_reload_frame(store, drag >= 0);
 #endif
 }
 
@@ -176,8 +176,8 @@ static void event(const sapp_event *e) {
     dirty = true;
   }
   if (e->type == SAPP_EVENTTYPE_MOUSE_MOVE && drag >= 0) {
-    df_edit_set(&changes, 0, coords[drag], df_real(unit((mouse.x - box.x) / box.w)));
-    df_edit_set(&changes, 0, coords[drag + 1], df_real(unit((mouse.y - box.y) / box.h)));
+    df_set(&changes, 0, coords[drag], df_real(unit((mouse.x - box.x) / box.w)));
+    df_set(&changes, 0, coords[drag + 1], df_real(unit((mouse.y - box.y) / box.h)));
     commit();
   }
 }
@@ -188,8 +188,8 @@ static void cleanup(void) {
   df_buffer error = {0};
   df_store_close(store, &error);
   df_free(error.data);
-  ui_free_scene(&scene);
-  ui_gpu_close();
+  drawdo_free_scene(&scene);
+  drawdo_gpu_close();
   sg_shutdown();
 }
 

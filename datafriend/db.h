@@ -21,7 +21,7 @@ typedef struct df_options {
 } df_options;
 typedef enum {
   df_boolean = 1, df_text_value, df_integer_value, df_number, df_binary, df_reference
-} df_field_type;
+} df_attribute_type;
 /* One opaque value for reads, query constants and edits. Treat the words as
  * private. Copying this handle does not extend the lifetime of borrowed data.
  * Constructors borrow caller bytes. Edits copy caller spans and retain
@@ -153,6 +153,11 @@ DF_API df_store *df_namespace_open(df_database *database, const char *name, df_b
 /* Resolve a pre-existing namespace without creating it. Borrowed as above. */
 DF_API df_store *df_namespace_find(df_database *database, const char *name, df_buffer *error);
 DF_API df_status df_database_close(df_database *database, df_buffer *error);
+/* Attribute zero is reserved. Entity zero is addressable, but df_edit_create
+ * starts at one in a fresh store. These are independent lower bounds. */
+#define DF_FIRST_ATTRIBUTE UINT32_C(1)
+#define DF_FIRST_ALLOCATED_ENTITY UINT32_C(1)
+
 /* Opt in once per database. Plain opens preserve the full 32-bit ID space
  * until conversion. Scoped stores retain this setting on subsequent opens.
  * 00 shared, 01 local (durable), 10 transient (memory only), 11 presence (multi-namespace databases only). */
@@ -166,8 +171,10 @@ DF_API df_status df_database_close(df_database *database, df_buffer *error);
 /* Read-only in scoped stores. Each integer packs an output entity in the
  * upper 32 bits and an attribute in the lower 32 bits. */
 #define DF_OUTPUTS UINT32_C(0x7fffeff5)
+#define DF_SESSION_OUTPUTS UINT32_C(0x7fffeff6)
+#define DF_INSTANCE_OUTPUTS UINT32_C(0x7fffeff7)
 typedef enum { df_one = 1, df_many } df_cardinality;
-typedef enum { df_persistent = 1, df_transient } df_lifetime;
+typedef enum { df_persistent = 1, df_session = 2, df_instance = 3, df_transient = df_session } df_lifetime;
 typedef enum { df_local = 1, df_published } df_distribution;
 #define DF_SHARED UINT32_C(0)
 #define DF_LOCAL UINT32_C(0x40000000)
@@ -207,8 +214,8 @@ DF_API df_view *df_store_view(df_store *store);
 DF_API df_status df_store_prefer_view(df_store *store, bool enable);
 DF_API df_status df_store_get_fresh(df_store *store, uint32_t entity, uint32_t attribute, df_value *out);
 DF_API df_status df_store_get(df_store *store, uint32_t entity, uint32_t attribute, df_value *out);
-DF_API bool df_edit_set(df_edit *edit, uint32_t entity, uint32_t attribute, df_value value);
-DF_API bool df_edit_unset(df_edit *edit, uint32_t entity, uint32_t attribute);
+DF_API bool df_set(df_edit *edit, uint32_t entity, uint32_t attribute, df_value value);
+DF_API bool df_unset(df_edit *edit, uint32_t entity, uint32_t attribute);
 DF_API bool df_edit_retract(df_edit *edit, uint32_t entity, uint32_t attribute, df_value expected);
 DF_API bool df_edit_delete(df_edit *edit, uint32_t entity);
 DF_API uint32_t df_edit_create(df_edit *edit, df_store *store);
@@ -227,6 +234,9 @@ typedef struct df_producer {
   size_t _slot, _token;
 } df_producer;
 DF_API df_producer df_producer_begin(df_store *store, df_edit *edit, uint32_t entity);
+/* A worker-local identity may replace only instance outputs. Stable
+ * identities use df_producer_begin and may own outputs of all lifetimes. */
+DF_API df_producer df_producer_begin_instance(df_store *store, df_edit *edit, uint32_t entity);
 DF_API bool df_producer_set(df_producer producer, uint32_t entity, uint32_t attribute,
                             df_value value);
 DF_API bool df_producer_apply(df_producer producer);

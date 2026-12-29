@@ -23,7 +23,7 @@ static int dispatch(int fd, int events, void *context) {
     process_events();
   return 1;
 }
-bool loop_open(void (*process)(void)) {
+bool drawdo_loop_open(void (*process)(void)) {
   owner = ALooper_forThread();
   if (!owner)
     return false;
@@ -36,13 +36,13 @@ bool loop_open(void (*process)(void)) {
           0 ||
       ALooper_addFd(owner, timer_fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, dispatch, NULL) <
           0) {
-    loop_close();
+    drawdo_loop_close();
     return false;
   }
   process_events = process;
   return true;
 }
-void loop_wake(void) {
+void drawdo_loop_wake(void) {
   pthread_mutex_lock(&lock);
   uint64_t one = 1;
   if (wake_fd >= 0) {
@@ -51,7 +51,7 @@ void loop_wake(void) {
   }
   pthread_mutex_unlock(&lock);
 }
-bool loop_watch(df_network_watch w) {
+bool drawdo_loop_watch(df_network_watch w) {
   if (socket_fd != w.fd || socket_events != w.events) {
     if (socket_fd >= 0)
       ALooper_removeFd(owner, socket_fd);
@@ -72,7 +72,7 @@ bool loop_watch(df_network_watch w) {
   }
   return timerfd_settime(timer_fd, 0, &timer, NULL) == 0;
 }
-void loop_close(void) {
+void drawdo_loop_close(void) {
   process_events = NULL;
   pthread_mutex_lock(&lock);
   if (owner) {

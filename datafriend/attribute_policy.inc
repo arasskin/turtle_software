@@ -8,9 +8,9 @@ static bool policy_valid(df_store *s, const ct_map *map, uint32_t a) {
 }
 static bool policy_put(df_store *s, ct_map *map, uint32_t id, uint32_t field, df_value value) {
   int64_t n;
-  if (!id || df_policy_field(id) || id == DF_OUTPUTS ||
+  if (!id || df_policy_field(id) || df_output_field(id) ||
       df_value_int(value, &n) != DF_OK || n < 1 ||
-      n > (field == DF_ATTRIBUTE_TYPE ? df_reference : 2))
+      n > (field == DF_ATTRIBUTE_TYPE ? df_reference : field == DF_ATTRIBUTE_LIFETIME ? df_instance : 2))
     return df_fail(s, "invalid attribute metadata");
   ct_pair *entry = ct_map_get(map, id);
   uint32_t bits = entry ? (uint32_t)entry->value : DF_LOCAL;
@@ -22,7 +22,10 @@ static bool policy_put(df_store *s, ct_map *map, uint32_t id, uint32_t field, df
     uint32_t storage = bits & DF_SCOPE_MASK;
     bool durable = storage == DF_SHARED || storage == DF_LOCAL;
     bool local = storage == DF_LOCAL || storage == DF_TRANSIENT;
-    if (field == DF_ATTRIBUTE_LIFETIME) durable = n == df_persistent;
+    if (field == DF_ATTRIBUTE_LIFETIME) {
+      durable = n == df_persistent;
+      bits = (bits & ~POLICY_INSTANCE) | (n == df_instance ? POLICY_INSTANCE : 0);
+    }
     else local = n == df_local;
     bits = (bits & ~DF_SCOPE_MASK) | (durable ? (local ? DF_LOCAL : DF_SHARED)
                                                : (local ? DF_TRANSIENT : DF_PRESENCE));

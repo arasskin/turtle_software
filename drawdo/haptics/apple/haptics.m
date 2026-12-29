@@ -1,6 +1,6 @@
 #include "haptics/haptics.h"
 #import <UIKit/UIKit.h>
-void haptic_play(enum haptic_kind kind) {
+void drawdo_haptic_play(enum haptic_kind kind) {
   static UISelectionFeedbackGenerator *selection;
   static UIImpactFeedbackGenerator *impact;
   static UINotificationFeedbackGenerator *notification;

@@ -9,17 +9,17 @@
 - (BOOL)accessibilityActivate {
   return self.available && !(self.flags & ACCESS_DISABLED) &&
          (self.flags & (ACCESS_BUTTON | ACCESS_CHECKBOX)) &&
-         platform_accessibility_send(self.key, ACCESS_ACTIVATE);
+         drawdo_platform_accessibility_send(self.key, ACCESS_ACTIVATE);
 }
 - (BOOL)accessibilityScroll:(UIAccessibilityScrollDirection)direction {
   if (!self.available || !(self.flags & ACCESS_SCROLL))
     return NO;
   if (direction == UIAccessibilityScrollDirectionDown ||
       direction == UIAccessibilityScrollDirectionRight)
-    return platform_accessibility_send(self.key, ACCESS_FORWARD);
+    return drawdo_platform_accessibility_send(self.key, ACCESS_FORWARD);
   if (direction == UIAccessibilityScrollDirectionUp ||
       direction == UIAccessibilityScrollDirectionLeft)
-    return platform_accessibility_send(self.key, ACCESS_BACKWARD);
+    return drawdo_platform_accessibility_send(self.key, ACCESS_BACKWARD);
   return NO;
 }
 @end
@@ -40,12 +40,12 @@
 @end
 static __weak UIWindow *host;
 static AccessView *overlay;
-void access_apple_init(void *window) {
+void drawdo_access_apple_init(void *window) {
   [overlay removeFromSuperview];
   overlay = nil;
   host = (__bridge UIWindow *)window;
 }
-bool platform_accessibility_set(const access_snapshot *snapshot) {
+bool drawdo_platform_accessibility_set(const access_snapshot *snapshot) {
   if (!host)
     return false;
   if (!overlay) {
@@ -109,16 +109,16 @@ bool platform_accessibility_set(const access_snapshot *snapshot) {
     UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
   return true;
 }
-bool platform_accessibility_bounds(const access_snapshot *snapshot) {
+bool drawdo_platform_accessibility_bounds(const access_snapshot *snapshot) {
   NSArray<AccessElement *> *elements = overlay.accessibilityElements;
   if (!host || elements.count != snapshot->count)
-    return platform_accessibility_set(snapshot);
+    return drawdo_platform_accessibility_set(snapshot);
   CGFloat scale = host.screen.scale;
   for (size_t i = 0; i < snapshot->count; i++) {
     const access_node *node = &snapshot->nodes[i];
     AccessElement *element = elements[i];
     if (element.key != node->id)
-      return platform_accessibility_set(snapshot);
+      return drawdo_platform_accessibility_set(snapshot);
     access_rect b = node->bounds;
     CGRect frame = UIAccessibilityConvertFrameToScreenCoordinates(
         CGRectMake(b.x / scale, b.y / scale, b.w / scale, b.h / scale), host);

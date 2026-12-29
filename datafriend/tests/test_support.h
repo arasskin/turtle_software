@@ -251,7 +251,7 @@ static inline void edit_store(df_store *db, const fact *add, size_t n, const fac
     require(df_edit_retract(&e, remove[i].entity, remove[i].attribute, raw(remove[i].value)),
             "retract");
   for (size_t i = 0; i < n; i++)
-    require(df_edit_set(&e, add[i].entity, add[i].attribute, raw(add[i].value)), "set");
+    require(df_set(&e, add[i].entity, add[i].attribute, raw(add[i].value)), "set");
   require(df_edit_apply(db, &e) == DF_OK, "apply edit");
   df_edit_free(&e);
 }
