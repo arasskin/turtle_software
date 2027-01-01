@@ -1,4 +1,4 @@
-#include "async_flush.h"
+#include "datafriend_web_async_flush.h"
 #include <atomic>
 #include <future>
 #include <iostream>
@@ -9,7 +9,7 @@ int main() {
   try {
     {
       std::atomic<int> calls=0;
-      async_flush f([&]{++calls; return 0;},1h);
+      DatafriendWebCppAsyncFlush f([&]{++calls; return 0;},1h);
       for(int i=0;i<100;++i) f.written();
       f.flush(); require(calls==1,"writes were not coalesced");
       f.flush(); require(calls==1,"clean barrier flushed again");
@@ -19,7 +19,7 @@ int main() {
       std::atomic<int> calls=0;
       std::promise<void> entered, release;
       auto allow=release.get_future().share();
-      async_flush f([&]{ if(++calls==1) {entered.set_value(); allow.wait();} return 0;},1h);
+      DatafriendWebCppAsyncFlush f([&]{ if(++calls==1) {entered.set_value(); allow.wait();} return 0;},1h);
       f.written();
       auto barrier=std::async(std::launch::async,[&]{f.flush();});
       entered.get_future().wait();
@@ -34,7 +34,7 @@ int main() {
     }
     {
       std::atomic<bool> fail=true;
-      async_flush f([&]{return fail?EIO:0;},1h);
+      DatafriendWebCppAsyncFlush f([&]{return fail?EIO:0;},1h);
       f.written();
       bool failed=false; try {f.flush();} catch(const std::system_error&) {failed=true;}
       require(failed,"flush error swallowed");
@@ -43,7 +43,7 @@ int main() {
       fail=false; f.flush(); f.check();
     }
     {
-      async_flush f([]{return 0;},20ms);
+      DatafriendWebCppAsyncFlush f([]{return 0;},20ms);
       const auto until=std::chrono::steady_clock::now()+200ms;
       while(std::chrono::steady_clock::now()<until) { f.written(); std::this_thread::sleep_for(1ms); }
       require(f.attempts()>0,"continuous writes postponed automatic flushes");

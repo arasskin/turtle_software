@@ -1,8 +1,11 @@
 # Mapped Datafriend values
 
-The experiment compares the current namespace implementation to a private
+This experiment compared an earlier namespace implementation to a private
 build that points live boxes at committed AELMDB records. It leaves the
 production sources and on-disk format alone.
+
+The patch predates the current radix index and box layout. It needs a port before
+these commands can build the mapped variant. The results below are historical.
 
 ## Run on macOS
 
@@ -92,7 +95,7 @@ pageable throughout.
 ### Watch shape
 
 Repeating the locked integer workload with an all-facts watch returned the
-same 32,768 facts. The all-facts path in `df_evaluate` walks the whole
+same 32,768 facts. The all-facts path in `datafriend_evaluate` walks the whole
 result on each edit. Median frame time rose to 3.74 / 4.31 ms and median
 run P99 to 4.64 / 6.34 ms. Of 1,200 measured frames per variant, zero
 boxed frames and seven mapped frames exceeded 8.33 ms. The worst mapped

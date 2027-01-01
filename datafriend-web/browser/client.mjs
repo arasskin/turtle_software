@@ -3,7 +3,7 @@ import createModule from './datafriend.mjs';
 // One serialized WASM instance per session; browser stores/keys are ephemeral.
 export async function createSession({url, onError = console.error} = {}) {
   const wasm = await createModule(url ? {websocket: {url, subprotocol: 'binary'}} : {});
-  const call = (name, result, args = []) => wasm.cwrap(`dfb_${name}`, result, args);
+  const call = (name, result, args = []) => wasm.cwrap(`datafriend_web_browser_${name}`, result, args);
   const error = call('error', 'string');
   const identity = call('identity', 'number');
   const key = call('key', 'string', ['number']);

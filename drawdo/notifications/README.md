@@ -1,7 +1,7 @@
 # DrawDo notifications
 
 Link the CMake target `drawdo_notifications` and include
-`notifications/notifications.h`. The library delivers registration changes
+`drawdo_notifications.h`. The library delivers registration changes
 to a single process-wide mailbox. Each app decides when to request
 permission, where to publish the Firebase installation ID and how to
 handle taps. The library has no dependency on a routing or storage library.
@@ -25,7 +25,7 @@ configuration, APNs entitlements and the installation ID feature flag.
 The adapter forwards APNs tokens manually with delegate proxying disabled.
 
 During launch, call `drawdo_notifications_apple_open(on_tap)` from
-`notifications/apple.h`. Forward APNs token success or failure through
+`drawdo_notifications_apple.h`. Forward APNs token success or failure through
 `drawdo_notifications_apple_device`. Forward the cold scene's notification response
 through `drawdo_notifications_apple_response`. The callback receives a borrowed
 userInfo dictionary for default taps. Deduplicate using the message ID if
@@ -34,7 +34,7 @@ the system reports the same tap through multiple callbacks.
 ## Android
 
 Include `notifications/android/java` in the Java source set with Firebase
-Messaging and Installations. The C adapter uses DrawDo's native/android.h.
+Messaging and Installations. The C adapter uses DrawDo's drawdo_native_android.h.
 Declare the notification permission and a non-exported MessagingService
 subclass handling the Firebase messaging event. Enable Firebase installation
 ID registration in the app manifest. The foreground display helper uses

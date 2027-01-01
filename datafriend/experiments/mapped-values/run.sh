@@ -10,11 +10,11 @@ flags="-O3 -g"
 if [ "${1:-}" = check ]; then
   flags="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -DDATAFRIEND_TESTING"
 fi
-inc="-DMDB_HASH_SIZE=8 -I$vendor -I$PWD/third_party/xxhash -I$PWD/littlebear -I$PWD/datafriend -I$PWD"
+inc="-DMDB_HASH_SIZE=8 -I$vendor -I$PWD/third_party/xxhash -I$PWD"
 for variant in boxed mapped; do
   src="$out/$variant-src"
   mkdir -p "$src"
-  cp datafriend/*.c datafriend/*.h "$src"
+  cp datafriend_*.c datafriend_*.h "$src"
   mode=""
   if [ "$variant" = mapped ]; then
     (cd "$src" && patch -s -p0 < "$lab/prototype.patch")
@@ -24,8 +24,8 @@ for variant in boxed mapped; do
     -c "$lab/pages.c" -o "$out/$variant-pages.o"
   cc -std=gnu11 -O3 -g -I"$vendor" -c "$vendor/midl.c" -o "$out/midl.o"
   cc -std=c99 $flags $mode -I"$src" $inc -Wall -Wextra -Werror \
-    "$lab/bench.c" "$src/db.c" "$src/engine.c" "$src/flush.c" "$src/query.c" \
-    "$src/range.c" "$src/sync.c" "$src/result.c" "$src/memory.c" \
+    "$lab/bench.c" "$src/datafriend_db.c" "$src/datafriend_engine.c" "$src/datafriend_flush.c" "$src/datafriend_query.c" \
+    "$src/datafriend_range.c" "$src/datafriend_sync.c" "$src/datafriend_result.c" "$src/datafriend_memory.c" \
     "$out/$variant-pages.o" "$out/midl.o" -o "$out/$variant"
 done
 if [ "${1:-}" = check ]; then

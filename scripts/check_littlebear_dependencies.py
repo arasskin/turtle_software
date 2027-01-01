@@ -9,7 +9,7 @@ INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
 
 
 def check():
-    files = {path.resolve() for pattern in ('*.h', '*.c') for path in BEAR.glob(pattern)}
+    files = set(ROOT.glob('littlebear_*.h')) | {BEAR / 'server.c'}
     graph = {}
 
     def discover(path):
@@ -50,24 +50,24 @@ def check():
                 pending.extend(graph[dependency])
         return result
 
-    operations = {path for path in files if re.fullmatch(r'op_[0-9]_.+\.h', path.name)}
+    operations = {path for path in files if re.fullmatch(r'littlebear_op_[0-9]_.+\.h', path.name)}
     assert len(operations) == 9
-    assert {int(path.name.split('_')[1]) for path in operations} == {0, 1, 2, 3, 5, 6, 7, 8, 9}
+    assert {int(path.name.split('_')[2]) for path in operations} == {0, 1, 2, 3, 5, 6, 7, 8, 9}
     server = (BEAR / 'server.c').resolve()
     assert operations <= set(graph[server]), 'Server must directly import all nine operations'
-    assert (BEAR / 'websocket.h').resolve() in graph[server], 'Server owns the WebSocket gate'
-    models = (BEAR / 'models.h').resolve()
+    assert (ROOT / 'littlebear_websocket.h').resolve() in graph[server], 'Server owns the WebSocket gate'
+    models = (ROOT / 'littlebear_models.h').resolve()
     assert models in graph[server], 'Server imports the shared specification directly'
     assert not set(graph[models]) & files, 'Models must not import Littlebear implementation tools'
     assert all(models in graph[op] for op in operations), 'Operations import the shared specification directly'
     for retired in ('request_envelope.h', 'operation_ids.h', 'operation_result.h', 'namespace_state.h'):
-        assert not (BEAR / retired).exists(), f'{retired} should be coalesced into its owner'
+        assert not (ROOT / ('littlebear_' + retired)).exists(), f'{retired} should be coalesced into its owner'
     assert re.search(r'static bool parse_request_envelope\(', server.read_text()), \
         'The envelope parser is private to server'
     assert all('parse_request_envelope' not in p.read_text() for p in files - {server}), \
         'Only server consumes the envelope parser'
-    forbidden = {BEAR / name for name in (
-        'server.c', 'client_connections.h', 'websocket.h', 'storage_uring.h')}
+    forbidden = {server} | {ROOT / ('littlebear_' + name) for name in (
+        'client_connections.h', 'websocket.h', 'storage_uring.h')}
     for operation in operations:
         dependencies = reachable(operation)
         assert not dependencies & operations, f'{operation.name} imports another operation'
@@ -76,23 +76,23 @@ def check():
         assert not reachable(tool) & operations, f'Tool {tool.name} imports operation policy'
     # Lifetime and write scheduling must not choose reconciliation or subscription responses.
     for name in ('request_lifetime.h', 'write_record_batch.h'):
-        assert not reachable(BEAR / name) & {BEAR / dependency for dependency in (
+        assert not reachable(ROOT / ('littlebear_' + name)) & {ROOT / ('littlebear_' + dependency) for dependency in (
             'exchange.h', 'reconcile.h', 'index_sync.h', 'subscriber_delivery.h',
             'owner_authorization.h')}, f'{name} imports operation response policy'
-    lifetime = (BEAR / 'request_lifetime.h').read_text()
-    assert not re.search(r'\blb_reply_(?:header|rejected)\s*\(', lifetime), \
+    lifetime = (ROOT / 'littlebear_request_lifetime.h').read_text()
+    assert not re.search(r'\blittlebear_reply_(?:header|rejected)\s*\(', lifetime), \
         'Request lifetime must not construct protocol responses'
-    assert not re.search(r'\blb_task_(?:restart|reject|unlock)\s*\(', lifetime), \
+    assert not re.search(r'\blittlebear_task_(?:restart|reject|unlock)\s*\(', lifetime), \
         'Operation response and namespace-release policy belongs to operations'
-    writer = (BEAR / 'write_record_batch.h').read_text()
-    assert not re.search(r'\blb_task\b|\blb_directory\b|\blb_store_create_namespace\b|->revision|->writing\s*=', writer), \
+    writer = (ROOT / 'littlebear_write_record_batch.h').read_text()
+    assert not re.search(r'\bLittlebearTask\b|\bLittlebearDirectory\b|\blittlebear_store_create_namespace\b|->revision|->writing\s*=', writer), \
         'Batch execution must not own requests, namespace creation, guards or revisions'
-    heartbeat = BEAR / 'op_7_heartbeat.h'
-    assert not reachable(heartbeat) & {BEAR / 'owner_authorization.h', BEAR / 'subscriber_delivery.h'}
+    heartbeat = ROOT / 'littlebear_op_7_heartbeat.h'
+    assert not reachable(heartbeat) & {ROOT / 'littlebear_owner_authorization.h', ROOT / 'littlebear_subscriber_delivery.h'}
     for source in files:
-        assert not any((ROOT / 'datafriend') in dependency.parents for dependency in reachable(source)), \
+        assert not any(dependency.name.startswith('datafriend_') or (ROOT / 'datafriend') in dependency.parents for dependency in reachable(source)), \
             f'{source.name} depends on the application database/attribute schema'
-        assert not re.search(r'\blb_(?:service|operation_context)\b', source.read_text()), \
+        assert not re.search(r'\blittlebear_(?:service|operation_context)\b', source.read_text()), \
             f'{source.name} reintroduces an ambient service/context'
         assert not any((BEAR / 'tests') in dependency.parents for dependency in reachable(source)), \
             f'Production file {source.name} imports test support'

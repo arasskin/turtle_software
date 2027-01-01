@@ -23,7 +23,7 @@ targets:
   GenesisDF:
     platform: macOS
     type: extensionkit-extension
-    sources: [Entry.swift, Module.h, Module.m, ../channel.m]
+    sources: [Entry.swift, Module.h, Module.m, ../datafriend_volume_channel.m]
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: dev.genesis.studio.plus.volumes.extension
       SWIFT_OBJC_BRIDGING_HEADER: Module.h

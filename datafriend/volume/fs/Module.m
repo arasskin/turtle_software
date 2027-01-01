@@ -1,5 +1,5 @@
 #import "Module.h"
-#import "../channel.h"
+#import "../datafriend_volume_channel.h"
 #include <unistd.h>
 static NSError *err(int e) {
   return e ? [NSError errorWithDomain:NSPOSIXErrorDomain code:e userInfo:nil] : nil;
@@ -75,12 +75,12 @@ static FSItemAttributes *attrs(Node *n, NSDictionary *m) {
 - (NSDictionary *)call:(NSString *)op item:(FSItem *)item extra:(NSDictionary *)more {
   Node *n = (Node *)item;
   if (n.stale)
-    return DFError(ESTALE);
+    return datafriend_volume_error(ESTALE);
   if (!n.path.length && [op isEqual:@"stat"])
     return @{@"dir" : @YES};
   NSMutableDictionary *q = [@{@"op" : op, @"path" : n.path} mutableCopy];
   [q addEntriesFromDictionary:more];
-  return DFRequest(_link, q);
+  return datafriend_volume_request(_link, q);
 }
 - (uint64_t)maximumFileSize {
   // Studio exposes logical source files. The host still checks per-field limits.
@@ -175,7 +175,7 @@ static FSItemAttributes *attrs(Node *n, NSDictionary *m) {
     reply(nil, err(ENOENT));
     return;
   }
-  NSDictionary *m = DFRequest(_link, @{@"op" : @"stat", @"path" : path});
+  NSDictionary *m = datafriend_volume_request(_link, @{@"op" : @"stat", @"path" : path});
   if (failure(m)) {
     reply(nil, failure(m));
     return;
@@ -327,7 +327,7 @@ static FSItemAttributes *attrs(Node *n, NSDictionary *m) {
     reply(nil, err(EINVAL));
     return;
   }
-  NSDictionary *m = DFRequest(
+  NSDictionary *m = datafriend_volume_request(
       _link, @{@"op" : type == FSItemTypeDirectory ? @"mkdir" : @"create", @"path" : path});
   if (failure(m)) {
     reply(nil, failure(m));

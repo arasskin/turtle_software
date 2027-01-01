@@ -1,6 +1,6 @@
 # Compact reconciliation
 
-`littlebear/reconcile.h` is an independent, header-only implementation
+`littlebear_reconcile.h` is an independent, header-only implementation
 of range reconciliation for records with independent 64-bit IDs and fingerprints.
 It does not include or wrap upstream Negentropy. The vendored engine and C wrapper have been removed.
 
@@ -53,7 +53,7 @@ no local records still belong to a group, so peer-only IDs in those gaps are
 reconciled. A split selects 15 boundaries and obtains 16 child summaries. It
 does not enumerate the whole range or allocate a vector of cuts.
 
-`index_sync.h` adapts the existing shared wide index without building a
+`littlebear_index_sync.h` adapts the existing shared wide index without building a
 second in-memory copy. It uses the existing count/XOR summaries and rank
 selection directly, and fills bounded item arrays without allocating.
 `record.key` supplies the ID and `record.hash` supplies the fingerprint; the two

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 out="$PWD/build/volumes"
 mkdir -p "$out/fs"
 cp datafriend/volume/fs/* "$out/fs/"
-cp datafriend/volume/channel.* "$out/"
+cp datafriend_volume_channel.* "$out/"
 cd "$out/fs"
 xcodegen generate
 if [ -n "${DEVELOPMENT_TEAM:-}" ]; then

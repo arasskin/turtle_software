@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "flush.h"
+#include "datafriend_flush.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,7 +12,7 @@
   } while (0)
 
 typedef struct {
-  df_flush flush;
+  DatafriendFlush flush;
   pthread_mutex_t mutex;
   pthread_cond_t event;
   unsigned calls;
@@ -30,16 +30,16 @@ static int sync_disk(void *p) {
   return rc;
 }
 static void *barrier(void *p) {
-  CHECK(df_flush_barrier(p) == 0);
+  CHECK(datafriend_flush_barrier(p) == 0);
   return NULL;
 }
 static void *stop(void *p) {
-  CHECK(df_flush_stop(p) == 0);
+  CHECK(datafriend_flush_stop(p) == 0);
   return NULL;
 }
 static void *writer(void *p) {
   fixture *t = p;
-  df_flush_written(&t->flush);
+  datafriend_flush_written(&t->flush);
   pthread_mutex_lock(&t->mutex);
   t->ready = true;
   pthread_cond_broadcast(&t->event);
@@ -49,27 +49,27 @@ static void *writer(void *p) {
 static void init(fixture *t, bool block, bool fail, unsigned interval) {
   *t = (fixture){.block = block, .fail = fail};
   CHECK(!pthread_mutex_init(&t->mutex, NULL) && !pthread_cond_init(&t->event, NULL));
-  CHECK(!df_flush_init(&t->flush, sync_disk, t, interval));
+  CHECK(!datafriend_flush_init(&t->flush, sync_disk, t, interval));
 }
 static void destroy(fixture *t) {
-  df_flush_destroy(&t->flush);
+  datafriend_flush_destroy(&t->flush);
   pthread_cond_destroy(&t->event);
   pthread_mutex_destroy(&t->mutex);
 }
 int main(void) {
   fixture t;
-  df_flush *f = &t.flush;
+  DatafriendFlush *f = &t.flush;
   init(&t, false, false, 3600000);
   for (unsigned i = 0; i < 100; i++)
-    df_flush_written(f);
-  CHECK(!df_flush_barrier(f) && t.calls == 1);
-  CHECK(!df_flush_barrier(f) && t.calls == 1);
-  df_flush_written(f);
-  CHECK(!df_flush_stop(f) && t.calls == 2);
+    datafriend_flush_written(f);
+  CHECK(!datafriend_flush_barrier(f) && t.calls == 1);
+  CHECK(!datafriend_flush_barrier(f) && t.calls == 1);
+  datafriend_flush_written(f);
+  CHECK(!datafriend_flush_stop(f) && t.calls == 2);
   destroy(&t);
   init(&t, true, false, 3600000);
   pthread_t b, w, c;
-  df_flush_written(f);
+  datafriend_flush_written(f);
   CHECK(!pthread_create(&b, NULL, barrier, f));
   pthread_mutex_lock(&t.mutex);
   while (!t.calls)
@@ -87,22 +87,22 @@ int main(void) {
   CHECK(!pthread_join(w, NULL) && !pthread_join(b, NULL) && !pthread_join(c, NULL) && t.calls == 2);
   destroy(&t);
   init(&t, false, true, 3600000);
-  df_flush_written(f);
-  CHECK(df_flush_barrier(f) == EIO && df_flush_check(f) == EIO);
+  datafriend_flush_written(f);
+  CHECK(datafriend_flush_barrier(f) == EIO && datafriend_flush_check(f) == EIO);
   pthread_mutex_lock(&t.mutex);
   t.fail = false;
   pthread_mutex_unlock(&t.mutex);
-  CHECK(!df_flush_barrier(f) && !df_flush_check(f));
+  CHECK(!datafriend_flush_barrier(f) && !datafriend_flush_check(f));
   destroy(&t);
   init(&t, false, false, 20);
   struct timespec start, now;
   clock_gettime(CLOCK_MONOTONIC, &start);
   do {
-    df_flush_written(f);
+    datafriend_flush_written(f);
     nanosleep(&(struct timespec){0, 1000000}, NULL);
     clock_gettime(CLOCK_MONOTONIC, &now);
   } while ((now.tv_sec - start.tv_sec) * 1000000000LL + now.tv_nsec - start.tv_nsec < 200000000);
-  CHECK(df_flush_attempts(f) > 0);
+  CHECK(datafriend_flush_attempts(f) > 0);
   destroy(&t);
   puts("PASS: batching, periodic progress, nonblocking writes, barriers, shutdown and errors");
 }

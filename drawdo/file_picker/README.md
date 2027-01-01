@@ -5,16 +5,16 @@ The system owns the picker UI. There is no Sokol, Datafriend, image decoder,
 AndroidX, or text-buffer dependency.
 
 ```c
-#include "file_picker/picker.h"
+#include "drawdo_file_picker.h"
 
 // At event-loop startup; optional if the app polls every frame:
-drawdo_file_picker_notify(drawdo_loop_wake);
+drawdo_file_picker_notify(drawdo_native_loop_wake);
 
 // On a button press (false means busy, invalid kind, or unavailable bridge):
 drawdo_file_picker_open(FILE_PICKER_PHOTO); // FILE_PICKER_FILE opens the file browser
 
 // In the app's event processing:
-file_picker_result result = {0};
+DrawdoFilePickerResult result = {0};
 if (drawdo_file_picker_poll(&result)) {
   if (result.status == FILE_PICKER_SELECTED) {
     // result.path works with fopen(). Import/decode it here, or hand the
@@ -31,7 +31,7 @@ if (drawdo_file_picker_poll(&result)) {
 drawdo_file_picker_notify(NULL);
 ```
 
-`import_picture`, `show_error`, and `drawdo_loop_wake` are app functions, not library
+`import_picture`, `show_error`, and `drawdo_native_loop_wake` are app functions, not library
 requirements. The wake callback may run on a worker thread and must only signal
 the app loop. Application work happens when the app polls. There is one pending
 request/result; opening another is refused until the previous result is polled.
@@ -97,7 +97,7 @@ UIKit, PhotosUI and UniformTypeIdentifiers. Initialize on the main thread using
 the app window, for example during Sokol platform initialization:
 
 ```c
-#include "file_picker/native.h"
+#include "drawdo_file_picker_native.h"
 drawdo_file_picker_apple_init((void *)sapp_ios_get_window());
 ```
 

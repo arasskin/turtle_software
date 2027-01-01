@@ -25,7 +25,7 @@ pair of unsigned 64-bit identifiers for each record. The default `make server`
 and existing Datafriend clients retain their scalar wire format. The two
 servers must use separate cache files.
 
-- The record ID is `lb_pair(primary, member)`. Zero and `UINT64_MAX` are
+- The record ID is `littlebear_pair(primary, member)`. Zero and `UINT64_MAX` are
   valid in either position. A scalar uses member zero. A write to the same
   pair replaces that record. Different members under the same primary can
   be fetched, changed, erased and reconciled independently.
@@ -53,15 +53,15 @@ completion behavior. Server switches only route calls and supply their arguments
 
 | Wire ID | Operation file | Decisions owned here |
 | --- | --- | --- |
-| 0 | `op_0_begin_owner_sync.h` | First reconciliation round, current version, fresh owner intent and challenge |
-| 1 | `op_1_continue_reconciliation.h` | Reconciliation and deferred challenge when states differ |
-| 2 | `op_2_fetch_records.h` | Fetch keys and recheck the revision across asynchronous reads |
-| 3 | `op_3_apply_records_at_revision.h` | Verify owner, require revision, apply, publish, acknowledge |
-| 5 | `op_5_close_channel.h` | Remove subscription and release the channel |
-| 6 | `op_6_stream_record_changes.h` | Verify owner, allow older revision, check final fingerprint, silent success or reconciliation request |
-| 7 | `op_7_heartbeat.h` | Connection-scoped reply without namespace or owner checks |
-| 8 | `op_8_subscribe_to_records.h` | Subscription delivery mode and initial opening |
-| 9 | `op_9_presence.h` | Authenticated live images for mode 2 subscribers |
+| 0 | `littlebear_op_0_begin_owner_sync.h` | First reconciliation round, current version, fresh owner intent and challenge |
+| 1 | `littlebear_op_1_continue_reconciliation.h` | Reconciliation and deferred challenge when states differ |
+| 2 | `littlebear_op_2_fetch_records.h` | Fetch keys and recheck the revision across asynchronous reads |
+| 3 | `littlebear_op_3_apply_records_at_revision.h` | Verify owner, require revision, apply, publish, acknowledge |
+| 5 | `littlebear_op_5_close_channel.h` | Remove subscription and release the channel |
+| 6 | `littlebear_op_6_stream_record_changes.h` | Verify owner, allow older revision, check final fingerprint, silent success or reconciliation request |
+| 7 | `littlebear_op_7_heartbeat.h` | Connection-scoped reply without namespace or owner checks |
+| 8 | `littlebear_op_8_subscribe_to_records.h` | Subscription delivery mode and initial opening |
+| 9 | `littlebear_op_9_presence.h` | Authenticated live images for mode 2 subscribers |
 
 Wire ID 4 is retired and rejected. Operation 8 takes one delivery-mode byte:
 `0` for reconciliation notifications, `1` for record batches with reconciliation
@@ -70,11 +70,11 @@ fallback. Both modes return an initial reconciliation opening.
 Each operation exposes `begin`, `finish`, and (where needed) `resume` functions
 with explicit arguments. Network requests always enter through `begin`; the write
 operations verify signatures and consume sequences there, before namespace changes.
-Server dispatch uses the stable wire IDs and operation rules in `models.h`.
+Server dispatch uses the stable wire IDs and operation rules in `littlebear_models.h`.
 
 ## Shared specification
 
-`models.h` describes the shared world: wire magic and limits, operation IDs and
+`littlebear_models.h` describes the shared world: wire magic and limits, operation IDs and
 rules (supported, signed, connection-scoped, empty payload), parsed request views,
 response meanings, byte views, publication data, and peer/channel authorization
 state. It includes small functions expressing those rules, not just types.
@@ -82,21 +82,21 @@ Every component may use it. It imports container primitives, with no dependency
 on a Littlebear parser, operation, storage algorithm or transport.
 
 Server privately implements `parse_request_envelope`; operations consume the
-parsed `lb_request` model. Encoding lives in `codec.h`, directory observations
-in `namespaces.h`, and channel binding/release in `namespace_channels.h`.
+parsed `LittlebearRequest` model. Encoding lives in `littlebear_codec.h`, directory observations
+in `littlebear_namespaces.h`, and channel binding/release in `littlebear_namespace_channels.h`.
 The former `request_envelope.h`, `operation_ids.h`, `operation_result.h`, and
 `namespace_state.h` have been coalesced into these owners, without forwarding
 headers. Operation-private progress and resource management remain local.
 
 The resulting dependency changes are concrete:
 
-- Authorization now imports only `models.h` within Littlebear, plus libsodium;
+- Authorization now imports only `littlebear_models.h` within Littlebear, plus libsodium;
   it no longer imports parsing or channel management.
-- Channel management imports `models.h`; it no longer pulls in the namespace
+- Channel management imports `littlebear_models.h`; it no longer pulls in the namespace
   directory and index just to describe a peer.
 - Operations import the shared specification and their actual tools. Only close
   and subscribe import channel management; the others just use channel models.
-- `codec.h` imports models, while models does not depend on encoding.
+- `littlebear_codec.h` imports models, while models does not depend on encoding.
 
 This deliberately broadens visibility of the specification, while reducing
 accidental dependencies on behavior. It does not grant access to state instances;
@@ -145,19 +145,19 @@ checks for include cycles, and verifies server's direct imports.
 
 | Tool | Responsibility |
 | --- | --- |
-| `websocket.h` | Bounded HTTP upgrade, masking, fragmentation and control frames; directly owned by server |
-| `models.h` | Shared concepts, wire constants, request/response contract and operation rules |
-| `codec.h` | Encode/decode primitive values and encode response headers |
-| `namespace_channels.h` | Bind and release namespace channels; shared peer/channel shapes live in models |
-| `owner_authorization.h` | Challenge state, signature verification and replay checks using libsodium; operations encode challenge bytes |
-| `write_record_batch.h` | Execute validated batches with bounded concurrent writes; return completion, pending, capacity, conflict or failure |
-| `record_batch_codec.h` | Common put/delete decoding, duplicate IDs and fingerprint validation; op2 decodes fetch keys and op6 reads its fingerprint prefix |
-| `request_lifetime.h` | Shared request buffers, operation-state allocation, stable I/O slots, drain and outward effects |
-| `subscriber_delivery.h` | Namespace watches, shared batches, queue limits and reconciliation fallback |
-| `client_connections.h` | Socket state, connection slabs, timers, ready/wait queues and memory accounting |
-| `storage_uring.h` | Translate prepared storage requests into Linux kernel submissions |
-| `exchange.h`, `reconcile.h`, `index_sync.h` | Bounded reconciliation packets, comparison algorithm and index adapter |
-| `storage.h`, `namespaces.h`, `index.h`, `heap.h` | Record storage, namespace directory, index and value-file allocator |
+| `littlebear_websocket.h` | Bounded HTTP upgrade, masking, fragmentation and control frames; directly owned by server |
+| `littlebear_models.h` | Shared concepts, wire constants, request/response contract and operation rules |
+| `littlebear_codec.h` | Encode/decode primitive values and encode response headers |
+| `littlebear_namespace_channels.h` | Bind and release namespace channels; shared peer/channel shapes live in models |
+| `littlebear_owner_authorization.h` | Challenge state, signature verification and replay checks using libsodium; operations encode challenge bytes |
+| `littlebear_write_record_batch.h` | Execute validated batches with bounded concurrent writes; return completion, pending, capacity, conflict or failure |
+| `littlebear_record_batch_codec.h` | Common put/delete decoding, duplicate IDs and fingerprint validation; op2 decodes fetch keys and op6 reads its fingerprint prefix |
+| `littlebear_request_lifetime.h` | Shared request buffers, operation-state allocation, stable I/O slots, drain and outward effects |
+| `littlebear_subscriber_delivery.h` | Namespace watches, shared batches, queue limits and reconciliation fallback |
+| `littlebear_client_connections.h` | Socket state, connection slabs, timers, ready/wait queues and memory accounting |
+| `littlebear_storage_uring.h` | Translate prepared storage requests into Linux kernel submissions |
+| `littlebear_exchange.h`, `littlebear_reconcile.h`, `littlebear_index_sync.h` | Bounded reconciliation packets, comparison algorithm and index adapter |
+| `littlebear_storage.h`, `littlebear_namespaces.h`, `littlebear_index.h`, `littlebear_heap.h` | Record storage, namespace directory, index and value-file allocator |
 
 Operations contain their own task setup, response decisions, subscription revision
 updates, and completion steps. Op2 owns its key-list decoder and read loop. Op3
@@ -190,7 +190,7 @@ server -> client_connections, subscriber_delivery, storage_uring
 
 Publication is an explicit server step: it passes each completed namespace effect to
 subscriber delivery before freeing the request. Storage and write operations do not depend on connection
-objects. Delivery sees a socket-independent `lb_peer` and uses reserve/wake
+objects. Delivery sees a socket-independent `LittlebearPeer` and uses reserve/wake
 callbacks supplied by the transport. Its output remains shared across peers.
 The server embeds that peer in a socket client and pins buffers through send CQEs.
 
@@ -201,14 +201,14 @@ operation state machines with an already-authorized `writable` flag. It is not a
 network entry point and cannot be imported by production code. Shared container
 primitives are included directly from `../containers/`.
 
-The runtime is C99: structs, explicit lifetimes and error returns. `lb_task` owns
+The runtime is C99: structs, explicit lifetimes and error returns. `LittlebearTask` owns
 the batch, response and file buffers. The write tool prepares up to 16 independent
 record writes concurrently per batch within the shared 64-operation storage pool.
 Reads and synchronous callers retain the single-request path. Cancellation drains
 submitted I/O before releasing buffers or writer ownership. No coroutines,
 exceptions, STL containers or C++ runtime are used by the server.
 
-Each namespace has an ordered `containers/radix.h` index. Its keys are
+Each namespace has an ordered `containers_radix.h` index. Its keys are
 unsigned record IDs. Leaves store the same 24-byte records with file location
 and fingerprint. All namespaces in a store share one node pool. The index
 keeps cumulative counts and XORs for rank selection and range summaries.
@@ -335,7 +335,7 @@ and delivery checks use the same libsodium/xxhash helpers as the TCP tests.
 
 ## Channel storage
 
-Each connection grows a dense channel array on demand. A shared `ct_map` maps
+Each connection grows a dense channel array on demand. A shared `ContainersMap` maps
 opaque nonzero 32-bit wire IDs to array positions; sparse IDs do not allocate
 sparse storage. Active work holds an index across I/O, not a pointer into a
 relocatable array. Unsubscribe removes the mapping, swaps the final entry into
@@ -370,7 +370,7 @@ frame header and the shared body without a payload copy per recipient. The body
 stays alive through partial sends and cancellation completions, then is freed
 after the final recipient releases it. No per-namespace delta history is kept.
 The server emits one notification after the operation releases the write lock: successful
-changes carry a borrowed `lb_publication`, while aborts, restarts and unchanged
+changes carry a borrowed `LittlebearPublication`, while aborts, restarts and unchanged
 revisions pass `NULL`. The transport either queues that publication or marks
 subscribers for reconciliation, without walking the subscriber list twice.
 Successful network op6 uploads complete without allocating a reply buffer; rejection

@@ -1,7 +1,7 @@
-// Read the literal subset of a df_match initializer. No compiler, preprocessor,
+// Read the literal subset of a DatafriendMatch initializer. No compiler, preprocessor,
 // function calls or name resolution outside this allowlist.
 #import <Foundation/Foundation.h>
-#include "datafriend/borrow.h"
+#include "datafriend_borrow.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -34,13 +34,13 @@ static bool number(Parser *q, int64_t *v) {
   q->p = end;
   return true;
 }
-static bool term(Parser *q, bool subject, df_value *out) {
+static bool term(Parser *q, bool subject, DatafriendValue *out) {
   int64_t n;
   bool var = take(q, "df_var");
   if (var || take(q, "df_entity")) {
     if (!take(q, "(") || !number(q, &n) || n < 0 || n > (var ? 63 : UINT32_MAX) || !take(q, ")"))
       return false;
-    *out = var ? df_var((int)n) : df_entity((uint32_t)n);
+    *out = var ? datafriend_var((int)n) : datafriend_entity((uint32_t)n);
     return true;
   }
   if (subject)
@@ -66,17 +66,17 @@ static bool term(Parser *q, bool subject, df_value *out) {
       return false;
     q->p++;
     *p = 0;
-    *out = df_string_z(s);
+    *out = datafriend_string_z(s);
   } else {
     if (!take(q, "df_int") || !take(q, "(") || !number(q, &n))
       return false;
-    *out = df_int(n);
+    *out = datafriend_int(n);
   }
   return take(q, ")");
 }
 // Require the same attribute grants for predicates as for projected facts.
 // The extra host-owned clause restricts each subject before it can affect a match.
-static bool clause(Parser *q, df_match *m) {
+static bool clause(Parser *q, DatafriendMatch *m) {
   if (!take(q, "{") || !term(q, true, &m->entity) || !take(q, ","))
     return false;
   if (take(q, "DF_LOCAL")) {
@@ -102,15 +102,15 @@ static bool clause(Parser *q, df_match *m) {
     return false;
   return take(q, "}");
 }
-static bool sameSubject(df_value a, df_value b) {
+static bool sameSubject(DatafriendValue a, DatafriendValue b) {
   uint32_t x, y;
-  int variable = df_var_index(a);
-  return variable == df_var_index(b) && (variable >= 0 ||
-      (df_value_entity(a, &x) == DF_OK && df_value_entity(b, &y) == DF_OK && x == y));
+  int variable = datafriend_var_index(a);
+  return variable == datafriend_var_index(b) && (variable >= 0 ||
+      (datafriend_value_entity(a, &x) == DF_OK && datafriend_value_entity(b, &y) == DF_OK && x == y));
 }
-static int runQuery(df_store *s, char *input) {
+static int runQuery(DatafriendDatabase *s, char *input) {
   Parser q = {.p = input};
-  df_match clauses[32] = {0};
+  DatafriendMatch clauses[32] = {0};
   size_t n = 0;
   bool wrapped = take(&q, "df_match");
   if (wrapped) {
@@ -139,38 +139,38 @@ static int runQuery(df_store *s, char *input) {
       continue;
     if (n == 32)
       return 2;
-    clauses[n++] = (df_match){clauses[i].entity, SAMPLE_GRANT, df_bool(true), false};
+    clauses[n++] = (DatafriendMatch){clauses[i].entity, SAMPLE_GRANT, datafriend_bool(true), false};
   }
-  df_view *v = df_query_once(s, (df_query_spec){clauses, n, false});
+  DatafriendView *v = datafriend_query_once(s, (DatafriendQuerySpec){clauses, n, false});
   if (!v)
     return 2;
   NSMutableArray *facts = [NSMutableArray array];
-  for (size_t i = 0; i < df_view_size(v); i++) {
+  for (size_t i = 0; i < datafriend_view_size(v); i++) {
     uint64_t k;
-    df_view_at(v, i, &k);
+    datafriend_view_at(v, i, &k);
     unsigned e = k >> 32, a = (unsigned)k;
-    df_value raw; df_slice text;
+    DatafriendValue raw; DatafriendSlice text;
     int64_t number;
     id value = nil;
     NSString *name = a == SOURCE      ? @"source"
                      : a == TITLE     ? @"title"
                      : a == POINTER_X ? @"pointer_x"
                                       : nil;
-    if (name && df_view_get(v, e, a, &raw) == DF_OK) {
-      if (df_value_text(raw, &text) == DF_OK)
+    if (name && datafriend_view_get(v, e, a, &raw) == DF_OK) {
+      if (datafriend_value_text(raw, &text) == DF_OK)
         value = [[NSString alloc] initWithBytes:text.data
                                          length:text.size
                                        encoding:NSUTF8StringEncoding];
-      else if (df_value_int(raw, &number) == DF_OK)
+      else if (datafriend_value_int(raw, &number) == DF_OK)
         value = @(number);
     }
     if (!value) {
-      df_view_release(v);
+      datafriend_view_release(v);
       return 1;
     }
     [facts addObject:@{@"entity" : @(e), @"attribute" : name, @"value" : value}];
   }
-  df_view_release(v);
+  datafriend_view_release(v);
   NSData *json = [NSJSONSerialization dataWithJSONObject:facts
                                                  options:NSJSONWritingSortedKeys
                                                    error:nil];
@@ -188,13 +188,13 @@ int main(void) {
       return 2;
     input[len] = 0;
     char dir[] = "/private/tmp/df-query.XXXXXX";
-    df_store *s = sampleStore(dir);
+    DatafriendDatabase *s = sampleNamespace(dir);
     // Only the test host writes SAMPLE_GRANT. Another entity has visible attribute
     // names but must affect neither projections nor non-projecting joins.
-    set(s, 0, SAMPLE_GRANT, df_bool(true));
-    set(s, 42, SAMPLE_GRANT, df_bool(true));
-    set(s, 43, TITLE, df_string_z("Hidden"));
-    set(s, 43, SOURCE, df_string_z("private"));
+    set(s, 0, SAMPLE_GRANT, datafriend_bool(true));
+    set(s, 42, SAMPLE_GRANT, datafriend_bool(true));
+    set(s, 43, TITLE, datafriend_string_z("Hidden"));
+    set(s, 43, SOURCE, datafriend_string_z("private"));
     int rc = runQuery(s, input);
     if (rc == 2)
       fprintf(stderr, "Unsupported, disallowed or invalid df_match query.\n");

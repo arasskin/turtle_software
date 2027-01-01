@@ -1,6 +1,6 @@
 # Saved Datafriend queries
 
-Include `datafriend/queries.h` and link `datafriend::datafriend`. Opening
+Include `datafriend_queries.h` and link `datafriend::datafriend`. Opening
 an interpreter opts one store into the local attribute vocabulary in that
 header. Reserve those attribute IDs for the interpreter when using it.
 Ordinary Datafriend stores incur no catalog or watch cost until opened.
@@ -14,23 +14,23 @@ IDs are local to the instance. Two namespaces can define the same ID differently
 Serialize calls across a database as required by Datafriend.
 
 ```c
-df_queries *lib = df_queries_open(store, NULL, NULL);
+DatafriendQueries *lib = datafriend_queries_open(store, NULL, NULL);
 if (!lib) return false;
-df_saved_query *preview = df_queries_acquire(lib, selected_id);
+DatafriendSavedQuery *preview = datafriend_queries_acquire(lib, selected_id);
 if (preview) {
-    df_view *view = df_saved_query_result(preview);
+    DatafriendView *view = datafriend_saved_query_result(preview);
     if (view) display(view);
-    else show_error(df_saved_query_error(preview));
-    df_saved_query_release(&preview);
+    else show_error(datafriend_saved_query_error(preview));
+    datafriend_saved_query_release(&preview);
 }
-return df_queries_close(&lib);
+return datafriend_queries_close(&lib);
 ```
 
 For a live preview keep the handle across frames. After Datafriend finishes
-propagating edits, call `df_queries_sync(lib)` before reading results again.
+propagating edits, call `datafriend_queries_sync(lib)` before reading results again.
 If propagation spans frames, resume with the next budget. If sync fails,
 defer reads and retry. A definition error is local to that query. Check
-`df_saved_query_error` when the result is NULL. Repairing or restoring a
+`datafriend_saved_query_error` when the result is NULL. Repairing or restoring a
 definition updates existing handles on the next sync.
 
 An optional callback receives the supplied context and a query ID. It can
@@ -62,8 +62,8 @@ The catalog has no fixed query count limit.
 
 A descriptor with type `query` declares that facts of its attribute subscribe
 to their target definitions. A descriptor with type `entity` keeps references
-passive. Use `df_queries_binding(lib, entity, attr)` after sync and pass its
-nonzero ID to `df_queries_view(lib, id)` for a borrowed result. The last
+passive. Use `datafriend_queries_binding(lib, entity, attr)` after sync and pass its
+nonzero ID to `datafriend_queries_view(lib, id)` for a borrowed result. The last
 reference or explicit handle to disappear releases the watches. A dangling
 link remains tracked so restoring a definition can reactivate it.
 
@@ -76,17 +76,17 @@ can rebuild a reference map.
 
 ## Inspection and snapshots
 
-`df_queries_catalog` reports a borrowed definition view, the number of active
+`datafriend_queries_catalog` reports a borrowed definition view, the number of active
 definitions and the number with valid live results. Compare membership and
 binding revisions for equality across syncs on the same instance. Enumerate
-active IDs with `df_queries_active_at` and inspect their clause IDs, plan
+active IDs with `datafriend_queries_active_at` and inspect their clause IDs, plan
 attributes, projection bits, errors and reference counts with
-`df_queries_inspect`. Explicit holds are excluded from the consumer count.
-`df_queries_references_at` enumerates declared query attributes and their raw
+`datafriend_queries_inspect`. Explicit holds are excluded from the consumer count.
+`datafriend_queries_references_at` enumerates declared query attributes and their raw
 link views, including dangling links. Re-read borrowed data after changes.
 
-Use `df_queries_once(lib, id, &view)` for a detached snapshot without a live
-subscription. On `DF_OK`, release the returned view with `df_view_release`.
+Use `datafriend_queries_once(lib, id, &view)` for a detached snapshot without a live
+subscription. On `DF_OK`, release the returned view with `datafriend_view_release`.
 A missing definition or an invalid clause description gives `DF_ABSENT`.
 A failure executing a query gives `DF_ERROR`.
 

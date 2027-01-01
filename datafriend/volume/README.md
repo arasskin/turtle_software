@@ -44,7 +44,7 @@ direct writes through both transports. Edits remain visible. Use
 to undo them together. Rollback refuses to overwrite intervening changes
 from another writer. The host keeps the record in memory across turns.
 
-`grants.c` keeps the session ID, namespace and access booleans as local
+`datafriend_volume_grants.c` keeps the session ID, namespace and access booleans as local
 facts in the private GenesisPermissions namespace. A separate marker
 distinguishes an uninitialized session from a fully revoked session. Keep
 the database, other sessions' directories and authorization store private

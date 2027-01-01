@@ -1,4 +1,4 @@
-#include "../websocket.h"
+#include "../../littlebear_websocket.h"
 #include <assert.h>
 #include <stdlib.h>
 
@@ -9,22 +9,22 @@ static const char request[] =
 static int upgrade(const char *text, char *response) {
   uint8_t copy[8192];
   memcpy(copy, text, strlen(text));
-  return lb_ws_upgrade(copy, strlen(text), response);
+  return littlebear_ws_upgrade(copy, strlen(text), response);
 }
-static int frame(lb_websocket *w, unsigned opcode, bool fin, const uint8_t *data,
+static int frame(LittlebearWebsocket *w, unsigned opcode, bool fin, const uint8_t *data,
                  size_t size, uint8_t *output, size_t *count) {
   uint8_t header[14], byte = 0;
-  size_t n = lb_ws_header(header, (uint8_t)opcode, size);
+  size_t n = littlebear_ws_header(header, (uint8_t)opcode, size);
   int event = 0;
   if (!fin) header[0] &= 127;
   header[1] |= 128;
   memcpy(header + n, "mask", 4);
   for (size_t i = 0; i < n + 4; ++i) {
-    event = lb_ws_byte(w, header[i], &byte, 8*1024*1024+4);
+    event = littlebear_ws_byte(w, header[i], &byte, 8*1024*1024+4);
     if (event < 0) return event;
   }
   for (size_t i = 0; i < size; ++i) {
-    event = lb_ws_byte(w, data[i] ^ (uint8_t)"mask"[i%4], &byte, 8*1024*1024+4);
+    event = littlebear_ws_byte(w, data[i] ^ (uint8_t)"mask"[i%4], &byte, 8*1024*1024+4);
     if (event == 1) output[(*count)++] = byte;
     if (event < 0) return event;
   }
@@ -34,8 +34,8 @@ int main(void) {
   char response[256], accept[29], altered[8192];
   uint8_t output[70000], source[70000], byte;
   size_t count;
-  lb_websocket w;
-  lb_ws_accept("dGhlIHNhbXBsZSBub25jZQ==", accept);
+  LittlebearWebsocket w;
+  littlebear_ws_accept("dGhlIHNhbXBsZSBub25jZQ==", accept);
   assert(!strcmp(accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
   assert(upgrade(request, response) == 101);
   assert(strstr(response, "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"));
@@ -79,24 +79,24 @@ int main(void) {
   memset(&w, 0, sizeof(w));
   assert(frame(&w, 8, true, (const uint8_t *)"\3\350\300\200", 4, output, &count) == -1007);
   memset(&w, 0, sizeof(w));
-  assert(lb_ws_byte(&w, 0x82, &byte, 100) == 0);
-  assert(lb_ws_byte(&w, 0, &byte, 100) == -1002); /* unmasked */
+  assert(littlebear_ws_byte(&w, 0x82, &byte, 100) == 0);
+  assert(littlebear_ws_byte(&w, 0, &byte, 100) == -1002); /* unmasked */
   memset(&w, 0, sizeof(w));
   const uint8_t long_length[] = {0x82, 0xff, 0x80, 0, 0, 0, 0, 1, 0, 0, 1, 2, 3, 4};
   for (size_t i = 0; i < sizeof(long_length); ++i)
-    assert(lb_ws_byte(&w, long_length[i], &byte, UINT64_MAX) == (i+1 == sizeof(long_length) ? -1002 : 0));
+    assert(littlebear_ws_byte(&w, long_length[i], &byte, UINT64_MAX) == (i+1 == sizeof(long_length) ? -1002 : 0));
   /* The bulk unmask path crosses mask boundaries in arbitrary chunk sizes. */
   memset(&w, 0, sizeof(w));
   uint8_t header[14], masked[70000];
-  size_t n = lb_ws_header(header, 2, sizeof(source));
+  size_t n = littlebear_ws_header(header, 2, sizeof(source));
   header[1] |= 128; memcpy(header+n, "mask", 4);
-  for (size_t i = 0; i < n+4; ++i) assert(!lb_ws_byte(&w, header[i], &byte, sizeof(source)));
+  for (size_t i = 0; i < n+4; ++i) assert(!littlebear_ws_byte(&w, header[i], &byte, sizeof(source)));
   for (size_t i = 0; i < sizeof(source); ++i) masked[i] = source[i] ^ (uint8_t)"mask"[i%4];
   count = 0;
   while (count < sizeof(source)) {
     size_t amount = sizeof(source)-count;
     if (amount > 71) amount = 71;
-    count += lb_ws_data(&w, masked+count, output+count, amount);
+    count += littlebear_ws_data(&w, masked+count, output+count, amount);
   }
   assert(!w.have && !w.remaining && !memcmp(source, output, sizeof(source)));
   puts("websocket: handshake, length boundaries, masking, fragments, controls and close validation passed");

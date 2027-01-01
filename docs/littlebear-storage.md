@@ -1,23 +1,23 @@
 # Littlebear storage API
 
-`littlebear/storage.h` joins the namespace directory, ordered radix indexes and
-size-class value-file allocator. `storage_uring.h` handles io_uring submission
+`littlebear_storage.h` joins the namespace directory, ordered radix indexes and
+size-class value-file allocator. `littlebear_storage_uring.h` handles io_uring submission
 and completion. The C99 directory owns a dense array and 32-bit linear
 probing indices. A namespace index has two pointers, its root and the store's
 shared node pool. Look up the index again if the directory moves.
 
-`littlebear/index.h` uses `containers/radix.h`. Each sorted leaf holds up to
+`littlebear_index.h` uses `containers_radix.h`. Each sorted leaf holds up to
 32 records. Each record contains the unsigned 64-bit key, packed value-file
 reference and cached fingerprint. Compressed branches test the highest
 differing four bits first. This preserves the numeric order required for
 half-open ranges, ordinal selection and count-balanced reconciliation.
 Each child entry caches the cumulative count and XOR through that child.
-`index_sync.h` walks consecutive records in ascending order for leaf lists.
+`littlebear_index_sync.h` walks consecutive records in ascending order for leaf lists.
 
 The store releases every root before destroying the shared pool. Supported
 size classes allocate aligned 64 KiB chunks and keep at most one empty
 chunk per class. Other requests go directly to the allocator. The pool
-tracks requested and reserved bytes separately. `ct_pool_trim` releases
+tracks requested and reserved bytes separately. `containers_pool_trim` releases
 retained empty chunks.
 
 ## Member index
@@ -37,8 +37,8 @@ an outer slot and a residual rank inside that slot. A range wholly inside
 one primary uses a single primary lookup and a child range summary. Listing
 walks physical slots, expanding only the requested portion of each child.
 
-The namespace exclusively owns both levels. Use `lb_index_destroy` to
-release both. A shallow `ct_radix_snapshot` is unsafe for a member index.
+The namespace exclusively owns both levels. Use `littlebear_index_destroy` to
+release both. A shallow `containers_radix_snapshot` is unsafe for a member index.
 Concurrent I/O conflicts use the entire pair. The completion path looks
 up the primary again because other members can promote or shrink its tree
 while the operation is pending.

@@ -1,10 +1,10 @@
-#include "../../littlebear/codec.h"
-#include "datafriend/c_api.h"
+#include "littlebear_codec.h"
+#include "datafriend_c_api.h"
 
 #include "monocypher-ed25519.h"
 #include <stdio.h>
 #include <stdlib.h>
-#define check(x)                                                                                   \
+#define CHECK(x)                                                                                   \
   do {                                                                                             \
     if (!(x)) {                                                                                    \
       fprintf(stderr, "%d: %s\n", __LINE__, #x);                                                   \
@@ -13,29 +13,29 @@
   } while (0)
 static void unhex(uint8_t *out, const char *s) {
   for (; *s; s += 2)
-    check(sscanf(s, "%2hhx", out++) == 1);
+    CHECK(sscanf(s, "%2hhx", out++) == 1);
 }
-static void reject(void *id, lb_buffer bad) {
-  df_buffer error = {0};
-  check(df_identity_sign(id, bad.data, bad.size, &error) != 0);
-  df_free(error.data);
+static void reject(void *id, LittlebearBuffer bad) {
+  DatafriendBuffer error = {0};
+  CHECK(datafriend_identity_sign(id, bad.data, bad.size, &error) != 0);
+  datafriend_free(error.data);
 }
-static lb_buffer envelope(df_buffer key) {
-  lb_buffer w = {0};
-  lb_append(&w, lb_envelope_magic, 4);
-  lb_u32(&w, 1);
-  lb_u32(&w, 2);
-  lb_u8(&w, 3);
-  lb_blob(&w, lb_bytes_make(key.data, key.size));
-  lb_u64(&w, 123);
-  lb_u64(&w, 456);
+static LittlebearBuffer envelope(DatafriendBuffer key) {
+  LittlebearBuffer w = {0};
+  littlebear_append(&w, lb_envelope_magic, 4);
+  littlebear_u32(&w, 1);
+  littlebear_u32(&w, 2);
+  littlebear_u8(&w, 3);
+  littlebear_blob(&w, littlebear_bytes_make(key.data, key.size));
+  littlebear_u64(&w, 123);
+  littlebear_u64(&w, 456);
   char payload[256 * 1024], challenge[32];
   memset(payload, 'x', sizeof(payload));
   memset(challenge, 'c', 32);
-  lb_blob(&w, lb_bytes_make(payload, sizeof(payload)));
-  lb_append(&w, challenge, 32);
-  lb_u64(&w, 0);
-  check(!w.failed);
+  littlebear_blob(&w, littlebear_bytes_make(payload, sizeof(payload)));
+  littlebear_append(&w, challenge, 32);
+  littlebear_u64(&w, 0);
+  CHECK(!w.failed);
   return w;
 }
 int main(void) {
@@ -48,47 +48,47 @@ int main(void) {
   uint8_t secret[64], pub[32], signature[64];
   crypto_ed25519_key_pair(secret, pub, seed);
   crypto_ed25519_sign(signature, secret, NULL, 0);
-  check(memcmp(pub, expected, 32) == 0);
-  check(memcmp(signature, signed_empty, 64) == 0);
-  check(!memcmp(seed, (uint8_t[32]){0}, 32));
+  CHECK(memcmp(pub, expected, 32) == 0);
+  CHECK(memcmp(signature, signed_empty, 64) == 0);
+  CHECK(!memcmp(seed, (uint8_t[32]){0}, 32));
   crypto_wipe(secret, sizeof secret);
 
-  df_buffer a = {0}, b = {0};
-  void *first = df_identity_open(NULL, 0, 1, &a);
-  void *second = df_identity_open(NULL, 0, 1, &b);
-  check(first && second && a.size == 32 && b.size == 32 && memcmp(a.data, b.data, 32));
-  lb_buffer packet = envelope(a);
-  df_buffer proof = {0};
-  check(df_identity_sign(first, packet.data, packet.size, &proof) == 0);
-  check(proof.size == 64);
-  check(crypto_ed25519_check(proof.data, a.data, packet.data, packet.size) == 0);
-  lb_buffer session = envelope(a);
+  DatafriendBuffer a = {0}, b = {0};
+  void *first = datafriend_identity_open(NULL, 0, 1, &a);
+  void *second = datafriend_identity_open(NULL, 0, 1, &b);
+  CHECK(first && second && a.size == 32 && b.size == 32 && memcmp(a.data, b.data, 32));
+  LittlebearBuffer packet = envelope(a);
+  DatafriendBuffer proof = {0};
+  CHECK(datafriend_identity_sign(first, packet.data, packet.size, &proof) == 0);
+  CHECK(proof.size == 64);
+  CHECK(crypto_ed25519_check(proof.data, a.data, packet.data, packet.size) == 0);
+  LittlebearBuffer session = envelope(a);
   session.data[3] = lb_session_magic[3];
   reject(first, session);
   session.size -= 40;
-  lb_u64(&session, 0);
-  lb_append(&session, a.data, 32);
-  lb_append(&session, b.data, 32);
-  df_buffer bound = {0};
-  check(df_identity_sign(first, session.data, session.size, &bound) == 0);
-  check(crypto_ed25519_check(bound.data, a.data, session.data, session.size) == 0);
+  littlebear_u64(&session, 0);
+  littlebear_append(&session, a.data, 32);
+  littlebear_append(&session, b.data, 32);
+  DatafriendBuffer bound = {0};
+  CHECK(datafriend_identity_sign(first, session.data, session.size, &bound) == 0);
+  CHECK(crypto_ed25519_check(bound.data, a.data, session.data, session.size) == 0);
   reject(second, session);
   session.data[session.size - 65] = 1;
   reject(first, session);
-  df_free(bound.data);
-  lb_buffer_free(&session);
-  lb_buffer optimistic = envelope(a);
+  datafriend_free(bound.data);
+  littlebear_buffer_free(&session);
+  LittlebearBuffer optimistic = envelope(a);
   optimistic.data[12] = 6;
-  df_buffer fast_proof = {0};
-  check(df_identity_sign(first, optimistic.data, optimistic.size, &fast_proof) == 0);
-  check(crypto_ed25519_check(fast_proof.data, a.data, optimistic.data, optimistic.size) == 0);
-  check(crypto_ed25519_check(fast_proof.data, a.data, packet.data, packet.size) != 0);
+  DatafriendBuffer fast_proof = {0};
+  CHECK(datafriend_identity_sign(first, optimistic.data, optimistic.size, &fast_proof) == 0);
+  CHECK(crypto_ed25519_check(fast_proof.data, a.data, optimistic.data, optimistic.size) == 0);
+  CHECK(crypto_ed25519_check(fast_proof.data, a.data, packet.data, packet.size) != 0);
   packet.data[packet.size - 1] ^= 1;
-  check(crypto_ed25519_check(proof.data, a.data, packet.data, packet.size) != 0);
-  lb_buffer wrong = envelope(b);
+  CHECK(crypto_ed25519_check(proof.data, a.data, packet.data, packet.size) != 0);
+  LittlebearBuffer wrong = envelope(b);
   reject(first, wrong);
-  lb_buffer_free(&wrong);
-  reject(first, (lb_buffer){.data = (uint8_t *)"arbitrary protocol", .size = 18});
+  littlebear_buffer_free(&wrong);
+  reject(first, (LittlebearBuffer){.data = (uint8_t *)"arbitrary protocol", .size = 18});
   packet.size--;
   reject(first, packet);
   packet.size++;
@@ -99,38 +99,38 @@ int main(void) {
     reject(first, packet);
     packet.data[offsets[i]] = saved;
   }
-  check(lb_append(&packet, "trailing", 8));
+  CHECK(littlebear_append(&packet, "trailing", 8));
   reject(first, packet);
-  lb_buffer_free(&packet);
-  lb_buffer_free(&optimistic);
+  littlebear_buffer_free(&packet);
+  littlebear_buffer_free(&optimistic);
   const char context[] = "icare.push.v1.POST/v1/notify", message[] = "request";
-  df_buffer app_proof = {0};
-  check(df_identity_sign_message(first, (const uint8_t *)context, strlen(context),
+  DatafriendBuffer app_proof = {0};
+  CHECK(datafriend_identity_sign_message(first, (const uint8_t *)context, strlen(context),
                                  (const uint8_t *)message, strlen(message), &app_proof) == 0);
-  lb_buffer framed = {0};
-  lb_append(&framed, "DFM1", 4);
-  lb_blob(&framed, lb_bytes_make(context, strlen(context)));
-  lb_blob(&framed, lb_bytes_make(message, strlen(message)));
-  check(crypto_ed25519_check(app_proof.data, a.data, framed.data, framed.size) == 0);
-  check(crypto_ed25519_check(app_proof.data, a.data, (const uint8_t *)message, strlen(message)) !=
+  LittlebearBuffer framed = {0};
+  littlebear_append(&framed, "DFM1", 4);
+  littlebear_blob(&framed, littlebear_bytes_make(context, strlen(context)));
+  littlebear_blob(&framed, littlebear_bytes_make(message, strlen(message)));
+  CHECK(crypto_ed25519_check(app_proof.data, a.data, framed.data, framed.size) == 0);
+  CHECK(crypto_ed25519_check(app_proof.data, a.data, (const uint8_t *)message, strlen(message)) !=
         0);
   framed.data[8] ^= 1;
-  check(crypto_ed25519_check(app_proof.data, a.data, framed.data, framed.size) != 0);
-  lb_buffer_free(&framed);
-  df_buffer bad_context = {0};
-  check(df_identity_sign_message(first, NULL, 0, NULL, 0, &bad_context) != 0);
-  df_buffer invalid = {0};
-  check(!df_identity_open((const uint8_t *)"../bad", 6, 0, &invalid));
-  df_identity_close(first);
-  df_identity_close(second);
-  df_identity_close(NULL);
-  df_free(a.data);
-  df_free(b.data);
-  df_free(proof.data);
-  df_free(fast_proof.data);
-  df_free(app_proof.data);
-  df_free(bad_context.data);
-  df_free(invalid.data);
+  CHECK(crypto_ed25519_check(app_proof.data, a.data, framed.data, framed.size) != 0);
+  littlebear_buffer_free(&framed);
+  DatafriendBuffer bad_context = {0};
+  CHECK(datafriend_identity_sign_message(first, NULL, 0, NULL, 0, &bad_context) != 0);
+  DatafriendBuffer invalid = {0};
+  CHECK(!datafriend_identity_open((const uint8_t *)"../bad", 6, 0, &invalid));
+  datafriend_identity_close(first);
+  datafriend_identity_close(second);
+  datafriend_identity_close(NULL);
+  datafriend_free(a.data);
+  datafriend_free(b.data);
+  datafriend_free(proof.data);
+  datafriend_free(fast_proof.data);
+  datafriend_free(app_proof.data);
+  datafriend_free(bad_context.data);
+  datafriend_free(invalid.data);
   puts("native identities: RFC8032, isolated handles, signature verification, envelope rejection "
        "passed");
 }

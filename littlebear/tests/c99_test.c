@@ -17,37 +17,37 @@ static uint64_t random_word(void) {
   return random_state;
 }
 static void model(void) {
-  ct_pool pool;
-  lb_index index;
-  ct_record expected[2048];
+  ContainersPool pool;
+  LittlebearIndex index;
+  ContainersRecord expected[2048];
   bool present[2048] = {false};
   size_t step, i;
-  ct_range all = {0, 0, false};
-  ct_pool_init(&pool, NULL);
-  index = lb_index_create(&pool);
+  ContainersRange all = {0, 0, false};
+  containers_pool_init(&pool, NULL);
+  index = littlebear_index_create(&pool);
   for (step = 0; step < 20000; ++step) {
     size_t k = (size_t)(random_word() % 2048);
-    ct_record r = {k, random_word() | 1, random_word()};
+    ContainersRecord r = {k, random_word() | 1, random_word()};
     if (random_word() % 3) {
-      CHECK(lb_index_set(&index, k, r.value, r.hash) >= 0);
+      CHECK(littlebear_index_set(&index, k, r.value, r.hash) >= 0);
       expected[k] = r;
       present[k] = true;
     } else {
-      CHECK(lb_index_erase(&index, k) == (present[k] ? 1 : 0));
+      CHECK(littlebear_index_erase(&index, k) == (present[k] ? 1 : 0));
       present[k] = false;
     }
     if (step % 71 == 0) {
-      ct_summary summary = lb_index_summary(&index, all);
+      ContainersSummary summary = littlebear_index_summary(&index, all);
       uint64_t count = 0, hash = 0;
-      CHECK(ct_radix_validate(&index));
+      CHECK(containers_radix_validate(&index));
       for (i = 0; i < 2048; ++i) {
-        ct_record found;
-        bool exists = lb_index_find(&index, i, &found);
+        ContainersRecord found;
+        bool exists = littlebear_index_find(&index, i, &found);
         CHECK(exists == present[i]);
         if (exists) {
           CHECK(found.key == expected[i].key && found.value == expected[i].value &&
                 found.hash == expected[i].hash);
-          CHECK(lb_index_select(&index, count, &found) && found.key == i);
+          CHECK(littlebear_index_select(&index, count, &found) && found.key == i);
           ++count;
           hash ^= expected[i].hash;
         }
@@ -56,46 +56,46 @@ static void model(void) {
     }
   }
   {
-    lb_recon_workspace work;
+    LittlebearReconWorkspace work;
     uint8_t bytes[4096];
-    lb_recon_output out = {bytes, sizeof(bytes), 0, 0};
-    CHECK(lb_recon_begin(lb_index_source(&index), &work, &out) == lb_recon_status_complete);
+    LittlebearReconOutput out = {bytes, sizeof(bytes), 0, 0};
+    CHECK(littlebear_recon_begin(littlebear_index_source(&index), &work, &out) == lb_recon_status_complete);
     CHECK(out.size >= 4 && !memcmp(bytes, "LBR\3", 4));
   }
-  lb_index_destroy(&index);
-  ct_pool_destroy(&pool);
+  littlebear_index_destroy(&index);
+  containers_pool_destroy(&pool);
   CHECK(!pool.stats.live_bytes && !pool.stats.reserved_bytes);
 }
-static lb_buffer batch(uint64_t id, const char *value) {
-  lb_buffer fact = {0}, hashed = {0}, out = {0};
-  lb_u64(&hashed, id);
-  lb_append(&hashed, value, strlen(value));
-  lb_u64(&fact, XXH64(hashed.data, hashed.size, 0));
-  lb_append(&fact, value, strlen(value));
-  lb_u32(&out, 1);
-  lb_u64(&out, id);
-  lb_u8(&out, 1);
-  lb_blob(&out, lb_buffer_bytes(&fact));
-  lb_buffer_free(&fact);
-  lb_buffer_free(&hashed);
+static LittlebearBuffer batch(uint64_t id, const char *value) {
+  LittlebearBuffer fact = {0}, hashed = {0}, out = {0};
+  littlebear_u64(&hashed, id);
+  littlebear_append(&hashed, value, strlen(value));
+  littlebear_u64(&fact, XXH64(hashed.data, hashed.size, 0));
+  littlebear_append(&fact, value, strlen(value));
+  littlebear_u32(&out, 1);
+  littlebear_u64(&out, id);
+  littlebear_u8(&out, 1);
+  littlebear_blob(&out, littlebear_buffer_bytes(&fact));
+  littlebear_buffer_free(&fact);
+  littlebear_buffer_free(&hashed);
   return out;
 }
 static void sync_lifetime(void) {
   char path[] = "/tmp/littlebear-c99-XXXXXX";
   int fd = mkstemp(path);
   lb_test_cache service = {0};
-  lb_namespace ns = {1, 2};
-  lb_task task;
-  lb_buffer payload = batch(17, "first"), reply = {0}, fetch = {0};
+  LittlebearNamespace ns = {1, 2};
+  LittlebearTask task;
+  LittlebearBuffer payload = batch(17, "first"), reply = {0}, fetch = {0};
   uint64_t first_revision;
   CHECK(fd >= 0);
   close(fd);
   CHECK(lb_test_cache_create(&service, path, 77, 1 << 20).code == lb_error_ok);
-  CHECK(lb_test_handle(&service, 0, ns, false, 0, 0, lb_bytes_make("LBR\3\1\0\0", 7), &reply));
+  CHECK(lb_test_handle(&service, 0, ns, false, 0, 0, littlebear_bytes_make("LBR\3\1\0\0", 7), &reply));
   CHECK(reply.data[0] == 3);
-  lb_buffer_free(&reply);
-  CHECK(lb_test_task_prepare(&task, 3, ns, true, 77, 0, lb_buffer_bytes(&payload)));
-  lb_buffer_free(&payload);
+  littlebear_buffer_free(&reply);
+  CHECK(lb_test_task_prepare(&task, 3, ns, true, 77, 0, littlebear_buffer_bytes(&payload)));
+  littlebear_buffer_free(&payload);
   lb_test_task_step(&task, &service);
   CHECK(task.pending.first.owner && task.pending.first.state == lb_phase_ready && lb_test_cache_writing(&service, ns));
   lb_test_task_dispose(&task, &service);
@@ -103,41 +103,41 @@ static void sync_lifetime(void) {
   CHECK(lb_test_cache_fingerprint(&service, ns) == 0);
   payload = batch(17, "second");
   CHECK(lb_test_handle(&service, 3, ns, true, 77, lb_test_cache_revision(&service, ns),
-                  lb_buffer_bytes(&payload), &reply));
+                  littlebear_buffer_bytes(&payload), &reply));
   CHECK(reply.data[0] == 0);
-  lb_buffer_free(&reply);
-  lb_buffer_free(&payload);
+  littlebear_buffer_free(&reply);
+  littlebear_buffer_free(&payload);
   first_revision = lb_test_cache_revision(&service, ns);
-  lb_u32(&fetch, 1);
-  lb_u64(&fetch, 17);
-  CHECK(lb_test_task_prepare(&task, 2, ns, false, 77, first_revision, lb_buffer_bytes(&fetch)));
+  littlebear_u32(&fetch, 1);
+  littlebear_u64(&fetch, 17);
+  CHECK(lb_test_task_prepare(&task, 2, ns, false, 77, first_revision, littlebear_buffer_bytes(&fetch)));
   lb_test_task_step(&task, &service);
   CHECK(task.pending.first.owner);
   {
-    lb_store_io_operation op = {0};
+    LittlebearStoreIoOperation op = {0};
     ssize_t n;
-    CHECK(lb_store_start_io(&task.pending.first, &op).code == lb_error_ok);
+    CHECK(littlebear_store_start_io(&task.pending.first, &op).code == lb_error_ok);
     n = pread(op.fd, op.buffer, op.length, (off_t)op.offset);
     CHECK(n > 0);
     payload = batch(18, "other record");
-    CHECK(lb_test_handle(&service, 3, ns, true, 77, first_revision, lb_buffer_bytes(&payload), &reply));
+    CHECK(lb_test_handle(&service, 3, ns, true, 77, first_revision, littlebear_buffer_bytes(&payload), &reply));
     CHECK(reply.data[0] == 0);
-    lb_buffer_free(&reply);
-    lb_buffer_free(&payload);
-    CHECK(lb_store_complete_io(&task.pending.first, (int)n).code == lb_error_ok);
+    littlebear_buffer_free(&reply);
+    littlebear_buffer_free(&payload);
+    CHECK(littlebear_store_complete_io(&task.pending.first, (int)n).code == lb_error_ok);
     lb_test_task_step(&task, &service);
     CHECK(task.phase == lb_task_done && task.reply.data[0] == 1 && task.reply.size > 17);
   }
   lb_test_task_dispose(&task, &service);
-  lb_buffer_free(&fetch);
+  littlebear_buffer_free(&fetch);
   /* Entire batches validate before any mutation, including truncated facts. */
   first_revision = lb_test_cache_revision(&service, ns);
   payload = batch(17, "invalid");
   --payload.size;
-  CHECK(lb_test_handle(&service, 3, ns, true, 77, first_revision, lb_buffer_bytes(&payload), &reply));
+  CHECK(lb_test_handle(&service, 3, ns, true, 77, first_revision, littlebear_buffer_bytes(&payload), &reply));
   CHECK(reply.data[0] == 2 && lb_test_cache_revision(&service, ns) == first_revision);
-  lb_buffer_free(&payload);
-  lb_buffer_free(&reply);
+  littlebear_buffer_free(&payload);
+  littlebear_buffer_free(&reply);
   lb_test_cache_destroy(&service);
   unlink(path);
 }

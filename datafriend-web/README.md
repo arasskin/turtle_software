@@ -6,9 +6,8 @@ Original hashes and dependent working-tree snapshots are recorded in
 licenses remain intact. [Upstream README](UPSTREAM-README.md) describes the native
 engine; its DrawDo documentation/application links refer to that original workspace.
 
-`protocol/` contains only the client codec and reconciliation headers (plus C++
-adapters) from Littlebear. There is no bundled server. These headers retain their
-original bytes and recorded hashes; client includes now use this location.
+The client codec and reconciliation headers use the `datafriend_web_protocol_`
+prefix. The original hashes in the provenance file describe the imported snapshot.
 
 ## Browser build
 
@@ -44,10 +43,10 @@ through the fixed-upstream bridge to Littlebear.
 
 ## Changes from the native engine
 
-- `browser/bridge.c`: small exported state-document and network interface.
+- `datafriend_web_browser_bridge.c`: small exported state-document and network interface.
 - `browser/client.mjs`: session/store lifetimes, subscriptions, JSON boundary, pump.
-- `browser/flush.c`: no asynchronous disk thread; browser stores are buffered.
-- `src/engine.c`: Emscripten-only `MDB_NOLOCK | MDB_WRITEMAP`. One JS context owns
+- `datafriend_web_browser_flush.c`: no asynchronous disk thread; browser stores are buffered.
+- `datafriend_web_engine.c`: Emscripten-only `MDB_NOLOCK | MDB_WRITEMAP`. One JS context owns
   each store; MEMFS mappings are copies, so commits must update the mapped memory.
 - `browser/build.sh`: compiles the existing engine, AELMDB, and Monocypher with
   Emscripten. Native `CMakeLists.txt` remains usable.

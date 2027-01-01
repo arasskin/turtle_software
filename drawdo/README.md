@@ -17,7 +17,7 @@ launcher builds its interpreter from [the bundled source](../third_party/janet/)
 - [UI](ui/README.md) provides geometry, hit testing, retained scenes, the text cache,
   GLES and Metal rendering, and visible range queries.
 - [Native](native/README.md) contains the event loop, Android bridge helpers,
-  and [Mac development handoff](native/macos/mac.h). The [snapshot helper](ui/snapshot.h)
+  and [Mac development handoff](../drawdo_native_macos_mac.h). The [snapshot helper](../drawdo_ui_snapshot.h)
   transfers transient Datafriend facts between debug processes.
 - [Text buffers](text_buffers/README.md) and [accessibility](accessible_ui/README.md)
   include C interfaces and native mobile adapters. Text buffers also support macOS through AppKit.

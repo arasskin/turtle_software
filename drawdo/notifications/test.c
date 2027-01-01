@@ -1,4 +1,4 @@
-#include "notifications/notifications.h"
+#include "drawdo_notifications.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -17,7 +17,7 @@ int main(void) {
   CHECK(!pthread_create(&thread, NULL, register_device, NULL));
   CHECK(!pthread_join(thread, NULL));
   drawdo_notifications_wake(wake);
-  notification_registration r = drawdo_notifications_take();
+  DrawdoNotificationsRegistration r = drawdo_notifications_take();
   CHECK(wakes == 1 && r.changed && !r.retry && !strcmp(r.fid, "device_1"));
   drawdo_notifications_registered(NULL);
   drawdo_notifications_registered("bad\"id");

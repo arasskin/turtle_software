@@ -1,4 +1,4 @@
-#include "datafriend/borrow.h"
+#include "datafriend_borrow.h"
 #include <node_api.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,8 +10,8 @@
     }                                                                                              \
   } while (0)
 #define OK(x) CHECK((x) == napi_ok)
-static df_store *store;
-static df_watch *watch;
+static DatafriendDatabase *ns;
+static DatafriendWatch *watch;
 enum {
   TITLE = DF_LOCAL | 1,
   SOURCE = DF_LOCAL | 2,
@@ -25,27 +25,27 @@ static napi_value facts(napi_env env, napi_callback_info info) {
   if (n) {
     napi_valuetype t;
     OK(napi_typeof(env, args[0], &t));
-    df_edit edit = {0};
+    DatafriendEdit edit = {0};
     if (t == napi_number) {
       int32_t x;
       OK(napi_get_value_int32(env, args[0], &x));
-      CHECK(df_set(&edit, 0, POINTER_X, df_int(x)));
+      CHECK(datafriend_set(&edit, 0, POINTER_X, datafriend_int(x)));
     } else {
       char s[60001];
       size_t len;
       OK(napi_get_value_string_utf8(env, args[0], NULL, 0, &len));
       CHECK(len < sizeof(s));
       OK(napi_get_value_string_utf8(env, args[0], s, sizeof(s), &len));
-      CHECK(df_set(&edit, 42, SOURCE, df_string(s, len)));
+      CHECK(datafriend_set(&edit, 42, SOURCE, datafriend_string(s, len)));
     }
-    CHECK(df_edit_apply(store, &edit) == DF_OK);
-    df_edit_free(&edit);
+    CHECK(datafriend_edit_apply(ns, &edit) == DF_OK);
+    datafriend_edit_free(&edit);
   }
   OK(napi_create_object(env, &result));
-  df_view *v = watch->result;
-  for (size_t i = 0; i < df_view_size(v); i++) {
+  DatafriendView *v = watch->result;
+  for (size_t i = 0; i < datafriend_view_size(v); i++) {
     uint64_t k;
-    CHECK(df_view_at(v, i, &k));
+    CHECK(datafriend_view_at(v, i, &k));
     unsigned e = k >> 32, a = (unsigned)k;
     const char *attr = e == 42 && a == TITLE      ? "title"
                        : e == 42 && a == SOURCE   ? "source"
@@ -54,16 +54,16 @@ static napi_value facts(napi_env env, napi_callback_info info) {
     if (!attr)
       continue;
     char path[64], buf[40];
-    df_value raw; df_slice value;
+    DatafriendValue raw; DatafriendSlice value;
     snprintf(path, sizeof path, "/%u/%s", e, attr);
-    CHECK(df_view_get(v, e, a, &raw) == DF_OK);
+    CHECK(datafriend_view_get(v, e, a, &raw) == DF_OK);
     if (a == POINTER_X) {
       int64_t x;
-      CHECK(df_value_int(raw, &x) == DF_OK);
+      CHECK(datafriend_value_int(raw, &x) == DF_OK);
       int len = snprintf(buf, sizeof buf, "%lld\n", (long long)x);
       OK(napi_create_string_utf8(env, buf, len, &val));
     } else {
-      CHECK(df_value_text(raw, &value) == DF_OK);
+      CHECK(datafriend_value_text(raw, &value) == DF_OK);
       OK(napi_create_string_utf8(env, (const char *)value.data, value.size, &val));
     }
     OK(napi_set_named_property(env, result, path, val));
@@ -72,28 +72,28 @@ static napi_value facts(napi_env env, napi_callback_info info) {
 }
 static void cleanup(void *unused) {
   (void)unused;
-  df_watch_remove(store, &watch);
-  df_buffer err = {0};
-  CHECK(df_store_close(store, &err) == DF_OK);
+  datafriend_watch_remove(ns, &watch);
+  DatafriendBuffer err = {0};
+  CHECK(datafriend_database_close(ns, &err) == DF_OK);
 }
 NAPI_MODULE_INIT() {
   (void)exports;
-  df_buffer err = {0};
+  DatafriendBuffer err = {0};
   CHECK(getenv("FIXTURE_DIR"));
-  store = df_store_open_scoped(
-      &(df_options){.directory = getenv("FIXTURE_DIR"), .namespace_name = "example"}, &err);
-  if (!store)
+  ns = datafriend_database_open_wire(
+      &(DatafriendOptions){.directory = getenv("FIXTURE_DIR"), .database_name = "example"}, &err);
+  if (!ns)
     fprintf(stderr, "%.*s\n", (int)err.size, err.data);
-  CHECK(store);
-  df_edit e = {0};
-  CHECK(df_set(&e, 0, POINTER_X, df_int(100)));
-  CHECK(df_set(&e, 42, TITLE, df_string_z("Layout\n")));
-  CHECK(df_set(&e, 42, SOURCE, df_string_z("int x = 1;\n")));
-  CHECK(df_set(&e, 42, PRIVATE, df_string_z("hidden")));
-  CHECK(df_edit_apply(store, &e) == DF_OK);
-  df_edit_free(&e);
-  watch = df_watch_query(store, (df_query_spec){.all = true}, (df_closure){0});
-  CHECK(watch && df_view_size(watch->result) == 4);
+  CHECK(ns);
+  DatafriendEdit e = {0};
+  CHECK(datafriend_set(&e, 0, POINTER_X, datafriend_int(100)));
+  CHECK(datafriend_set(&e, 42, TITLE, datafriend_string_z("Layout\n")));
+  CHECK(datafriend_set(&e, 42, SOURCE, datafriend_string_z("int x = 1;\n")));
+  CHECK(datafriend_set(&e, 42, PRIVATE, datafriend_string_z("hidden")));
+  CHECK(datafriend_edit_apply(ns, &e) == DF_OK);
+  datafriend_edit_free(&e);
+  watch = datafriend_watch_query(ns, (DatafriendQuerySpec){.all = true}, (DatafriendClosure){0});
+  CHECK(watch && datafriend_view_size(watch->result) == 4);
   OK(napi_add_env_cleanup_hook(env, cleanup, NULL));
   napi_value f;
   OK(napi_create_function(env, "facts", NAPI_AUTO_LENGTH, facts, NULL, &f));

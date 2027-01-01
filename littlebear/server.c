@@ -1,7 +1,7 @@
 /* Linux transport: one io_uring completion loop for sockets and file storage. */
 #define _GNU_SOURCE
-#include "../containers/map.h"
-#include "storage_uring.h"
+#include "../containers_map.h"
+#include "../littlebear_storage_uring.h"
 #include <arpa/inet.h>
 #include <netinet/tcp.h>
 #include <signal.h>
@@ -9,22 +9,22 @@
 #include <sys/random.h>
 #include <sys/un.h>
 #include <time.h>
-#include "client_connections.h"
-#include "websocket.h"
-#include "models.h"
-#include "codec.h"
-#include "namespace_channels.h"
-#include "owner_authorization.h"
-#include "subscriber_delivery.h"
-#include "op_0_begin_owner_sync.h"
-#include "op_1_continue_reconciliation.h"
-#include "op_2_fetch_records.h"
-#include "op_3_apply_records_at_revision.h"
-#include "op_5_close_channel.h"
-#include "op_6_stream_record_changes.h"
-#include "op_7_heartbeat.h"
-#include "op_8_subscribe_to_records.h"
-#include "op_9_presence.h"
+#include "../littlebear_client_connections.h"
+#include "../littlebear_websocket.h"
+#include "../littlebear_models.h"
+#include "../littlebear_codec.h"
+#include "../littlebear_namespace_channels.h"
+#include "../littlebear_owner_authorization.h"
+#include "../littlebear_subscriber_delivery.h"
+#include "../littlebear_op_0_begin_owner_sync.h"
+#include "../littlebear_op_1_continue_reconciliation.h"
+#include "../littlebear_op_2_fetch_records.h"
+#include "../littlebear_op_3_apply_records_at_revision.h"
+#include "../littlebear_op_5_close_channel.h"
+#include "../littlebear_op_6_stream_record_changes.h"
+#include "../littlebear_op_7_heartbeat.h"
+#include "../littlebear_op_8_subscribe_to_records.h"
+#include "../littlebear_op_9_presence.h"
 /* Server is the only network dispatcher. Operations own authorization, policy,
  * resumable work and completion; transports only deliver their envelopes. */
 /* Bounded per-batch share of the global storage pool. Override to 1 only when
@@ -36,13 +36,13 @@ enum { TCP_LISTENER, WS_LISTENER, TLS_LISTENER, LISTENER_COUNT };
 typedef struct listener {
   int fd;
   bool accepting, cancelling_accept, accept_cancel_requested;
-  completion accept, cancel_accept;
+  LittlebearCompletion accept, cancel_accept;
   uint64_t accept_retry;
 } listener;
 typedef struct loop {
   struct io_uring ring;
   listener listeners[LISTENER_COUNT];
-  connections connections;
+  LittlebearConnections connections;
   bool shutdown_started, tls_proxy;
 } loop;
 typedef struct options {
@@ -61,66 +61,66 @@ static uint64_t now_ms(void) {
     abort();
   return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
 }
-static void publish_changes(lb_task *t, lb_subscribers *subscribers) {
+static void publish_changes(LittlebearTask *t, LittlebearSubscribers *subscribers) {
   if (!t->changed) return;
-  subscribers_changed(subscribers, t->ns, t->publish ? &t->publication : NULL);
+  littlebear_subscribers_changed(subscribers, t->ns, t->publish ? &t->publication : NULL);
   t->changed = false;
 }
-static void dispose_task(lb_task *t, lb_directory *namespaces, size_t *active_writers,
-                         lb_subscribers *subscribers) {
+static void dispose_task(LittlebearTask *t, LittlebearDirectory *namespaces, size_t *active_writers,
+                         LittlebearSubscribers *subscribers) {
   /* Socket close cannot release buffers while the kernel still owns file I/O. */
-  if (!lb_task_drain(t)) abort();
+  if (!littlebear_task_drain(t)) abort();
   switch (t->operation) {
-  case lb_op_apply_records_at_revision: lb_apply_records_at_revision_release(t, namespaces, active_writers); break;
-  case lb_op_stream_record_changes: lb_stream_record_changes_release(t, namespaces, active_writers); break;
+  case lb_op_apply_records_at_revision: littlebear_apply_records_at_revision_release(t, namespaces, active_writers); break;
+  case lb_op_stream_record_changes: littlebear_stream_record_changes_release(t, namespaces, active_writers); break;
   default: break;
   }
   publish_changes(t, subscribers);
   switch (t->operation) {
-  case lb_op_fetch_records: lb_fetch_records_dispose(t); break;
-  case lb_op_apply_records_at_revision: lb_apply_records_at_revision_dispose(t); break;
-  case lb_op_stream_record_changes: lb_stream_record_changes_dispose(t); break;
-  default: lb_task_dispose(t); break;
+  case lb_op_fetch_records: littlebear_fetch_records_dispose(t); break;
+  case lb_op_apply_records_at_revision: littlebear_apply_records_at_revision_dispose(t); break;
+  case lb_op_stream_record_changes: littlebear_stream_record_changes_dispose(t); break;
+  default: littlebear_task_dispose(t); break;
   }
 }
-static void resume_task(lb_task *t, lb_directory *namespaces, uint64_t epoch,
-                        lb_store *records, size_t *active_writers, size_t budget) {
+static void resume_task(LittlebearTask *t, LittlebearDirectory *namespaces, uint64_t epoch,
+                        LittlebearStore *records, size_t *active_writers, size_t budget) {
   switch (t->operation) {
   case lb_op_begin_owner_sync:
-    lb_begin_owner_sync_resume(t, namespaces, epoch, budget); break;
+    littlebear_begin_owner_sync_resume(t, namespaces, epoch, budget); break;
   case lb_op_continue_reconciliation:
-    lb_continue_reconciliation_resume(t, namespaces, epoch, budget); break;
+    littlebear_continue_reconciliation_resume(t, namespaces, epoch, budget); break;
   case lb_op_fetch_records:
-    lb_fetch_records_resume(t, namespaces, epoch, records, budget); break;
+    littlebear_fetch_records_resume(t, namespaces, epoch, records, budget); break;
   case lb_op_apply_records_at_revision:
-    lb_apply_records_at_revision_resume(t, namespaces, epoch, records, active_writers, budget); break;
+    littlebear_apply_records_at_revision_resume(t, namespaces, epoch, records, active_writers, budget); break;
   case lb_op_stream_record_changes:
-    lb_stream_record_changes_resume(t, namespaces, epoch, records, active_writers, budget); break;
+    littlebear_stream_record_changes_resume(t, namespaces, epoch, records, active_writers, budget); break;
   default: break;
   }
 }
-static void reset(loop *s, client *c, lb_directory *namespaces, size_t *active_writers) {
+static void reset(loop *s, LittlebearClient *c, LittlebearDirectory *namespaces, size_t *active_writers) {
   if (c->receiving || c->sending || c->file_pending || c->cancelling_receive || c->cancelling_send)
     abort();
-  storage_wait_remove(&s->connections, c);
+  littlebear_storage_wait_remove(&s->connections, c);
   dispose_task(&c->task, namespaces, active_writers, s->connections.subscribers);
   for (size_t i = 0; i < c->peer.channel_count; ++i)
-    subscription_remove(s->connections.subscribers, c->peer.channels[i].subscription);
-  output_update_release(s->connections.subscribers, &c->peer);
-  buffer_return(s->connections.buffers, &c->input);
-  buffer_return(s->connections.buffers, &c->output);
+    littlebear_subscription_remove(s->connections.subscribers, c->peer.channels[i].subscription);
+  littlebear_output_update_release(s->connections.subscribers, &c->peer);
+  littlebear_buffer_return(s->connections.buffers, &c->input);
+  littlebear_buffer_return(s->connections.buffers, &c->output);
   free(c->peer.channels);
   free(c->extra_files);
   free(c->websocket);
-  ct_map_free(&c->peer.channel_index);
+  containers_map_free(&c->peer.channel_index);
   if (c->fd >= 0) close(c->fd);
-  connection_release(&s->connections, c);
+  littlebear_connection_release(&s->connections, c);
 }
 /* SQ exhaustion is a scheduling condition, not a connection error. These
  * connections resume after submissions are flushed, even without a CQE. */
-static struct io_uring_sqe *client_sqe(loop *s, client *c) {
+static struct io_uring_sqe *client_sqe(loop *s, LittlebearClient *c) {
   struct io_uring_sqe *sqe = io_uring_get_sqe(&s->ring);
-  if (!sqe) queue_push(&s->connections.submission_wait, c);
+  if (!sqe) littlebear_queue_push(&s->connections.submission_wait, c);
   return sqe;
 }
 static void submit_accept(loop *s, listener *l) {
@@ -132,8 +132,8 @@ static void submit_accept(loop *s, listener *l) {
   io_uring_sqe_set_data(sqe, &l->accept);
   l->accepting = true;
 }
-static void cancel_socket(loop *s, client *c, bool pending, bool *requested, bool *cancelling,
-                          completion *original, completion *tag) {
+static void cancel_socket(loop *s, LittlebearClient *c, bool pending, bool *requested, bool *cancelling,
+                          LittlebearCompletion *original, LittlebearCompletion *tag) {
   struct io_uring_sqe *sqe;
   if (!pending || *requested)
     return;
@@ -144,10 +144,10 @@ static void cancel_socket(loop *s, client *c, bool pending, bool *requested, boo
   io_uring_sqe_set_data(sqe, tag);
   *requested = *cancelling = true;
 }
-static void close_client(loop *s, client *c, lb_directory *namespaces, size_t *active_writers) {
+static void close_client(loop *s, LittlebearClient *c, LittlebearDirectory *namespaces, size_t *active_writers) {
   c->closing = c->peer.closing = true;
-  storage_wait_remove(&s->connections, c);
-  timer_remove(&s->connections, c);
+  littlebear_storage_wait_remove(&s->connections, c);
+  littlebear_timer_remove(&s->connections, c);
   cancel_socket(s, c, c->receiving, &c->cancelled_receive, &c->cancelling_receive, &c->receive,
                 &c->cancel_receive);
   cancel_socket(s, c, c->sending, &c->cancelled_send, &c->cancelling_send, &c->send, &c->cancel_send);
@@ -159,156 +159,156 @@ static void close_client(loop *s, client *c, lb_directory *namespaces, size_t *a
       !c->cancelling_send)
     reset(s, c, namespaces, active_writers);
 }
-static bool frame(loop *s, client *c, uint32_t request, uint32_t id, lb_bytes reply) {
+static bool frame(loop *s, LittlebearClient *c, uint32_t request, uint32_t id, LittlebearBytes reply) {
   if (reply.size + 8 > LB_MAX_FRAME)
     return false;
   assert(!c->output.data && !c->peer.output_update);
-  if (!buffer_borrow(&s->connections, &c->output, reply.size + 12)) return false;
-  lb_u32(&c->output, (uint32_t)reply.size + 8);
-  lb_u32(&c->output, request);
-  lb_u32(&c->output, id);
-  lb_append(&c->output, reply.data, reply.size);
+  if (!littlebear_buffer_borrow(&s->connections, &c->output, reply.size + 12)) return false;
+  littlebear_u32(&c->output, (uint32_t)reply.size + 8);
+  littlebear_u32(&c->output, request);
+  littlebear_u32(&c->output, id);
+  littlebear_append(&c->output, reply.data, reply.size);
   c->sent = 0;
   return !c->output.failed;
 }
-static bool parse_request_envelope(lb_bytes packet, lb_bytes binding, lb_request *out) {
-  lb_reader r = {packet, false};
+static bool parse_request_envelope(LittlebearBytes packet, LittlebearBytes binding, LittlebearRequest *out) {
+  LittlebearReader r = {packet, false};
   memset(out, 0, sizeof(*out));
-  if (!lb_bytes_equal(lb_take(&r, sizeof(lb_envelope_magic)),
-                      lb_bytes_make(binding.size ? lb_session_magic : lb_envelope_magic, sizeof(lb_envelope_magic))))
+  if (!littlebear_bytes_equal(littlebear_take(&r, sizeof(lb_envelope_magic)),
+                      littlebear_bytes_make(binding.size ? lb_session_magic : lb_envelope_magic, sizeof(lb_envelope_magic))))
     return false;
-  out->id = lb_read_u32(&r);
-  out->channel = lb_read_u32(&r);
-  out->op = lb_read_u8(&r);
-  if (!out->id || !lb_operation_supported(out->op))
+  out->id = littlebear_read_u32(&r);
+  out->channel = littlebear_read_u32(&r);
+  out->op = littlebear_read_u8(&r);
+  if (!out->id || !littlebear_operation_supported(out->op))
     return false;
-  out->public_key = lb_read_blob(&r);
-  if (lb_operation_connection_scope(out->op)) {
+  out->public_key = littlebear_read_blob(&r);
+  if (littlebear_operation_connection_scope(out->op)) {
     if (out->channel || out->public_key.size)
       return false;
   } else if (!out->channel || out->public_key.size != LB_PUBLIC_KEY_BYTES)
     return false;
-  out->epoch = lb_read_u64(&r);
-  out->revision = lb_read_u64(&r);
-  out->payload = lb_read_blob(&r);
-  if (lb_operation_signed(out->op))
-    return lb_read_owner_proof(&r, packet, binding, out);
-  if (!lb_reader_end(&r))
+  out->epoch = littlebear_read_u64(&r);
+  out->revision = littlebear_read_u64(&r);
+  out->payload = littlebear_read_blob(&r);
+  if (littlebear_operation_signed(out->op))
+    return littlebear_read_owner_proof(&r, packet, binding, out);
+  if (!littlebear_reader_end(&r))
     return false;
-  if (lb_operation_empty_payload(out->op) && out->payload.size)
+  if (littlebear_operation_empty_payload(out->op) && out->payload.size)
     return false;
   return true;
 }
-static void dispatch(loop *s, client *c, lb_directory *namespaces, uint64_t epoch) {
-  lb_request request;
-  channel *ch = NULL;
+static void dispatch(loop *s, LittlebearClient *c, LittlebearDirectory *namespaces, uint64_t epoch) {
+  LittlebearRequest request;
+  LittlebearChannel *ch = NULL;
   bool begun = false;
   c->peer.active = SIZE_MAX;
   c->request_id = c->channel_id = 0;
   c->task.operation = UINT_MAX;
   c->task_active = true;
   if (c->input.size >= 12) {
-    lb_reader reader = {lb_bytes_make(c->input.data + 4, c->input.size - 4), false};
-    c->request_id = lb_read_u32(&reader);
-    c->channel_id = lb_read_u32(&reader);
+    LittlebearReader reader = {littlebear_bytes_make(c->input.data + 4, c->input.size - 4), false};
+    c->request_id = littlebear_read_u32(&reader);
+    c->channel_id = littlebear_read_u32(&reader);
   }
-  lb_bytes binding = lb_bytes_make(c->binding, c->tls_bound ? LB_BINDING_BYTES : 0);
-  if (!parse_request_envelope(lb_buffer_bytes(&c->input), binding, &request))
+  LittlebearBytes binding = littlebear_bytes_make(c->binding, c->tls_bound ? LB_BINDING_BYTES : 0);
+  if (!parse_request_envelope(littlebear_buffer_bytes(&c->input), binding, &request))
     goto reject;
-  if (!lb_operation_connection_scope(request.op)) {
+  if (!littlebear_operation_connection_scope(request.op)) {
     uint8_t name[16];
-    if (!lb_auth_namespace(request.public_key, name) ||
-        !namespace_channel_bind(&c->peer, request.channel, name)) goto reject;
-    ch = namespace_channel(&c->peer);
+    if (!littlebear_auth_namespace(request.public_key, name) ||
+        !littlebear_namespace_channel_bind(&c->peer, request.channel, name)) goto reject;
+    ch = littlebear_namespace_channel(&c->peer);
   }
   switch (request.op) {
   case lb_op_presence:
-    begun = lb_presence_begin(&c->task, ch, &request, s->connections.subscribers); break;
+    begun = littlebear_presence_begin(&c->task, ch, &request, s->connections.subscribers); break;
   case lb_op_begin_owner_sync:
-    begun = lb_begin_owner_sync_begin(&c->task, ch, &request); break;
+    begun = littlebear_begin_owner_sync_begin(&c->task, ch, &request); break;
   case lb_op_continue_reconciliation:
-    begun = lb_continue_reconciliation_begin(&c->task, ch, &request); break;
+    begun = littlebear_continue_reconciliation_begin(&c->task, ch, &request); break;
   case lb_op_fetch_records:
-    begun = lb_fetch_records_begin(&c->task, ch, &request); break;
+    begun = littlebear_fetch_records_begin(&c->task, ch, &request); break;
   case lb_op_apply_records_at_revision:
-    begun = lb_apply_records_at_revision_begin(&c->task, ch, &request, LB_WRITE_WINDOW); break;
+    begun = littlebear_apply_records_at_revision_begin(&c->task, ch, &request, LB_WRITE_WINDOW); break;
   case lb_op_stream_record_changes:
-    begun = lb_stream_record_changes_begin(&c->task, ch, &request, LB_WRITE_WINDOW); break;
+    begun = littlebear_stream_record_changes_begin(&c->task, ch, &request, LB_WRITE_WINDOW); break;
   case lb_op_close_channel:
-    begun = lb_close_channel_begin(&c->task, &request); break;
+    begun = littlebear_close_channel_begin(&c->task, &request); break;
   case lb_op_heartbeat:
-    begun = lb_heartbeat_begin(&c->task); break;
+    begun = littlebear_heartbeat_begin(&c->task); break;
   case lb_op_subscribe_to_records:
-    begun = lb_subscribe_to_records_begin(&c->task, namespaces, epoch, ch, &request); break;
+    begun = littlebear_subscribe_to_records_begin(&c->task, namespaces, epoch, ch, &request); break;
   default: break;
   }
   if (!begun) goto reject;
   goto done;
 reject:
-  lb_reply_rejected(&c->task.reply);
+  littlebear_reply_rejected(&c->task.reply);
   c->task.phase = lb_task_done;
 done:
-  buffer_return(s->connections.buffers, &c->input);
+  littlebear_buffer_return(s->connections.buffers, &c->input);
   c->received = 0;
   c->body = false;
-  connection_account(&s->connections, c);
-  if (!connection_budget(&s->connections)) c->closing = true;
+  littlebear_connection_account(&s->connections, c);
+  if (!littlebear_connection_budget(&s->connections)) c->closing = true;
 }
-static bool finish(loop *s, client *c) {
-  channel *ch = namespace_channel(&c->peer);
+static bool finish(loop *s, LittlebearClient *c) {
+  LittlebearChannel *ch = littlebear_namespace_channel(&c->peer);
   bool finished;
   switch (c->task.operation) {
   case lb_op_presence:
     finished = c->task.reply_kind == lb_reply_silent; break;
   case lb_op_begin_owner_sync:
-    finished = lb_begin_owner_sync_finish(&c->task, ch, s->connections.subscribers); break;
+    finished = littlebear_begin_owner_sync_finish(&c->task, ch, s->connections.subscribers); break;
   case lb_op_continue_reconciliation:
-    finished = lb_continue_reconciliation_finish(&c->task, ch, s->connections.subscribers); break;
+    finished = littlebear_continue_reconciliation_finish(&c->task, ch, s->connections.subscribers); break;
   case lb_op_fetch_records:
-    finished = lb_fetch_records_finish(&c->task, ch, s->connections.subscribers); break;
+    finished = littlebear_fetch_records_finish(&c->task, ch, s->connections.subscribers); break;
   case lb_op_apply_records_at_revision:
-    finished = lb_apply_records_at_revision_finish(&c->task, ch, s->connections.subscribers); break;
+    finished = littlebear_apply_records_at_revision_finish(&c->task, ch, s->connections.subscribers); break;
   case lb_op_stream_record_changes:
-    finished = lb_stream_record_changes_finish(&c->task, ch, s->connections.subscribers); break;
+    finished = littlebear_stream_record_changes_finish(&c->task, ch, s->connections.subscribers); break;
   case lb_op_close_channel:
-    finished = lb_close_channel_finish(&c->task, &c->peer, s->connections.subscribers); break;
+    finished = littlebear_close_channel_finish(&c->task, &c->peer, s->connections.subscribers); break;
   case lb_op_heartbeat:
-    finished = lb_heartbeat_finish(&c->task); break;
+    finished = littlebear_heartbeat_finish(&c->task); break;
   case lb_op_subscribe_to_records:
-    finished = lb_subscribe_to_records_finish(&c->task, &c->peer, s->connections.subscribers); break;
-  default: finished = lb_reply_valid(&c->task.reply); break;
+    finished = littlebear_subscribe_to_records_finish(&c->task, &c->peer, s->connections.subscribers); break;
+  default: finished = littlebear_reply_valid(&c->task.reply); break;
   }
   if (!finished) return false;
   bool ok = c->task.reply_kind == lb_reply_silent ||
       frame(s, c, c->task.reply_kind == lb_reply_event ? 0 : c->request_id,
-            c->channel_id, lb_buffer_bytes(&c->task.reply));
+            c->channel_id, littlebear_buffer_bytes(&c->task.reply));
   c->peer.active = SIZE_MAX;
   return ok;
 }
-static bool event(loop *s, client *c, const lb_directory *namespaces, uint64_t epoch) {
-  lb_buffer reply = CT_ZERO;
+static bool event(loop *s, LittlebearClient *c, const LittlebearDirectory *namespaces, uint64_t epoch) {
+  LittlebearBuffer reply = CT_ZERO;
   uint32_t channel_id = 0;
-  bool ok = subscriber_next(s->connections.subscribers, &c->peer, namespaces, epoch, &reply, &channel_id);
-  if (ok && reply.size) ok = frame(s, c, 0, channel_id, lb_buffer_bytes(&reply));
-  lb_buffer_free(&reply);
+  bool ok = littlebear_subscriber_next(s->connections.subscribers, &c->peer, namespaces, epoch, &reply, &channel_id);
+  if (ok && reply.size) ok = frame(s, c, 0, channel_id, littlebear_buffer_bytes(&reply));
+  littlebear_buffer_free(&reply);
   return ok;
 }
 /* Both transports feed exactly the same length-prefixed application stream. */
-static bool input_length(loop *s, client *c) {
+static bool input_length(loop *s, LittlebearClient *c) {
   if (!c->body && c->received == sizeof(c->header)) {
     uint32_t length = 0;
     for (size_t i = 0; i < sizeof(c->header); ++i) length = (length << 8) | c->header[i];
-    if (length < 13 || length > LB_MAX_FRAME || !buffer_borrow(&s->connections, &c->input, length)) return false;
+    if (length < 13 || length > LB_MAX_FRAME || !littlebear_buffer_borrow(&s->connections, &c->input, length)) return false;
     c->input.size = length;
     c->received = 0;
     c->body = true;
   }
   return true;
 }
-static bool websocket_output(loop *s, client *c, const void *data, size_t size, int opcode, bool close) {
+static bool websocket_output(loop *s, LittlebearClient *c, const void *data, size_t size, int opcode, bool close) {
   uint8_t header[10];
-  size_t prefix = opcode ? lb_ws_header(header, (uint8_t)opcode, size) : 0;
-  if (!buffer_borrow(&s->connections, &c->output, prefix + size)) return false;
+  size_t prefix = opcode ? littlebear_ws_header(header, (uint8_t)opcode, size) : 0;
+  if (!littlebear_buffer_borrow(&s->connections, &c->output, prefix + size)) return false;
   if (prefix) memcpy(c->output.data, header, prefix);
   memcpy(c->output.data + prefix, data, size);
   c->output.size = prefix + size;
@@ -317,8 +317,8 @@ static bool websocket_output(loop *s, client *c, const void *data, size_t size, 
   c->websocket->close_after_send = close;
   return true;
 }
-static bool websocket_input(loop *s, client *c) {
-  lb_websocket *w = c->websocket;
+static bool websocket_input(loop *s, LittlebearClient *c) {
+  LittlebearWebsocket *w = c->websocket;
   if (!w->upgraded) {
     size_t end = 0;
     char response[256];
@@ -326,7 +326,7 @@ static bool websocket_input(loop *s, client *c) {
     for (size_t i = 3; i < w->count; ++i)
       if (!memcmp(w->buffer + i - 3, "\r\n\r\n", 4)) { end = i + 1; break; }
     if (!end && w->count < sizeof(w->buffer)) return true;
-    status = end ? lb_ws_upgrade(w->buffer, end, response) : 431;
+    status = end ? littlebear_ws_upgrade(w->buffer, end, response) : 431;
     if (status != 101) {
       snprintf(response, sizeof(response), "HTTP/1.1 %d Upgrade Rejected\r\nConnection: close\r\nSec-WebSocket-Version: 13\r\nContent-Length: 0\r\n\r\n", status);
     } else { w->upgraded = true; w->at = end; }
@@ -338,14 +338,14 @@ static bool websocket_input(loop *s, client *c) {
       size_t amount = w->count - w->at;
       uint8_t *destination = c->body ? c->input.data : c->header;
       if (amount > room) amount = room;
-      amount = lb_ws_data(w, w->buffer + w->at, destination + c->received, amount);
+      amount = littlebear_ws_data(w, w->buffer + w->at, destination + c->received, amount);
       w->at += amount;
       c->received += amount;
       if (!input_length(s, c)) return false;
       continue;
     }
     uint8_t data = 0;
-    int event = lb_ws_byte(w, w->buffer[w->at++], &data, (uint64_t)LB_MAX_FRAME + 4);
+    int event = littlebear_ws_byte(w, w->buffer[w->at++], &data, (uint64_t)LB_MAX_FRAME + 4);
     if (event == 1) {
       if (c->body) c->input.data[c->received++] = data;
       else c->header[c->received++] = data;
@@ -360,8 +360,8 @@ static bool websocket_input(loop *s, client *c) {
   if (w->at == w->count) w->at = w->count = 0;
   return true;
 }
-static void advance(loop *s, client *c, lb_directory *namespaces, uint64_t epoch,
-                     lb_store *records, size_t *active_writers) {
+static void advance(loop *s, LittlebearClient *c, LittlebearDirectory *namespaces, uint64_t epoch,
+                     LittlebearStore *records, size_t *active_writers) {
   struct io_uring_sqe *sqe;
   size_t length;
   void *buffer;
@@ -373,12 +373,12 @@ static void advance(loop *s, client *c, lb_directory *namespaces, uint64_t epoch
     close_client(s, c, namespaces, active_writers);
     return;
   }
-  if (c->websocket && !c->receiving && !c->task_active && !client_output_size(c) &&
+  if (c->websocket && !c->receiving && !c->task_active && !littlebear_client_output_size(c) &&
       !websocket_input(s, c)) {
     close_client(s, c, namespaces, active_writers);
     return;
   }
-  if (!c->sending && !client_output_size(c) && !c->task_active && c->body && c->received == c->input.size) {
+  if (!c->sending && !littlebear_client_output_size(c) && !c->task_active && c->body && c->received == c->input.size) {
     /* One framed TLS exporter from the same-uid proxy before any LBS7 data.
      * Raw TCP and WebSocket clients never enter this branch. */
     if (c->awaiting_binding) {
@@ -386,7 +386,7 @@ static void advance(loop *s, client *c, lb_directory *namespaces, uint64_t epoch
       memcpy(c->binding, c->input.data, LB_BINDING_BYTES);
       c->awaiting_binding = false;
       c->tls_bound = true;
-      buffer_return(s->connections.buffers, &c->input);
+      littlebear_buffer_return(s->connections.buffers, &c->input);
       c->received = 0;
       c->body = false;
     } else dispatch(s, c, namespaces, epoch);
@@ -397,30 +397,30 @@ static void advance(loop *s, client *c, lb_directory *namespaces, uint64_t epoch
   }
   if (c->task_active) {
     if (c->task.abort_status) {
-      storage_wait_remove(&s->connections, c);
+      littlebear_storage_wait_remove(&s->connections, c);
       resume_task(&c->task, namespaces, epoch, records, active_writers, 0);
       publish_changes(&c->task, s->connections.subscribers);
     }
     /* Submit already-reserved requests even while parked for more capacity.
      * This also resubmits partial/EAGAIN writes without needing a free slot. */
-    if (lb_task_io_ready(&c->task)) {
+    if (littlebear_task_io_ready(&c->task)) {
       if (c->file_capacity < c->task.pending.extra_count) {
-        completion *tags;
+        LittlebearCompletion *tags;
         if (c->file_pending) abort();
         tags = realloc(c->extra_files, c->task.pending.extra_count * sizeof(*tags));
         if (!tags) { close_client(s, c, namespaces, active_writers); return; }
         c->extra_files = tags;
         c->file_capacity = c->task.pending.extra_count;
-        connection_account(&s->connections, c);
-        if (!connection_budget(&s->connections)) { close_client(s, c, namespaces, active_writers); return; }
+        littlebear_connection_account(&s->connections, c);
+        if (!littlebear_connection_budget(&s->connections)) { close_client(s, c, namespaces, active_writers); return; }
       }
       for (size_t slot = 0; slot <= c->task.pending.extra_count; ++slot) {
-        lb_store_request *io = lb_task_io(&c->task, slot);
-        completion *tag = slot ? &c->extra_files[slot - 1] : &c->file;
+        LittlebearStoreRequest *io = littlebear_task_io(&c->task, slot);
+        LittlebearCompletion *tag = slot ? &c->extra_files[slot - 1] : &c->file;
         if (!io->owner || io->state != lb_phase_ready) continue;
-        *tag = (completion){op_file, c, io};
-        if (!lb_uring_enqueue(&s->ring, io, tag)) {
-          queue_push(&s->connections.submission_wait, c);
+        *tag = (LittlebearCompletion){op_file, c, io};
+        if (!littlebear_uring_enqueue(&s->ring, io, tag)) {
+          littlebear_queue_push(&s->connections.submission_wait, c);
           break;
         }
         ++c->file_pending;
@@ -431,17 +431,17 @@ static void advance(loop *s, client *c, lb_directory *namespaces, uint64_t epoch
     if (c->task.phase != lb_task_done)
       resume_task(&c->task, namespaces, epoch, records, active_writers, 64);
     publish_changes(&c->task, s->connections.subscribers);
-    connection_account(&s->connections, c);
-    if (!connection_budget(&s->connections)) {
+    littlebear_connection_account(&s->connections, c);
+    if (!littlebear_connection_budget(&s->connections)) {
       close_client(s, c, namespaces, active_writers);
       return;
     }
     if (c->task.waiting_capacity) {
-      storage_wait_push(&s->connections, c);
+      littlebear_storage_wait_push(&s->connections, c);
     }
     if (c->task.phase == lb_task_done) {
       if (c->file_pending) abort();
-      storage_wait_remove(&s->connections, c);
+      littlebear_storage_wait_remove(&s->connections, c);
       bool ok = finish(s, c);
       dispose_task(&c->task, namespaces, active_writers, s->connections.subscribers);
       c->task_active = false;
@@ -452,15 +452,15 @@ static void advance(loop *s, client *c, lb_directory *namespaces, uint64_t epoch
     }
   }
   if (c->task_active) {
-    if (lb_task_io_ready(&c->task) || (!c->file_pending && !c->storage_queued))
-      queue_push(&s->connections.ready, c);
+    if (littlebear_task_io_ready(&c->task) || (!c->file_pending && !c->storage_queued))
+      littlebear_queue_push(&s->connections.ready, c);
     return;
   }
-  if (!c->sending && !client_output_size(c) && (!c->websocket || c->websocket->upgraded) && !event(s, c, namespaces, epoch)) {
+  if (!c->sending && !littlebear_client_output_size(c) && (!c->websocket || c->websocket->upgraded) && !event(s, c, namespaces, epoch)) {
     close_client(s, c, namespaces, active_writers);
     return;
   }
-  if (client_output_size(c) && !c->sending) {
+  if (littlebear_client_output_size(c) && !c->sending) {
     sqe = client_sqe(s, c);
     if (sqe) {
       if (!c->websocket && !c->peer.output_update) {
@@ -472,7 +472,7 @@ static void advance(loop *s, client *c, lb_directory *namespaces, uint64_t epoch
         size_t offset = c->sent, count = 0;
         struct iovec parts[3];
         if (c->websocket && !c->websocket->raw_output && !c->websocket_prefix_size)
-          c->websocket_prefix_size = lb_ws_header(c->websocket_prefix, 2, client_output_size(c));
+          c->websocket_prefix_size = littlebear_ws_header(c->websocket_prefix, 2, littlebear_client_output_size(c));
         parts[0] = (struct iovec){c->websocket_prefix, c->websocket_prefix_size};
         parts[1] = c->peer.output_update ? (struct iovec){c->peer.output_header, sizeof(c->peer.output_header)} :
                                      (struct iovec){c->output.data, c->output.size};
@@ -495,17 +495,17 @@ static void advance(loop *s, client *c, lb_directory *namespaces, uint64_t epoch
   }
   length = c->body ? c->input.size : sizeof(c->header);
   if (c->websocket && c->websocket->upgraded && c->websocket->at < c->websocket->count &&
-      !c->task_active && !client_output_size(c)) {
-    queue_push(&s->connections.ready, c);
+      !c->task_active && !littlebear_client_output_size(c)) {
+    littlebear_queue_push(&s->connections.ready, c);
     return;
   }
-  if (!c->task_active && !client_output_size(c) && !c->receiving && c->received < length) {
+  if (!c->task_active && !littlebear_client_output_size(c) && !c->receiving && c->received < length) {
     sqe = client_sqe(s, c);
     if (sqe) {
       buffer = c->body ? (void *)(c->input.data + c->received) : (void *)(c->header + c->received);
       size_t amount = length - c->received;
       if (c->websocket) {
-        lb_websocket *w = c->websocket;
+        LittlebearWebsocket *w = c->websocket;
         buffer = w->buffer + w->count;
         amount = sizeof(w->buffer) - w->count;
       }
@@ -514,11 +514,11 @@ static void advance(loop *s, client *c, lb_directory *namespaces, uint64_t epoch
       c->receiving = true;
     }
   }
-  if (!client_output_size(c) && c->peer.dirty_head && !c->queue)
-    queue_push(&s->connections.ready, c);
+  if (!littlebear_client_output_size(c) && c->peer.dirty_head && !c->queue)
+    littlebear_queue_push(&s->connections.ready, c);
 }
-static void complete(loop *s, completion *tag, int result, lb_directory *namespaces, size_t *active_writers) {
-  client *c;
+static void complete(loop *s, LittlebearCompletion *tag, int result, LittlebearDirectory *namespaces, size_t *active_writers) {
+  LittlebearClient *c;
   if (tag->kind == op_accept || tag->kind == op_cancel_accept) {
     listener *l = NULL;
     for (size_t i = 0; i < LISTENER_COUNT; ++i) {
@@ -545,7 +545,7 @@ static void complete(loop *s, completion *tag, int result, lb_directory *namespa
       close(result);
       return;
     }
-    c = connection_budget(&s->connections) ? connection_take(&s->connections) : NULL;
+    c = littlebear_connection_budget(&s->connections) ? littlebear_connection_take(&s->connections) : NULL;
     if (!c) {
       close(result);
       l->accept_retry = now_ms() + 100;
@@ -557,19 +557,19 @@ static void complete(loop *s, completion *tag, int result, lb_directory *namespa
       c->websocket = calloc(1, sizeof(*c->websocket));
       c->websocket_bytes = sizeof(*c->websocket);
       if (!c->websocket) { reset(s, c, namespaces, active_writers); return; }
-      connection_account(&s->connections, c);
+      littlebear_connection_account(&s->connections, c);
     }
-    if (!connection_budget(&s->connections)) {
+    if (!littlebear_connection_budget(&s->connections)) {
       reset(s, c, namespaces, active_writers);
       l->accept_retry = now_ms() + 100;
       return;
     }
-    timer_touch(&s->connections, c, now_ms() + 30000);
-    queue_push(&s->connections.ready, c);
+    littlebear_timer_touch(&s->connections, c, now_ms() + 30000);
+    littlebear_queue_push(&s->connections.ready, c);
     return;
   }
   c = tag->owner;
-  queue_push(&s->connections.ready, c);
+  littlebear_queue_push(&s->connections.ready, c);
   if (tag->kind == op_cancel_receive) {
     c->cancelling_receive = false;
     return;
@@ -579,10 +579,10 @@ static void complete(loop *s, completion *tag, int result, lb_directory *namespa
     return;
   }
   if (tag->kind == op_file) {
-    lb_store_result rc;
+    LittlebearStoreResult rc;
     if (!c->file_pending) abort();
     --c->file_pending;
-    rc = lb_store_complete_io(tag->io, result);
+    rc = littlebear_store_complete_io(tag->io, result);
     if (rc.code != lb_error_ok && rc.code != lb_error_more_io)
       c->task.abort_status = lb_abort_reject;
     return;
@@ -599,12 +599,12 @@ static void complete(loop *s, completion *tag, int result, lb_directory *namespa
     c->closing = true;
     return;
   }
-  timer_touch(&s->connections, c, now_ms() + 30000);
+  littlebear_timer_touch(&s->connections, c, now_ms() + 30000);
   if (tag->kind == op_send) {
     c->sent += (size_t)result;
-    if (c->sent == client_output_size(c)) {
-      if (c->peer.output_update) output_update_release(s->connections.subscribers, &c->peer);
-      else buffer_return(s->connections.buffers, &c->output);
+    if (c->sent == littlebear_client_output_size(c)) {
+      if (c->peer.output_update) littlebear_output_update_release(s->connections.subscribers, &c->peer);
+      else littlebear_buffer_return(s->connections.buffers, &c->output);
       c->sent = 0;
       c->websocket_prefix_size = 0;
       if (c->websocket) {
@@ -620,8 +620,8 @@ static void complete(loop *s, completion *tag, int result, lb_directory *namespa
     if (!input_length(s, c)) c->closing = true;
   }
 }
-static void run(loop *s, lb_directory *namespaces, uint64_t epoch, lb_store *records, size_t *active_writers) {
-  connections *cs = &s->connections;
+static void run(loop *s, LittlebearDirectory *namespaces, uint64_t epoch, LittlebearStore *records, size_t *active_writers) {
+  LittlebearConnections *cs = &s->connections;
   for (;;) {
     int submitted, waited;
     struct io_uring_cqe *cqe = NULL;
@@ -629,24 +629,24 @@ static void run(loop *s, lb_directory *namespaces, uint64_t epoch, lb_store *rec
     uint64_t now, delay;
     /* Always service CQEs between bounded batches of runnable work. */
     while (!io_uring_peek_cqe(&s->ring, &cqe)) {
-      completion *tag = (completion *)io_uring_cqe_get_data(cqe);
+      LittlebearCompletion *tag = (LittlebearCompletion *)io_uring_cqe_get_data(cqe);
       int result = cqe->res;
       io_uring_cqe_seen(&s->ring, cqe);
       if (tag) complete(s, tag, result, namespaces, active_writers);
     }
     if (stopping && !s->shutdown_started) {
       s->shutdown_started = true;
-      for (client *c = cs->live; c; c = c->live_next) {
+      for (LittlebearClient *c = cs->live; c; c = c->live_next) {
         c->closing = true;
-        queue_push(&cs->ready, c);
+        littlebear_queue_push(&cs->ready, c);
       }
     }
     now = now_ms();
     while (cs->timer_count && cs->timers[0]->deadline <= now) {
-      client *c = cs->timers[0];
-      timer_remove(cs, c);
+      LittlebearClient *c = cs->timers[0];
+      littlebear_timer_remove(cs, c);
       c->closing = true;
-      queue_push(&cs->ready, c);
+      littlebear_queue_push(&cs->ready, c);
     }
     for (size_t i = 0; i < LISTENER_COUNT; ++i) {
       listener *l = &s->listeners[i];
@@ -661,14 +661,14 @@ static void run(loop *s, lb_directory *namespaces, uint64_t epoch, lb_store *rec
       submit_accept(s, l);
     }
     for (size_t turns = 0; turns < 256; ++turns) {
-      client *c = connection_next(cs, records);
+      LittlebearClient *c = littlebear_connection_next(cs, records);
       if (!c) break;
       advance(s, c, namespaces, epoch, records, active_writers);
       if (c->fd >= 0) {
-        connection_account(cs, c);
-        if (!connection_budget(cs)) {
+        littlebear_connection_account(cs, c);
+        if (!littlebear_connection_budget(cs)) {
           c->closing = true;
-          queue_push(&cs->ready, c);
+          littlebear_queue_push(&cs->ready, c);
         }
       }
     }
@@ -685,8 +685,8 @@ static void run(loop *s, lb_directory *namespaces, uint64_t epoch, lb_store *rec
     }
     /* Submission capacity does not depend on an operation completing. */
     if (submitted >= 0) {
-      client *c;
-      while ((c = queue_pop(&cs->submission_wait))) queue_push(&cs->ready, c);
+      LittlebearClient *c;
+      while ((c = littlebear_queue_pop(&cs->submission_wait))) littlebear_queue_push(&cs->ready, c);
     }
     if (cs->ready.head || submitted == -EINTR ||
         (cs->storage_head && records->pending_count < records->pending_limit)) continue;
@@ -749,7 +749,7 @@ static bool parse_options(int argc, char **argv, options *out) {
       errno = 0;
       bytes = strtoull(argv[i + 1], &end, 10);
       if (errno || *end || end == argv[i + 1] || argv[i + 1][0] == '-' ||
-          bytes < sizeof(client_slab) || bytes > SIZE_MAX) return false;
+          bytes < sizeof(LittlebearClientSlab) || bytes > SIZE_MAX) return false;
       out->memory_budget = (size_t)bytes;
     } else
       return false;
@@ -771,12 +771,12 @@ static bool boot_nonce(uint64_t *nonce) {
 }
 int main(int argc, char **argv) {
   options args;
-  lb_store records = CT_ZERO;
+  LittlebearStore records = CT_ZERO;
   /* The store owns index memory; operations borrow this directory by argument. */
-  lb_directory *namespaces = &records.namespaces;
+  LittlebearDirectory *namespaces = &records.namespaces;
   size_t active_writers = 0;
-  buffer_pool buffers = CT_ZERO;
-  lb_subscribers subscribers = CT_ZERO;
+  LittlebearBufferPool buffers = CT_ZERO;
+  LittlebearSubscribers subscribers = CT_ZERO;
   loop s = CT_ZERO;
   struct io_uring_params params = CT_ZERO;
   struct sockaddr_in address = CT_ZERO;
@@ -797,13 +797,13 @@ int main(int argc, char **argv) {
   s.connections.buffers = &buffers;
   s.connections.subscribers = &subscribers;
   subscribers.context = &s.connections;
-  subscribers.reserve = connection_delivery_reserve;
-  subscribers.wake = connection_delivery_wake;
-  if (!lb_auth_initialize() || !boot_nonce(&nonce)) {
+  subscribers.reserve = littlebear_connection_delivery_reserve;
+  subscribers.wake = littlebear_connection_delivery_wake;
+  if (!littlebear_auth_initialize() || !boot_nonce(&nonce)) {
     fprintf(stderr, "cryptography initialization failed\n");
     goto done;
   }
-  if (lb_store_create(&records, args.values, UINT64_C(1) << 30, 64, 0, NULL, ct_system_allocate).code != lb_error_ok) {
+  if (littlebear_store_create(&records, args.values, UINT64_C(1) << 30, 64, 0, NULL, containers_system_allocate).code != lb_error_ok) {
     fprintf(stderr, "cache creation failed\n");
     goto done;
   }
@@ -861,13 +861,13 @@ done:
     io_uring_queue_exit(&s.ring);
   assert(!active_writers);
   if (records_open) {
-    lb_store_result rc = lb_store_destroy(&records);
+    LittlebearStoreResult rc = littlebear_store_destroy(&records);
     assert(rc.code == lb_error_ok);
     (void)rc;
   }
-  connections_destroy(&s.connections);
-  buffers_trim(&buffers);
+  littlebear_connections_destroy(&s.connections);
+  littlebear_buffers_trim(&buffers);
   assert(!buffers.allocated);
-  ct_map_free(&subscribers.watches);
+  containers_map_free(&subscribers.watches);
   return result;
 }

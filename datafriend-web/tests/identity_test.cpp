@@ -1,6 +1,6 @@
-#include "datafriend/c_api.h"
-#include "datafriend/wire_codec.h"
-#include "datafriend/attributes.h"
+#include "datafriend_web_c_api.h"
+#include "datafriend_web_wire_codec.h"
+#include "datafriend_web_attributes.h"
 #include "monocypher-ed25519.h"
 #include <array>
 #include <cstring>
@@ -16,12 +16,12 @@ std::string unhex(std::string_view text) {
   return bytes;
 }
 struct buffer {
-  df_buffer out{};
-  ~buffer() { df_free(out.data); }
+  DatafriendWebBuffer out{};
+  ~buffer() { datafriend_web_free(out.data); }
   std::string str() const { return {reinterpret_cast<char*>(out.data), out.size}; }
 };
 std::string envelope(std::string_view key) {
-  writer w; w.data = std::string("LBS\5", 4);
+  DatafriendWebProtocolCppWriter w; w.data = std::string("LBS\5", 4);
   w.u32(1); w.u32(2); w.u8(3);
   w.blob(key); w.blob(attribute_schema); w.u64(123); w.u64(456);
   w.blob(std::string(256 * 1024, 'x')); w.data.append(32, 'c'); w.u64(0);
@@ -42,17 +42,17 @@ int main() {
   crypto_wipe(secret, sizeof secret);
 
   buffer a, b;
-  void* first = df_identity_open(nullptr, 0, 1, &a.out);
-  void* second = df_identity_open(nullptr, 0, 1, &b.out);
+  void* first = datafriend_web_identity_open(nullptr, 0, 1, &a.out);
+  void* second = datafriend_web_identity_open(nullptr, 0, 1, &b.out);
   check(first && second && a.out.size == 32 && b.out.size == 32 && a.str() != b.str());
   auto packet = envelope(a.str());
   buffer proof;
-  check(df_identity_sign(first, reinterpret_cast<const uint8_t*>(packet.data()), packet.size(), &proof.out) == 0);
+  check(datafriend_web_identity_sign(first, reinterpret_cast<const uint8_t*>(packet.data()), packet.size(), &proof.out) == 0);
   check(proof.out.size == 64);
   check(crypto_ed25519_check(proof.out.data, a.out.data,
     reinterpret_cast<const uint8_t*>(packet.data()), packet.size()) == 0);
   auto optimistic=packet;optimistic[12]=6;buffer fast_proof;
-  check(df_identity_sign(first,reinterpret_cast<const uint8_t*>(optimistic.data()),optimistic.size(),&fast_proof.out)==0);
+  check(datafriend_web_identity_sign(first,reinterpret_cast<const uint8_t*>(optimistic.data()),optimistic.size(),&fast_proof.out)==0);
   check(crypto_ed25519_check(fast_proof.out.data,a.out.data,reinterpret_cast<const uint8_t*>(optimistic.data()),optimistic.size())==0);
   check(crypto_ed25519_check(fast_proof.out.data,a.out.data,reinterpret_cast<const uint8_t*>(packet.data()),packet.size())!=0);
   packet.back() ^= 1;
@@ -61,16 +61,16 @@ int main() {
   for(auto bad : {envelope(b.str()), std::string("arbitrary protocol"),
                  packet.substr(0, packet.size() - 1), packet + "trailing"}) {
     buffer error;
-    check(df_identity_sign(first, reinterpret_cast<const uint8_t*>(bad.data()), bad.size(), &error.out) != 0);
+    check(datafriend_web_identity_sign(first, reinterpret_cast<const uint8_t*>(bad.data()), bad.size(), &error.out) != 0);
   }
   for(size_t offset : {size_t(3), size_t(7), size_t(11), size_t(12)}) {
     auto bad = packet;
     bad[offset] = 0;
     buffer error;
-    check(df_identity_sign(first, reinterpret_cast<const uint8_t*>(bad.data()), bad.size(), &error.out) != 0);
+    check(datafriend_web_identity_sign(first, reinterpret_cast<const uint8_t*>(bad.data()), bad.size(), &error.out) != 0);
   }
   buffer invalid;
-  check(!df_identity_open(reinterpret_cast<const uint8_t*>("../bad"), 6, 0, &invalid.out));
-  df_identity_close(first); df_identity_close(second); df_identity_close(nullptr);
+  check(!datafriend_web_identity_open(reinterpret_cast<const uint8_t*>("../bad"), 6, 0, &invalid.out));
+  datafriend_web_identity_close(first); datafriend_web_identity_close(second); datafriend_web_identity_close(nullptr);
   std::cout << "native identities: RFC8032, isolated handles, signature verification, envelope rejection passed\n";
 }

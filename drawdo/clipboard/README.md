@@ -3,13 +3,13 @@
 A small synchronous C99 interface to the system text clipboard:
 
 ```c
-#include "clipboard/clipboard.h"
+#include "drawdo_clipboard.h"
 drawdo_clipboard_set("Hello 🌱");
-ct_bytes text = {0};
+ContainersBytes text = {0};
 if (drawdo_clipboard_get(&text)) {
-  /* Consume ct_bytes_string(&text); size excludes the terminating NUL. */
+  /* Consume containers_bytes_string(&text); size excludes the terminating NUL. */
 }
-ct_bytes_free(&text);
+containers_bytes_free(&text);
 ```
 
 Check return values. Text is UTF-8 without embedded NUL. An empty or non-text

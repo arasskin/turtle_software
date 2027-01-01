@@ -1,40 +1,40 @@
 // Direct invocation of macOS 27 FSKit handlers on one serialized test thread.
 // The mounted passthrough test is separate. No module registration or signing here.
 #import <FSKit/FSKit.h>
-#include "datafriend/borrow.h"
+#include "datafriend_borrow.h"
 #include "sample.h"
 static NSError *failure(int code) {
   return [NSError errorWithDomain:NSPOSIXErrorDomain code:code userInfo:nil];
 }
 
-// Model host state on the serialized store thread. In Studio the host must
+// Model host state on the serialized namespace thread. In Studio the host must
 // own these rights and base revision independently of the filesystem client.
 typedef struct {
-  df_store *store;
+  DatafriendDatabase *ns;
   int64_t baseRevision;
   bool edit, publish;
 } Grant;
 enum { REVISION = DF_LOCAL | 17 };
-static int64_t revision(df_store *s) {
-  df_value v;
+static int64_t revision(DatafriendDatabase *s) {
+  DatafriendValue v;
   int64_t n;
-  assert(df_store_get(s, 1, REVISION, &v) == DF_OK && df_value_int(v, &n) == DF_OK);
+  assert(datafriend_get(s, 1, REVISION, &v) == DF_OK && datafriend_value_int(v, &n) == DF_OK);
   return n;
 }
 static int publish(Grant *grant, NSData *draft) {
   if (!grant->edit || !grant->publish)
     return EACCES;
-  if (revision(grant->store) != grant->baseRevision)
+  if (revision(grant->ns) != grant->baseRevision)
     return ESTALE;
   if (!draft.length || draft.length > 60000 || memchr(draft.bytes, 0, draft.length) ||
       ![[NSString alloc] initWithData:draft encoding:NSUTF8StringEncoding])
     return EINVAL;
   // In production compile and trial the workspace before this atomic edit.
-  df_edit e = {0};
-  bool ok = df_set(&e, 42, SOURCE, df_string(draft.bytes, draft.length)) &&
-            df_set(&e, 1, REVISION, df_int(grant->baseRevision + 1)) &&
-            df_edit_apply(grant->store, &e) == DF_OK;
-  df_edit_free(&e);
+  DatafriendEdit e = {0};
+  bool ok = datafriend_set(&e, 42, SOURCE, datafriend_string(draft.bytes, draft.length)) &&
+            datafriend_set(&e, 1, REVISION, datafriend_int(grant->baseRevision + 1)) &&
+            datafriend_edit_apply(grant->ns, &e) == DF_OK;
+  datafriend_edit_free(&e);
   return ok ? 0 : EIO;
 }
 
@@ -105,13 +105,13 @@ static int publish(Grant *grant, NSData *draft) {
 - (NSData *)contents:(FSItem *)item {
   if (item == self.source && self.draft)
     return self.draft;
-  df_value raw; df_slice text;
-  if (item == self.source && df_store_get(self.grant->store, 42, SOURCE, &raw) == DF_OK &&
-      df_value_text(raw, &text) == DF_OK)
+  DatafriendValue raw; DatafriendSlice text;
+  if (item == self.source && datafriend_get(self.grant->ns, 42, SOURCE, &raw) == DF_OK &&
+      datafriend_value_text(raw, &text) == DF_OK)
     return [NSData dataWithBytes:text.data length:text.size];
   int64_t x;
-  if (item == self.pointer && df_store_get(self.grant->store, 0, POINTER_X, &raw) == DF_OK &&
-      df_value_int(raw, &x) == DF_OK)
+  if (item == self.pointer && datafriend_get(self.grant->ns, 0, POINTER_X, &raw) == DF_OK &&
+      datafriend_value_int(raw, &x) == DF_OK)
     return [[NSString stringWithFormat:@"%lld\n", (long long)x] dataUsingEncoding:NSUTF8StringEncoding];
   return nil;
 }
@@ -172,13 +172,13 @@ static int publish(Grant *grant, NSData *draft) {
 }
 @end
 
-static void handlers(df_store *store) {
+static void handlers(DatafriendDatabase *ns) {
   ProbeVolume *v =
       [[ProbeVolume alloc] initWithVolumeID:[[FSVolumeIdentifier alloc] initWithUUID:NSUUID.UUID]
                                  volumeName:[FSFileName nameWithString:@"DFProbe"]];
   assert(v);
-  set(store, 1, REVISION, df_int(1));
-  Grant agent = {store, revision(store), true, false};
+  set(ns, 1, REVISION, datafriend_int(1));
+  Grant agent = {ns, revision(ns), true, false};
   v.grant = &agent;
   v.pointer = [FSItem new];
   v.source = [FSItem new];
@@ -211,7 +211,7 @@ static void handlers(df_store *store) {
         callbacks++;
       }];
   for (int x = 200; x < 300; x++) {
-    set(store, 0, POINTER_X, df_int(x));
+    set(ns, 0, POINTER_X, datafriend_int(x));
     NSMutableData *out = [NSMutableData dataWithLength:16];
     [v readFromFile:v.pointer
               offset:0
@@ -232,7 +232,7 @@ static void handlers(df_store *store) {
         callbacks++;
       }];
   assert([v.draft isEqual:[@"int x = 2;\n" dataUsingEncoding:NSUTF8StringEncoding]]);
-  assert(!strcmp(df_store_text_z(store, 42, SOURCE), "int x = 1;\n"));
+  assert(!strcmp(datafriend_text_z(ns, 42, SOURCE), "int x = 1;\n"));
   assert(publish(&agent, v.draft) == EACCES);
   agent.edit = false;
   agent.publish = true;
@@ -245,11 +245,11 @@ static void handlers(df_store *store) {
         callbacks++;
       }];
   assert(![v allowed:[FSItem new] access:FSAccessReadData] && callbacks == 105);
-  Grant editor = {store, revision(store), true, true}, stale = editor;
+  Grant editor = {ns, revision(ns), true, true}, stale = editor;
   assert(publish(&editor, v.draft) == 0);
-  assert(revision(store) == 2 && !strcmp(df_store_text_z(store, 42, SOURCE), "int x = 2;\n"));
+  assert(revision(ns) == 2 && !strcmp(datafriend_text_z(ns, 42, SOURCE), "int x = 2;\n"));
   assert(publish(&stale, edit) == ESTALE);
-  assert(revision(store) == 2 && !strcmp(df_store_text_z(store, 42, SOURCE), "int x = 2;\n"));
+  assert(revision(ns) == 2 && !strcmp(datafriend_text_z(ns, 42, SOURCE), "int x = 2;\n"));
   v.grant = NULL;
   puts("FSKit probe passed 100 fresh reads, draft isolation, revocation, publication and stale "
        "revisions.");
@@ -258,7 +258,7 @@ static void handlers(df_store *store) {
 int main(void) {
   @autoreleasepool {
     char dir[] = "/private/tmp/df-handler.XXXXXX";
-    df_store *s = sampleStore(dir);
+    DatafriendDatabase *s = sampleNamespace(dir);
     handlers(s);
     closeSample(s, dir);
   }

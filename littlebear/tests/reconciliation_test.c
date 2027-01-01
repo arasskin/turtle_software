@@ -1,6 +1,6 @@
 #include "packets.h"
 #include "check.h"
-#include "reconcile.h"
+#include "../../littlebear_reconcile.h"
 
 uint64_t mix(uint64_t x);
 typedef struct {
@@ -39,11 +39,11 @@ size_t lower(snapshot *s, uint64_t key) {
   }
   return l;
 }
-bool summarize(void *context, lb_recon_range part, lb_recon_summary *out) {
+bool summarize(void *context, LittlebearReconRange part, LittlebearReconSummary *out) {
   snapshot *s = context;
   ++s->summary_calls;
   const size_t first = lower(s, part.low), end = part.high ? lower(s, part.high) : s->n;
-  *out = (lb_recon_summary){end - first, s->prefix[first] ^ s->prefix[end]};
+  *out = (LittlebearReconSummary){end - first, s->prefix[first] ^ s->prefix[end]};
   return true;
 }
 bool select_id(void *context, uint64_t rank, uint64_t *out) {
@@ -54,16 +54,16 @@ bool select_id(void *context, uint64_t rank, uint64_t *out) {
   *out = s->ids[rank];
   return true;
 }
-size_t list(void *context, lb_recon_range part, lb_recon_item *out, size_t capacity) {
+size_t list(void *context, LittlebearReconRange part, LittlebearReconItem *out, size_t capacity) {
   snapshot *s = context;
   ++s->list_calls;
   size_t n = 0;
   for (size_t i = lower(s, part.low);
-       i < s->n && n < capacity && lb_recon_contains(part, s->ids[i]); ++i)
-    out[n++] = (lb_recon_item){s->ids[i], s->hashes[i]};
+       i < s->n && n < capacity && littlebear_recon_contains(part, s->ids[i]); ++i)
+    out[n++] = (LittlebearReconItem){s->ids[i], s->hashes[i]};
   return n;
 }
-lb_recon_source source(snapshot *s) { return (lb_recon_source){s, summarize, select_id, list}; }
+LittlebearReconSource source(snapshot *s) { return (LittlebearReconSource){s, summarize, select_id, list}; }
 uint64_t mix(uint64_t x) {
   x += UINT64_C(0x9e3779b97f4a7c15);
   x = (x ^ (x >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
@@ -77,11 +77,11 @@ static stats exchange(snapshot *a, snapshot *b, size_t capacity, size_t budget) 
   seal(a);
   seal(b);
   bool have[12000] = {0}, need[12000] = {0};
-  lb_recon_workspace work = {0};
+  LittlebearReconWorkspace work = {0};
   uint8_t memory[4096];
   CHECK(capacity <= sizeof(memory));
-  lb_recon_output out = {memory, capacity, 0, 0};
-  CHECK(lb_recon_begin(source(a), &work, &out) == lb_recon_status_complete);
+  LittlebearReconOutput out = {memory, capacity, 0, 0};
+  CHECK(littlebear_recon_begin(source(a), &work, &out) == lb_recon_status_complete);
   packets batch = {0};
   append_packet(&batch, out);
   bool to_b = true;
@@ -90,14 +90,14 @@ static stats exchange(snapshot *a, snapshot *b, size_t capacity, size_t budget) 
     CHECK(++result.turns < 100);
     packets replies = {0};
     for (size_t k = 0; k < batch.count; k++) {
-      lb_recon_bytes input = batch.data[k];
+      LittlebearReconBytes input = batch.data[k];
       result.bytes += input.size;
-      lb_recon_cursor cursor = {0};
+      LittlebearReconCursor cursor = {0};
       uint64_t have_ids[lb_recon_LEAF_IDS], need_ids[lb_recon_LEAF_IDS];
-      lb_recon_differences diff = {have_ids, lb_recon_LEAF_IDS, 0, need_ids, lb_recon_LEAF_IDS, 0};
+      LittlebearReconDifferences diff = {have_ids, lb_recon_LEAF_IDS, 0, need_ids, lb_recon_LEAF_IDS, 0};
       for (;;) {
-        const lb_recon_cursor before = cursor;
-        lb_recon_status code = lb_recon_receive(
+        const LittlebearReconCursor before = cursor;
+        LittlebearReconStatus code = littlebear_recon_receive(
             source(to_b ? b : a), to_b ? lb_recon_role_responder : lb_recon_role_initiator, input,
             &cursor, &work, &out, &diff, budget);
         ++result.calls;
@@ -221,22 +221,22 @@ void content_changes(void) {
   b.hashes[1] = 0;
   exchange(&a, &b, 4096, 64); // Equal aggregate XOR; explicit pairs still detect both edits.
 }
-static void roundtrip(lb_recon_range part) {
+static void roundtrip(LittlebearReconRange part) {
   uint8_t memory[1024];
-  lb_recon_output out = {memory, sizeof(memory), 0, 0};
-  lb_recon_workspace work = {0};
+  LittlebearReconOutput out = {memory, sizeof(memory), 0, 0};
+  LittlebearReconWorkspace work = {0};
 
-  CHECK(lb_recon_valid(part));
-  lb_recon_item items[] = {{part.low, 0}, {part.high ? part.high - 1 : UINT64_MAX, UINT64_MAX}};
+  CHECK(littlebear_recon_valid(part));
+  LittlebearReconItem items[] = {{part.low, 0}, {part.high ? part.high - 1 : UINT64_MAX, UINT64_MAX}};
   const size_t count = items[0].id == items[1].id ? 1 : 2;
-  for (lb_recon_kind kind = lb_recon_kind_summary; kind <= lb_recon_kind_answer; ++kind) {
+  for (LittlebearReconKind kind = lb_recon_kind_summary; kind <= lb_recon_kind_answer; ++kind) {
     out.size = 0;
     out.previous_high = 0;
-    lb_recon_write_frame(&out, part, kind, items, count, UINT64_MAX);
-    CHECK(out.size == lb_recon_frame_size(part, kind, count));
+    littlebear_recon_write_frame(&out, part, kind, items, count, UINT64_MAX);
+    CHECK(out.size == littlebear_recon_frame_size(part, kind, count));
     size_t pos = 0;
-    lb_recon_frame frame = {0};
-    CHECK(lb_recon_read_frame((lb_recon_bytes){memory, out.size}, &pos, &frame, &work, 0));
+    LittlebearReconFrame frame = {0};
+    CHECK(littlebear_recon_read_frame((LittlebearReconBytes){memory, out.size}, &pos, &frame, &work, 0));
     CHECK(pos == out.size && frame.part.low == part.low && frame.part.high == part.high &&
           frame.type == kind);
     if (kind == lb_recon_kind_summary)
@@ -250,13 +250,13 @@ static void roundtrip(lb_recon_range part) {
   }
 }
 void encoding(void) {
-  roundtrip((lb_recon_range){0});
-  roundtrip((lb_recon_range){0, 1});
-  roundtrip((lb_recon_range){UINT64_MAX, 0});
+  roundtrip((LittlebearReconRange){0});
+  roundtrip((LittlebearReconRange){0, 1});
+  roundtrip((LittlebearReconRange){UINT64_MAX, 0});
   for (size_t width = 0; width <= 8; ++width) {
     const uint64_t low = width == 8 ? 0 : UINT64_MAX << (width * 8);
-    CHECK(lb_recon_suffix_bytes((lb_recon_range){low, 0}) == width);
-    roundtrip((lb_recon_range){low, 0});
+    CHECK(littlebear_recon_suffix_bytes((LittlebearReconRange){low, 0}) == width);
+    roundtrip((LittlebearReconRange){low, 0});
   }
   for (uint64_t i = 0; i < 1000; ++i) {
     uint64_t low = mix(i), high = mix(i + 1000);
@@ -266,22 +266,22 @@ void encoding(void) {
       high = tmp;
     }
     if (low != high)
-      roundtrip((lb_recon_range){low, high});
-    roundtrip((lb_recon_range){low, low + 1});
+      roundtrip((LittlebearReconRange){low, high});
+    roundtrip((LittlebearReconRange){low, low + 1});
   }
-  CHECK(lb_recon_frame_size((lb_recon_range){UINT64_MAX, 0}, lb_recon_kind_offer, 1) == 19);
-  CHECK(lb_recon_frame_size((lb_recon_range){0}, lb_recon_kind_offer, 32) == 515);
+  CHECK(littlebear_recon_frame_size((LittlebearReconRange){UINT64_MAX, 0}, lb_recon_kind_offer, 1) == 19);
+  CHECK(littlebear_recon_frame_size((LittlebearReconRange){0}, lb_recon_kind_offer, 32) == 515);
   uint64_t high;
-  CHECK(!lb_recon_upper_bound((lb_recon_range){0}, &high));
-  CHECK(!lb_recon_upper_bound((lb_recon_range){UINT64_MAX, 0}, &high));
-  CHECK(lb_recon_upper_bound((lb_recon_range){0, 1}, &high) && high == 1);
+  CHECK(!littlebear_recon_upper_bound((LittlebearReconRange){0}, &high));
+  CHECK(!littlebear_recon_upper_bound((LittlebearReconRange){UINT64_MAX, 0}, &high));
+  CHECK(littlebear_recon_upper_bound((LittlebearReconRange){0, 1}, &high) && high == 1);
 }
 // Uneven counts and tightly clustered IDs must still produce 16 balanced,
 // contiguous ranges, including the peer-only gaps before/after our records.
-static bool bad_summary(void *p, lb_recon_range r, lb_recon_summary *out) {
+static bool bad_summary(void *p, LittlebearReconRange r, LittlebearReconSummary *out) {
   (void)p;
   (void)r;
-  *out = (lb_recon_summary){0};
+  *out = (LittlebearReconSummary){0};
   return true;
 }
 static bool bad_select(void *p, uint64_t rank, uint64_t *out) {
@@ -298,45 +298,45 @@ void counted_splits(void) {
     s.ids[s.n++] = base + i * 3;
   seal(&s);
   uint8_t input[64], memory[lb_recon_MIN_OUTPUT_CAPACITY];
-  lb_recon_workspace work = {0};
-  lb_recon_output out = {memory, sizeof(memory), 0, 0}, request = {input, sizeof(input), 0, 0};
-  CHECK(lb_recon_begin(source(&s), &work, &out) == lb_recon_status_complete);
+  LittlebearReconWorkspace work = {0};
+  LittlebearReconOutput out = {memory, sizeof(memory), 0, 0}, request = {input, sizeof(input), 0, 0};
+  CHECK(littlebear_recon_begin(source(&s), &work, &out) == lb_recon_status_complete);
   CHECK(out.size == 14 && s.summary_calls == 1 && s.list_calls == 0 && s.select_calls == 0);
   // Equal roots use cached summaries without listing or selecting any IDs.
   memcpy(input, memory, out.size);
-  lb_recon_cursor cursor = {0};
-  lb_recon_differences diff = {0};
-  CHECK(lb_recon_receive(source(&s), lb_recon_role_responder, (lb_recon_bytes){input, out.size},
+  LittlebearReconCursor cursor = {0};
+  LittlebearReconDifferences diff = {0};
+  CHECK(littlebear_recon_receive(source(&s), lb_recon_role_responder, (LittlebearReconBytes){input, out.size},
                          &cursor, &work, &out, &diff, 64) == lb_recon_status_complete);
   CHECK(out.size == 4 && s.list_calls == 0 && s.select_calls == 0);
-  lb_recon_range parents[] = {{0, 0}, {base - 100, UINT64_MAX}};
+  LittlebearReconRange parents[] = {{0, 0}, {base - 100, UINT64_MAX}};
   for (size_t j = 0; j < 2; j++) {
-    lb_recon_range parent = parents[j];
-    lb_recon_summary total;
+    LittlebearReconRange parent = parents[j];
+    LittlebearReconSummary total;
     CHECK(summarize(&s, parent, &total));
-    CHECK(lb_recon_initialize_output(&request));
-    lb_recon_write_frame(&request, parent, lb_recon_kind_summary, NULL, 0, total.fingerprint ^ 1);
-    cursor = (lb_recon_cursor){0};
+    CHECK(littlebear_recon_initialize_output(&request));
+    littlebear_recon_write_frame(&request, parent, lb_recon_kind_summary, NULL, 0, total.fingerprint ^ 1);
+    cursor = (LittlebearReconCursor){0};
     const size_t selects = s.select_calls;
     // A short output must leave the frame pending, without publishing a partial split.
     out.capacity = 14;
-    CHECK(lb_recon_receive(source(&s), lb_recon_role_responder,
-                           (lb_recon_bytes){input, request.size}, &cursor, &work, &out, &diff,
+    CHECK(littlebear_recon_receive(source(&s), lb_recon_role_responder,
+                           (LittlebearReconBytes){input, request.size}, &cursor, &work, &out, &diff,
                            64) == lb_recon_status_output_full);
     CHECK(out.size == 4 && cursor.offset == 4);
     out.capacity = sizeof(memory);
-    CHECK(lb_recon_receive(source(&s), lb_recon_role_responder,
-                           (lb_recon_bytes){input, request.size}, &cursor, &work, &out, &diff,
+    CHECK(littlebear_recon_receive(source(&s), lb_recon_role_responder,
+                           (LittlebearReconBytes){input, request.size}, &cursor, &work, &out, &diff,
                            64) == lb_recon_status_complete);
     CHECK(s.select_calls == selects + 30 && s.list_calls == 0);
     size_t position = 4;
     uint64_t low = parent.low, fingerprint = 0;
     for (size_t i = 0; i < lb_recon_FANOUT; ++i) {
-      lb_recon_frame f;
-      CHECK(lb_recon_read_frame((lb_recon_bytes){memory, out.size}, &position, &f, &work,
+      LittlebearReconFrame f;
+      CHECK(littlebear_recon_read_frame((LittlebearReconBytes){memory, out.size}, &position, &f, &work,
                                 i ? low : 0));
       CHECK(f.type == lb_recon_kind_summary && f.part.low == low);
-      lb_recon_summary child;
+      LittlebearReconSummary child;
       CHECK(summarize(&s, f.part, &child));
       CHECK(child.count == total.count / 16 + (i < total.count % 16));
       CHECK(child.fingerprint == f.fingerprint);
@@ -346,13 +346,13 @@ void counted_splits(void) {
     CHECK(position == out.size && low == parent.high && fingerprint == total.fingerprint);
   }
   // Small-count/list disagreement and failed rank selection are source errors.
-  lb_recon_source bad = source(&s);
+  LittlebearReconSource bad = source(&s);
   bad.summarize = bad_summary;
-  CHECK(lb_recon_begin(bad, &work, &out) == lb_recon_status_source_error);
+  CHECK(littlebear_recon_begin(bad, &work, &out) == lb_recon_status_source_error);
   bad = source(&s);
   bad.select = bad_select;
-  cursor = (lb_recon_cursor){0};
-  CHECK(lb_recon_receive(bad, lb_recon_role_responder, (lb_recon_bytes){input, request.size},
+  cursor = (LittlebearReconCursor){0};
+  CHECK(littlebear_recon_receive(bad, lb_recon_role_responder, (LittlebearReconBytes){input, request.size},
                          &cursor, &work, &out, &diff, 64) == lb_recon_status_source_error);
   CHECK(cursor.offset == 4 && out.size == 4);
 }
@@ -361,57 +361,57 @@ void malformed_and_backpressure(void) {
   seal(&a);
   seal(&b);
   uint8_t input[1024], memory[1024];
-  lb_recon_workspace work = {0};
-  lb_recon_output first = {input, sizeof(input), 0, 0}, out = {memory, sizeof(memory), 0, 0};
-  CHECK(lb_recon_begin(source(&a), &work, &first) == lb_recon_status_complete);
-  lb_recon_cursor at = {0};
-  lb_recon_differences diff = {0};
-  CHECK(lb_recon_receive(source(&b), lb_recon_role_initiator, (lb_recon_bytes){input, first.size},
+  LittlebearReconWorkspace work = {0};
+  LittlebearReconOutput first = {input, sizeof(input), 0, 0}, out = {memory, sizeof(memory), 0, 0};
+  CHECK(littlebear_recon_begin(source(&a), &work, &first) == lb_recon_status_complete);
+  LittlebearReconCursor at = {0};
+  LittlebearReconDifferences diff = {0};
+  CHECK(littlebear_recon_receive(source(&b), lb_recon_role_initiator, (LittlebearReconBytes){input, first.size},
                          &at, &work, &out, &diff, 64) == lb_recon_status_differences_full);
   CHECK(at.offset == sizeof(lb_recon_MAGIC) && out.size == sizeof(lb_recon_MAGIC));
   uint64_t have[32], need[32];
-  diff = (lb_recon_differences){have, 32, 0, need, 32, 0};
+  diff = (LittlebearReconDifferences){have, 32, 0, need, 32, 0};
   out.capacity = sizeof(lb_recon_MAGIC);
-  at = (lb_recon_cursor){0};
-  CHECK(lb_recon_receive(source(&b), lb_recon_role_responder, (lb_recon_bytes){input, first.size},
+  at = (LittlebearReconCursor){0};
+  CHECK(littlebear_recon_receive(source(&b), lb_recon_role_responder, (LittlebearReconBytes){input, first.size},
                          &at, &work, &out, &diff, 64) == lb_recon_status_output_full);
   CHECK(diff.have_count == 0 && diff.need_count == 0 && at.offset == sizeof(lb_recon_MAGIC));
   out.capacity = sizeof(memory);
-  at = (lb_recon_cursor){0};
-  CHECK(lb_recon_receive(source(&b), lb_recon_role_initiator, (lb_recon_bytes){input, first.size},
+  at = (LittlebearReconCursor){0};
+  CHECK(littlebear_recon_receive(source(&b), lb_recon_role_initiator, (LittlebearReconBytes){input, first.size},
                          &at, &work, &out, &diff, 64) == lb_recon_status_complete);
   CHECK(diff.have_count == 2 && diff.need_count == 2);
   for (size_t len = 0; len < first.size; ++len) {
     if (len == sizeof(lb_recon_MAGIC))
       continue; // a valid empty acknowledgment
-    at = (lb_recon_cursor){0};
-    CHECK(lb_recon_receive(source(&b), lb_recon_role_initiator, (lb_recon_bytes){input, len}, &at,
+    at = (LittlebearReconCursor){0};
+    CHECK(littlebear_recon_receive(source(&b), lb_recon_role_initiator, (LittlebearReconBytes){input, len}, &at,
                            &work, &out, &diff, 64) == lb_recon_status_invalid_input);
   }
-#define invalid(...)                                                                               \
+#define INVALID(...)                                                                               \
   do {                                                                                             \
     uint8_t data[] = {__VA_ARGS__};                                                                \
-    lb_recon_cursor cursor = {0};                                                                  \
-    CHECK(lb_recon_receive(source(&b), lb_recon_role_initiator,                                    \
-                           (lb_recon_bytes){data, sizeof(data)}, &cursor, &work, &out, &diff,      \
+    LittlebearReconCursor cursor = {0};                                                                  \
+    CHECK(littlebear_recon_receive(source(&b), lb_recon_role_initiator,                                    \
+                           (LittlebearReconBytes){data, sizeof(data)}, &cursor, &work, &out, &diff,      \
                            64) == lb_recon_status_invalid_input);                                  \
   } while (0)
-  invalid(0x61);             // upstream wire marker
-  invalid('L', 'B', 'R', 1); // previous prefix-only protocol
-  invalid('L', 'B', 'R', 2); // previous ID-equals-fingerprint protocol
-  invalid('L', 'B', 'R', 3, 99, 0);
-  invalid('L', 'B', 'R', 3, 1, 0xa0); // boundary wider than uint64
-  invalid('L', 'B', 'R', 3, 1, 0x90); // no preceding boundary to reuse
-  invalid('L', 'B', 'R', 3, 1, 0, 33);
-  invalid('L', 'B', 'R', 3, 1, 0x10, 0);    // noncanonical zero
-  invalid('L', 'B', 'R', 3, 1, 0x11, 5, 5); // empty finite range
-  invalid('L', 'B', 'R', 3, 1, 0x11, 5, 4); // reversed range
+  INVALID(0x61);             // upstream wire marker
+  INVALID('L', 'B', 'R', 1); // previous prefix-only protocol
+  INVALID('L', 'B', 'R', 2); // previous ID-equals-fingerprint protocol
+  INVALID('L', 'B', 'R', 3, 99, 0);
+  INVALID('L', 'B', 'R', 3, 1, 0xa0); // boundary wider than uint64
+  INVALID('L', 'B', 'R', 3, 1, 0x90); // no preceding boundary to reuse
+  INVALID('L', 'B', 'R', 3, 1, 0, 33);
+  INVALID('L', 'B', 'R', 3, 1, 0x10, 0);    // noncanonical zero
+  INVALID('L', 'B', 'R', 3, 1, 0x11, 5, 5); // empty finite range
+  INVALID('L', 'B', 'R', 3, 1, 0x11, 5, 4); // reversed range
   first.size = sizeof(lb_recon_MAGIC);
-  lb_recon_item duplicate[] = {{1, 123}, {1, 456}};
-  lb_recon_write_frame(&first, (lb_recon_range){0}, lb_recon_kind_offer, duplicate, 2, 0);
-#undef invalid
-  at = (lb_recon_cursor){0};
-  CHECK(lb_recon_receive(source(&b), lb_recon_role_initiator, (lb_recon_bytes){input, first.size},
+  LittlebearReconItem duplicate[] = {{1, 123}, {1, 456}};
+  littlebear_recon_write_frame(&first, (LittlebearReconRange){0}, lb_recon_kind_offer, duplicate, 2, 0);
+#undef INVALID
+  at = (LittlebearReconCursor){0};
+  CHECK(littlebear_recon_receive(source(&b), lb_recon_role_initiator, (LittlebearReconBytes){input, first.size},
                          &at, &work, &out, &diff, 64) == lb_recon_status_invalid_input);
   // A same-key edit must reserve both result slots before publishing either.
   snapshot local = {.ids = {7}, .sealed = true, .n = 1}, remote = local;
@@ -419,16 +419,16 @@ void malformed_and_backpressure(void) {
   remote.hashes[0] = 200;
   seal(&local);
   seal(&remote);
-  CHECK(lb_recon_begin(source(&remote), &work, &first) == lb_recon_status_complete);
-  at = (lb_recon_cursor){0};
-  diff = (lb_recon_differences){have, 1, 0, NULL, 0, 0};
-  CHECK(lb_recon_receive(source(&local), lb_recon_role_initiator,
-                         (lb_recon_bytes){input, first.size}, &at, &work, &out, &diff,
+  CHECK(littlebear_recon_begin(source(&remote), &work, &first) == lb_recon_status_complete);
+  at = (LittlebearReconCursor){0};
+  diff = (LittlebearReconDifferences){have, 1, 0, NULL, 0, 0};
+  CHECK(littlebear_recon_receive(source(&local), lb_recon_role_initiator,
+                         (LittlebearReconBytes){input, first.size}, &at, &work, &out, &diff,
                          64) == lb_recon_status_differences_full);
   CHECK(at.offset == 4 && diff.have_count == 0 && diff.need_count == 0);
-  diff = (lb_recon_differences){have, 1, 0, need, 1, 0};
-  CHECK(lb_recon_receive(source(&local), lb_recon_role_initiator,
-                         (lb_recon_bytes){input, first.size}, &at, &work, &out, &diff,
+  diff = (LittlebearReconDifferences){have, 1, 0, need, 1, 0};
+  CHECK(littlebear_recon_receive(source(&local), lb_recon_role_initiator,
+                         (LittlebearReconBytes){input, first.size}, &at, &work, &out, &diff,
                          64) == lb_recon_status_complete);
   CHECK(diff.have_count == 1 && diff.need_count == 1 && have[0] == 7 && need[0] == 7);
   generator gen = seeded(1);
@@ -438,9 +438,9 @@ void malformed_and_backpressure(void) {
     memcpy(bytes, lb_recon_MAGIC, 4);
     for (size_t j = 4; j < len; ++j)
       bytes[j] = (uint8_t)draw(&gen);
-    lb_recon_cursor cursor = {0};
+    LittlebearReconCursor cursor = {0};
     // Reject or process safely; not all random bytes are necessarily invalid.
-    lb_recon_receive(source(&b), lb_recon_role_initiator, (lb_recon_bytes){bytes, len}, &cursor,
+    littlebear_recon_receive(source(&b), lb_recon_role_initiator, (LittlebearReconBytes){bytes, len}, &cursor,
                      &work, &out, &diff, 1);
   }
 }

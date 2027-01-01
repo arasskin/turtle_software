@@ -1,4 +1,4 @@
-#import "channel.h"
+#import "../../datafriend_volume_channel.h"
 #include <stdio.h>
 #include <unistd.h>
 int main(int argc, const char **argv) {
@@ -56,19 +56,19 @@ int main(int argc, const char **argv) {
       return 2;
     NSMutableDictionary *q = [@{@"op" : op, @"path" : path} mutableCopy];
     if (imagePath) {
-      q[@"data"] = [@"{df_var(0), UI_DRAW, df_var(1), DF_PULL},{df_var(0), UI_PAINT_Z, df_var(2), true},"
-                     "{df_var(0), UI_HIT, df_var(3), true},{df_var(0), UI_X, df_var(4), true},"
-                     "{df_var(0), UI_Y, df_var(5), true},{df_var(0), UI_WIDTH, df_var(6), true},"
-                     "{df_var(0), UI_HEIGHT, df_var(7), true},{df_var(0), UI_LABEL, df_var(8), true},"
-                     "{df_var(0), UI_SUBJECT, df_var(9), true}" dataUsingEncoding:NSUTF8StringEncoding];
+      q[@"data"] = [@"{datafriend_var(0), UI_DRAW, datafriend_var(1), DF_PULL},{datafriend_var(0), UI_PAINT_Z, datafriend_var(2), true},"
+                     "{datafriend_var(0), UI_HIT, datafriend_var(3), true},{datafriend_var(0), UI_X, datafriend_var(4), true},"
+                     "{datafriend_var(0), UI_Y, datafriend_var(5), true},{datafriend_var(0), UI_WIDTH, datafriend_var(6), true},"
+                     "{datafriend_var(0), UI_HEIGHT, datafriend_var(7), true},{datafriend_var(0), UI_LABEL, datafriend_var(8), true},"
+                     "{datafriend_var(0), UI_SUBJECT, datafriend_var(9), true}" dataUsingEncoding:NSUTF8StringEncoding];
     } else if ([op isEqual:@"selection"]) {
       op = @"query";
       q[@"op"] = op;
-      q[@"data"] = [@"{df_var(0), UI_INSPECTED, df_bool(true), false},"
-                     "{df_var(0), UI_LABEL, df_var(1), true},{df_var(0), UI_SUBJECT, df_var(2), true},"
-                     "{df_var(0), UI_DRAW, df_var(3), DF_PULL},{df_var(0), UI_X, df_var(4), true},"
-                     "{df_var(0), UI_Y, df_var(5), true},{df_var(0), UI_WIDTH, df_var(6), true},"
-                     "{df_var(0), UI_HEIGHT, df_var(7), true}" dataUsingEncoding:NSUTF8StringEncoding];
+      q[@"data"] = [@"{datafriend_var(0), UI_INSPECTED, df_bool(true), false},"
+                     "{datafriend_var(0), UI_LABEL, datafriend_var(1), true},{datafriend_var(0), UI_SUBJECT, datafriend_var(2), true},"
+                     "{datafriend_var(0), UI_DRAW, datafriend_var(3), DF_PULL},{datafriend_var(0), UI_X, datafriend_var(4), true},"
+                     "{datafriend_var(0), UI_Y, datafriend_var(5), true},{datafriend_var(0), UI_WIDTH, datafriend_var(6), true},"
+                     "{datafriend_var(0), UI_HEIGHT, datafriend_var(7), true}" dataUsingEncoding:NSUTF8StringEncoding];
     } else if ([op isEqual:@"put"] || [op isEqual:@"query"]) {
       char data[65523];
       size_t n = fread(data, 1, sizeof data, stdin);
@@ -78,7 +78,7 @@ int main(int argc, const char **argv) {
       if (argc == 4)
         q[@"type"] = @(argv[3]);
     }
-    NSDictionary *reply = DFRequest(@(getenv("GENESIS_LINK")), q);
+    NSDictionary *reply = datafriend_volume_request(@(getenv("GENESIS_LINK")), q);
     int status = [reply[@"error"] intValue];
     if (status) {
       fprintf(stderr, "genesis: %s: %s\n", path.UTF8String,

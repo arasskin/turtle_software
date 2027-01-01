@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
-enum df_attribute {
+enum df_test_attribute {
   DF_ATTR_KIND = 1,
   DF_ATTR_TITLE = 2,
   DF_ATTR_DONE = 3,

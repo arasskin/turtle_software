@@ -7,8 +7,8 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
-#include "store.h"
-#include "borrow.h"
+#include "datafriend_namespace.h"
+#include "datafriend_borrow.h"
 
 extern void *lab_base(MDB_env *);
 #ifdef MAPPED
@@ -26,45 +26,45 @@ static uint32_t rnd(void) {
   return seed;
 }
 static char path[] = "/private/tmp/df-map-lab.XXXXXX";
-static df_database *db;
-static df_buffer error;
-static df_edit edit;
+static DatafriendStorage *db;
+static DatafriendBuffer error;
+static DatafriendEdit edit;
 static void start(void) {
-  db = df_database_open(path, DF_BUFFERED, 512u << 20, &error);
+  db = datafriend_storage_open_wire(path, DF_BUFFERED, 512u << 20, &error);
   if (!db)
     fprintf(stderr, "%.*s\n", (int)error.size, error.data);
   assert(db);
 }
 static void stop(void) {
-  df_edit_free(&edit);
-  assert(df_database_close(db, &error) == DF_OK);
+  datafriend_edit_free(&edit);
+  assert(datafriend_storage_close(db, &error) == DF_OK);
 }
-static df_store *space(unsigned i) {
+static DatafriendDatabase *space(unsigned i) {
   char name[32];
   snprintf(name, sizeof name, "namespace-%u", i);
-  df_store *s = df_namespace_open(db, name, &error);
+  DatafriendDatabase *s = datafriend_database_open(db, name, &error);
   assert(s);
   return s;
 }
-static void apply(df_store *s) {
-  if (df_edit_apply(s, &edit) != DF_OK) {
-    fprintf(stderr, "%s\n", df_store_error(s));
+static void apply(DatafriendDatabase *s) {
+  if (datafriend_edit_apply(s, &edit) != DF_OK) {
+    fprintf(stderr, "%s\n", datafriend_database_error(s));
     abort();
   }
 }
 static void put(uint32_t id, uint32_t a, uint64_t n, size_t payload) {
   static unsigned char buf[32768];
-  df_value v = df_int(n);
+  DatafriendValue v = datafriend_int(n);
   if (payload) {
     assert(payload <= sizeof buf && payload >= 8);
     memcpy(buf, &n, sizeof n);
     buf[payload - 1] = n;
-    v = df_bytes_value(buf, payload);
+    v = datafriend_bytes_value(buf, payload);
   }
-  assert(df_set(&edit, id, a, v));
+  assert(datafriend_set(&edit, id, a, v));
 }
-static df_watch *watch(df_store *s) {
-  df_watch *w = df_watch_query(s, (df_query_spec){.all = true}, (df_closure){0});
+static DatafriendWatch *watch(DatafriendDatabase *s) {
+  DatafriendWatch *w = datafriend_watch_query(s, (DatafriendQuerySpec){.all = true}, (DatafriendClosure){0});
   assert(w);
   return w;
 }
@@ -72,30 +72,30 @@ static df_watch *watch(df_store *s) {
 /* Oracle uses a fresh reader and ordinary mdb_get. Check address identity
  * independently of byte equality, including overflow pages. */
 static uint64_t checked;
-static void check(df_store *s, df_view *v) {
+static void check(DatafriendDatabase *s, DatafriendView *v) {
   MDB_txn *tx;
   assert(!mdb_txn_begin(s->env, NULL, MDB_RDONLY, &tx));
   size_t seen = 0;
   DF_COLUMNS(s, column) {
     uint32_t a = column.key;
-    df_column *col = column.value;
+    DatafriendColumn *col = column.value;
     DF_TREE_EACH(&col->entities, p) {
-      uint64_t k = df_pair_key(p.key, a);
-      df_box *box = (df_box *)p.value;
-      df_value value_ref;
-      assert(df_view_get(v, p.key, a, &value_ref) == DF_OK);
-      df_slice slice = df_borrow_encoded(value_ref);
+      uint64_t k = datafriend_pair_key(p.key, a);
+      DatafriendBox *box = (DatafriendBox *)p.value;
+      DatafriendValue value_ref;
+      assert(datafriend_view_get(v, p.key, a, &value_ref) == DF_OK);
+      DatafriendSlice slice = datafriend_borrow_encoded(value_ref);
       assert(slice.size == box->size && !memcmp(slice.data, box->data, box->size));
       ++seen;
       if ((a & DF_SCOPE_MASK) == DF_TRANSIENT)
         continue;
       uint8_t bytes[DF_DISK_KEY_MAX];
-      lb_record_id id = df_record_key(k, 0);
-      MDB_val key = df_disk_key(s->namespace_id, id, bytes), value;
+      LittlebearRecordId id = datafriend_record_key(k, 0);
+      MDB_val key = datafriend_disk_key(s->namespace_id, id, bytes), value;
       assert(!mdb_get(tx, a & DF_LOCAL ? s->local : s->db, &key, &value));
-      df_bytes data;
-      assert(df_record_decode(s, id, df_span(value.mv_data, value.mv_size), &data));
-      assert(df_equal(data, df_box_bytes(box)));
+      DatafriendBytes data;
+      assert(datafriend_record_decode(s, id, datafriend_span(value.mv_data, value.mv_size), &data));
+      assert(datafriend_equal(data, datafriend_box_bytes(box)));
 #ifdef MAPPED
       if (data.size && data.data[0] == 2)
         assert(!box->mapped && !box->data[box->size]);
@@ -105,7 +105,7 @@ static void check(df_store *s, df_view *v) {
       ++checked;
     }
   }
-  assert(df_view_size(v) == seen);
+  assert(datafriend_view_size(v) == seen);
   for (int local = 0; local < 2; ++local) {
     MDB_cursor *cur;
     assert(!mdb_cursor_open(tx, local ? s->local : s->db, &cur));
@@ -113,28 +113,28 @@ static void check(df_store *s, df_view *v) {
     int rc;
     for (rc = mdb_cursor_get(cur, &key, &val, MDB_FIRST); !rc;
          rc = mdb_cursor_get(cur, &key, &val, MDB_NEXT)) {
-      lb_record_id id;
-      if (!df_disk_read(s->namespace_id, key, &id))
-        assert(df_current(s, df_primary(id)));
+      LittlebearRecordId id;
+      if (!datafriend_disk_read(s->namespace_id, key, &id))
+        assert(datafriend_current(s, datafriend_primary(id)));
     }
     assert(rc == MDB_NOTFOUND);
     mdb_cursor_close(cur);
   }
   mdb_txn_abort(tx);
 }
-static uint64_t digest(df_view *v) {
+static uint64_t digest(DatafriendView *v) {
   uint64_t h = 0;
   for (size_t i = 0; i < v->facts.size; ++i) {
-    ct_pair p = v->facts.items[i];
-    h ^= ct_mix(p.key ^ df_hash(df_box_bytes((df_box *)p.value)));
+    ContainersPair p = v->facts.items[i];
+    h ^= containers_mix(p.key ^ datafriend_hash(datafriend_box_bytes((DatafriendBox *)p.value)));
   }
   return h;
 }
 static void stress(void) {
   enum { N = 4 };
-  df_store *s[N];
-  df_watch *w[N];
-  df_view *snap[N];
+  DatafriendDatabase *s[N];
+  DatafriendWatch *w[N];
+  DatafriendView *snap[N];
   uint64_t initial[N];
   start();
   for (int i = 0; i < N; ++i) {
@@ -151,9 +151,9 @@ static void stress(void) {
       put(j, DF_LOCAL | 1, j, 64);
     }
     put(5, 2, i, 32768);
-    assert(df_set(&edit, 5, 3, df_string_z("hello")));
+    assert(datafriend_set(&edit, 5, 3, datafriend_string_z("hello")));
     apply(s[i]);
-    snap[i] = df_query_once(s[i], (df_query_spec){.all = true});
+    snap[i] = datafriend_query_once(s[i], (DatafriendQuerySpec){.all = true});
     assert(snap[i]);
     initial[i] = digest(snap[i]);
     for (int j = 0; j < N; ++j)
@@ -161,7 +161,7 @@ static void stress(void) {
   }
   /* Defer publication of mapped addresses until a real storage commit.
    * A second namespace can force that commit during a local batch. */
-  assert(df_local_batch_begin(s[0]) == DF_OK);
+  assert(datafriend_local_batch_begin(s[0]) == DF_OK);
   put(5, DF_LOCAL | 1, 12345, 64);
   apply(s[0]);
   put(5, 1, 54321, 0);
@@ -172,11 +172,11 @@ static void stress(void) {
   put(5, DF_LOCAL | 1, 9999, 64);
   apply(s[0]);
 #ifdef DATAFRIEND_TESTING
-  df_test_commit_failure(s[0]);
-  assert(df_local_batch_end(s[0]) == DF_ERROR && digest(w[0]->result) == saved);
+  datafriend_test_commit_failure(s[0]);
+  assert(datafriend_local_batch_end(s[0]) == DF_ERROR && digest(w[0]->result) == saved);
 #else
   (void)saved;
-  assert(df_local_batch_end(s[0]) == DF_OK);
+  assert(datafriend_local_batch_end(s[0]) == DF_OK);
 #endif
   for (int i = 0; i < N; ++i)
     check(s[i], w[i]->result);
@@ -193,7 +193,7 @@ static void stress(void) {
       unsigned id = 1 + rnd() % 192;
       switch (rnd() % 8) {
       case 0:
-        assert(df_edit_delete(&edit, id));
+        assert(datafriend_edit_delete(&edit, id));
         break;
       case 1:
         put(id, DF_LOCAL | 1, rnd(), 64);
@@ -208,7 +208,7 @@ static void stress(void) {
         put(id, 2, rnd(), (rnd() % 8) ? 64 : 32768);
         break;
       case 5:
-        assert(df_set(&edit, id, 3, df_string_z("text")));
+        assert(datafriend_set(&edit, id, 3, datafriend_string_z("text")));
         break;
       default:
         put(id, 1, rnd() % 7, 0);
@@ -218,8 +218,8 @@ static void stress(void) {
 #ifdef DATAFRIEND_TESTING
     if (t % 23 == 0) {
       put(1, 1, 10000 + t, 0);
-      df_test_commit_failure(s[i]);
-      assert(df_edit_apply(s[i], &edit) == DF_ERROR && prev == digest(w[i]->result));
+      datafriend_test_commit_failure(s[i]);
+      assert(datafriend_edit_apply(s[i], &edit) == DF_ERROR && prev == digest(w[i]->result));
     } else
 #endif
       apply(s[i]);
@@ -231,7 +231,7 @@ static void stress(void) {
   }
   for (int i = 0; i < N; ++i) {
     for (int id = 1; id < 192; ++id)
-      assert(df_edit_delete(&edit, id));
+      assert(datafriend_edit_delete(&edit, id));
     put(192, 1, i, 0);
     apply(s[i]);
     for (int j = 0; j < N; ++j)
@@ -240,16 +240,16 @@ static void stress(void) {
   assert(!mdb_txn_begin(s[0]->env, NULL, MDB_RDONLY, &tx));
   assert(!mdb_stat(tx, s[0]->db, &st) && st.ms_leaf_pages < before);
   mdb_txn_abort(tx);
-  df_view *last = df_query_once(s[0], (df_query_spec){.all = true});
+  DatafriendView *last = datafriend_query_once(s[0], (DatafriendQuerySpec){.all = true});
   uint64_t hash = digest(last);
   stop();
   assert(digest(last) == hash);
-  df_view_release(last);
+  datafriend_view_release(last);
   start();
   for (int i = N - 1; i >= 0; --i) {
     assert(digest(snap[i]) == initial[i]);
-    df_view_release(snap[i]);
-    df_store *fresh = space(i);
+    datafriend_view_release(snap[i]);
+    DatafriendDatabase *fresh = space(i);
     check(fresh, watch(fresh)->result);
   }
   stop();
@@ -280,10 +280,10 @@ static int cmp(const void *a, const void *b) {
   double x = *(double *)a, y = *(double *)b;
   return (x > y) - (x < y);
 }
-static size_t box_heap(df_view *v) {
+static size_t box_heap(DatafriendView *v) {
   size_t total = 0;
   for (size_t i = 0; i < v->facts.size; ++i) {
-    df_box *b = (df_box *)v->facts.items[i].value;
+    DatafriendBox *b = (DatafriendBox *)v->facts.items[i].value;
     total += malloc_size(b);
 #ifdef MAPPED
     if (!b->mapped)
@@ -297,7 +297,7 @@ static size_t heap(void) {
   malloc_zone_statistics(malloc_default_zone(), &stats);
   return stats.size_in_use;
 }
-static size_t length(df_store *s) {
+static size_t length(DatafriendDatabase *s) {
   int fd;
   struct stat st;
   assert(!mdb_env_get_fd(s->env, &fd) && !fstat(fd, &st));
@@ -316,7 +316,7 @@ static size_t cold(void *addr, size_t size) {
 enum { COUNT = 32768, READS = 8192, FRAMES = 400, WARM = 80 };
 static void bench(size_t payload) {
   start();
-  df_store *s = space(0);
+  DatafriendDatabase *s = space(0);
   for (unsigned i = 1; i <= COUNT; ++i) {
     put(i, 1, i, payload);
     if (!(i % 1024))
@@ -328,12 +328,12 @@ static void bench(size_t payload) {
   start();
   s = space(0);
   double open_time = us() - t;
-  df_match match = {df_var(0), 1, df_var(1), true};
-  df_watch *w = getenv("WILDCARD") ? watch(s) :
-      df_watch_query(s, (df_query_spec){&match, 1, false}, (df_closure){0});
+  DatafriendMatch match = {datafriend_var(0), 1, datafriend_var(1), true};
+  DatafriendWatch *w = getenv("WILDCARD") ? watch(s) :
+      datafriend_watch_query(s, (DatafriendQuerySpec){&match, 1, false}, (DatafriendClosure){0});
   assert(w);
-  df_view *v = w->result;
-  assert(df_view_size(v) == COUNT);
+  DatafriendView *v = w->result;
+  assert(datafriend_view_size(v) == COUNT);
   size_t h = heap() - h0;
   size_t boxes = box_heap(v);
   check(s, v);
@@ -367,9 +367,9 @@ static void bench(size_t payload) {
     size_t moves = lab_moved;
     double a = us();
     for (unsigned i = 0; i < READS; ++i) {
-      df_value value_ref;
-      assert(df_view_get(v, ids[i], 1, &value_ref) == DF_OK);
-      df_slice slice = df_borrow_encoded(value_ref);
+      DatafriendValue value_ref;
+      assert(datafriend_view_get(v, ids[i], 1, &value_ref) == DF_OK);
+      DatafriendSlice slice = datafriend_borrow_encoded(value_ref);
       sum += slice.data[slice.size - 1];
     }
     double b = us();

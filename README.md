@@ -5,8 +5,34 @@ native graphics and input. Janet provides development tools and local web
 services. Datafriend provides local state and queries, and Littlebear supports
 synchronization between clients.
 
+## Library layout
+
+Include library headers directly from the repository root. For example,
+`datafriend_db.h` declares `DatafriendDatabase` and `datafriend_get`, and
+DrawDo exposes `DrawdoUiRect` in `drawdo_ui.h` and `drawdo_ui_inset` in
+`drawdo_ui_components.h`. Component directories hold build recipes, guides,
+tests, platform resources and tools. Apps, the MIR fork and external
+dependencies keep their own layouts.
+
+| Library files | Role |
+| --- | --- |
+| `containers_*` | Header-only containers |
+| `datafriend_*` | Native database, including `datafriend_subscriptions_*` and `datafriend_volume_*` |
+| `datafriend_web_*` | Separate browser fork and its protocol adapters |
+| `drawdo_*` | UI, native services and platform adapters |
+| `genesis.h`, `genesis.c`, `genesis_*` | Runtime, source loading and compilation |
+| `littlebear_*` | Reusable server and protocol headers used by `littlebear/server.c` |
+
+Use the library prefix on files and functions, including both parts of nested
+names such as `drawdo_text_buffers_`. Use UpperCamelCase for types, lower_snake_case
+for functions and UPPER_SNAKE_CASE for macros. Preserve names imposed by external
+interfaces such as JNI and the Genesis program entry points.
+
+## Components
+
 | Directory | Contents |
 | --- | --- |
+| [genesis/](genesis/README.md) | Embeddable C runtime for Datafriend programs with native MIR reload and nested instances |
 | [mir/](mir/browser/README.md) | MIR fork with a browser WebAssembly backend, isolated compiled workspaces and differential tests |
 | [drawdo/](drawdo/README.md) | C99 canvas, native services and build and reload tools |
 | [examples/curves/](examples/curves/README.md) | Mac desktop example with state-preserving reload |

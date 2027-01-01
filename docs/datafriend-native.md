@@ -19,13 +19,13 @@ unused value bindings. General joins recurse between entity groups.
 
 ## C ABI
 
-Storage uses opaque nonzero uint32 attribute IDs. `df_api_version()` returns 2;
+Storage uses opaque nonzero uint32 attribute IDs. `datafriend_api_version()` returns 2;
 language bindings verify that numeric ABI version before opening a store. The
 engine contains no application attribute names, enum, or schema fingerprint.
 
-`df_open_namespace`, `df_open`, `df_close`, `df_alloc`, `df_free` retain their
+`datafriend_open_database`, `datafriend_open`, `datafriend_close`, `datafriend_alloc`, `datafriend_free` retain their
 ownership rules. Calls are synchronous, non-leaf FFI; no native-to-Dart callbacks.
-`df_call` takes version byte 2 followed by an operation byte. Integers are big-endian;
+`datafriend_call` takes version byte 2 followed by an operation byte. Integers are big-endian;
 `blob` is u32 length followed by bytes. Triple encoding is u64 entity, u32 attribute,
 blob value. Terms are u8(0)+blob constant or u8(1)+u8 variable number.
 
@@ -55,17 +55,17 @@ apply direct database edits; they do not reconcile views. All reply/error buffer
 must be freed. This prototype changed its ABI; rebuild Dart and native together.
 
 Open mode 0/1/2 selects buffered/synchronous/asynchronous flushing. The production
-Dart default is mode 2. `df_close_checked(engine, error)` flushes and releases the
-engine even if it returns an error; `df_close` remains the no-throw finalizer.
+Dart default is mode 2. `datafriend_close_checked(engine, error)` flushes and releases the
+engine even if it returns an error; `datafriend_close` remains the no-throw finalizer.
 
 `Datafriend.deleteEntity(id)` sends an op-7 absent whole record. This atomically
 removes all of the entity's fields and publishes affected results before returning,
 without reading or re-encoding those fields in Dart. A missing entity is a no-op.
 
-`df_result(engine, subscription, error)` returns an owned shared live result handle.
-`df_result_info` returns u64 count; `df_result_list` returns u32 count plus triples;
-`df_result_same` compares handle identity, not content versions. Release with
-`df_result_release`. The old snapshot ABI is removed. Explicit close plus Dart
+`datafriend_result(engine, subscription, error)` returns an owned shared live result handle.
+`datafriend_result_info` returns u64 count; `datafriend_result_list` returns u32 count plus triples;
+`datafriend_result_same` compares handle identity, not content versions. Release with
+`datafriend_result_release`. The old snapshot ABI is removed. Explicit close plus Dart
 native finalizers manage lifetime. Retained handles observe edits in place; after
 final unsubscribe or engine close they retain their final contents.
 
@@ -87,17 +87,17 @@ The production app uses [direct reads](datafriend-direct-reads.md), not triple e
 Version-2 numeric bindings must be rebuilt with this native library. Version-1
 binding packets are rejected, rather than misinterpreted.
 
-- `df_result_value`: numeric entity/attribute → borrowed value bytes, no allocation
+- `datafriend_result_value`: numeric entity/attribute → borrowed value bytes, no allocation
   or serialization. Status 0 means present, 1 absent, -1 unavailable. Never free
   this buffer; consume it before any edit or close.
-- `df_result_entities`: owned host-endian uint32 ID array, optionally sorted by
+- `datafriend_result_entities`: owned host-endian uint32 ID array, optionally sorted by
   signed int64 order/secondary fields and entity ID. Its buffer is freed normally.
-- `df_result_find`: first matching entity, -1 absent, -2 unavailable.
-- `df_result_attributes`: one projected entity's numeric attribute IDs, encoded as
+- `datafriend_result_find`: first matching entity, -1 absent, -2 unavailable.
+- `datafriend_result_attributes`: one projected entity's numeric attribute IDs, encoded as
   `u32(count), [u32(attribute)]`. Owned buffer; no values or other rows copied.
   Missing entities produce zero IDs. Exposed as `result.attributes(entity)`.
-- `df_result_count_value`: matching entity count, -1 unavailable.
-- `df_result_changes`: owned summary encoded as `u8(reset), u8(membership),
+- `datafriend_result_count_value`: matching entity count, -1 unavailable.
+- `datafriend_result_changes`: owned summary encoded as `u8(reset), u8(membership),
   u32(entity_count), [u32(entity)], u32(attribute_count), [u32(attribute)]`.
   Sets have unspecified order. Initial/rebuilt native results request a reset.
   Each affected query clears/accumulates its summary during an edit. Read only
@@ -106,7 +106,7 @@ binding packets are rejected, rather than misinterpreted.
 
 Dart resolves/caches only attribute metadata, consumes borrowed values immediately,
 and uses a native finalizer for owned ID buffers. Strings and byte values returned
-to application code own their data. Bulk `df_result_list` remains an explicit
+to application code own their data. Bulk `datafriend_result_list` remains an explicit
 compatibility/export operation; it is no longer the production read path.
 
 ## Canonical representation and server boundary

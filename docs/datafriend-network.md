@@ -51,7 +51,7 @@ attaches the store to a channel separately.
 
 ## Supported native client
 
-`df_network` owns nonblocking TCP framing, multiplexed channels,
+`DatafriendNetwork` owns nonblocking TCP framing, multiplexed channels,
 reconciliation scheduling, signed writes, reconnect/backoff and heartbeats.
 The application pumps it on the same serialized context as engine/view access.
 Numeric IPv4 and IPv6 endpoints are supported; DNS resolution is not implemented.
@@ -59,16 +59,16 @@ No futures, network worker or engine locks are involved. The pump has a soft
 budget between operations; one database apply or reconciliation is not preempted.
 
 ```c
-#include <datafriend/network.h>
+#include <datafriend_network.h>
 
 /* Stores are opened with their owner public key as namespace. */
-df_network *connection = df_network_open("147.182.181.182", 7777, &error);
-df_network_push(connection, owner, identity, &error);
-uint32_t channel = df_network_follow(connection, replica, &error);
+DatafriendNetwork *connection = datafriend_network_open("147.182.181.182", 7777, &error);
+datafriend_network_push(connection, owner, identity, &error);
+uint32_t channel = datafriend_network_follow(connection, replica, &error);
 /* Replica query watches receive remote commits automatically. */
-df_network_pump(connection, 1500);
+datafriend_network_pump(connection, 1500);
 /* When removing a friend, outside pump/callbacks: */
-df_network_detach(connection, channel, &error);
+datafriend_network_detach(connection, channel, &error);
 ```
 
 See the [native C API guide](datafriend-c-api.md) for complete ownership,
@@ -172,8 +172,8 @@ creation across threads/processes and atomically writes/verifies ciphertext.
 These are protected-at-rest Ed25519 identities, not hardware-only Ed25519 signing.
 Seeds are loaded into Datafriend memory for signing and owned secret buffers are
 wiped on close. Platform APIs may make internal copies. Monocypher 4.0.3 supplies
-portable RFC 8032 signing; `df_identity_sign` restricts signing to this key's LBS6 or initial LBS7 write
-envelope. `df_identity_sign_message` separately signs application messages inside
+portable RFC 8032 signing; `datafriend_identity_sign` restricts signing to this key's LBS6 or initial LBS7 write
+envelope. `datafriend_identity_sign_message` separately signs application messages inside
 a `DFM1` envelope with a length-prefixed context and body. Application signatures
 cannot be replayed as Littlebear writes; the application verifies its context,
 recipient permissions, freshness and replay protection. There is no plaintext-file fallback. Persistent
@@ -428,7 +428,7 @@ remains stateless between reconciliation messages. Record fetch replies carry
 count and key/blob pairs. The server validates apply syntax and fingerprints
 before mutation and rejects duplicate keys.
 
-The C ABI's existing version-2 `df_call` adds operation 14 (network command plus
+The C ABI's existing version-2 `datafriend_call` adds operation 14 (network command plus
 blob) and 15 (stage/apply a pulled page, returning changed subscription IDs).
 Network commands: 0 begin, 1 reconcile, 2 next push page, 3 next fetch page
 (one-byte final-page flag then count/keys), 4 cancel, 5 begin from a server opening.

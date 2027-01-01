@@ -1,35 +1,35 @@
 #include "check.h"
-#include "index.h"
-#include "../../containers/tree.h"
+#include "../../littlebear_index.h"
+#include "../../containers_tree.h"
 
 /* Reference allocator for the legacy treap tests below. */
 typedef struct treap_arenas {
-  ct_pool by_rank[CT_TREE_RANK_COUNT];
+  ContainersPool by_rank[CT_TREE_RANK_COUNT];
 } treap_arenas;
-static inline void treap_arenas_init(treap_arenas *arenas, ct_allocate_fn allocate) {
+static inline void treap_arenas_init(treap_arenas *arenas, ContainersAllocateFn allocate) {
   for (unsigned i = 0; i < CT_TREE_RANK_COUNT; ++i)
-    ct_pool_init(&arenas->by_rank[i], allocate);
+    containers_pool_init(&arenas->by_rank[i], allocate);
 }
 static inline void treap_arenas_destroy(treap_arenas *arenas) {
   for (unsigned i = 0; i < CT_TREE_RANK_COUNT; ++i)
-    ct_pool_destroy(&arenas->by_rank[i]);
+    containers_pool_destroy(&arenas->by_rank[i]);
 }
 typedef struct treap_header {
-  ct_node *root;
+  ContainersNode *root;
   treap_arenas *arenas;
   unsigned rank;
 } treap_header;
 static inline void *treap_allocate(void *p, unsigned rank, size_t n) {
-  return ct_pool_allocate(&((treap_arenas *)p)->by_rank[rank], n);
+  return containers_pool_allocate(&((treap_arenas *)p)->by_rank[rank], n);
 }
 static inline void treap_release(void *p, unsigned rank, void *memory, size_t n) {
-  ct_pool_deallocate(&((treap_arenas *)p)->by_rank[rank], memory, n);
+  containers_pool_deallocate(&((treap_arenas *)p)->by_rank[rank], memory, n);
 }
-static inline ct_tree treap_view(const treap_header *h) {
-  ct_tree t = CT_ZERO;
+static inline ContainersTree treap_view(const treap_header *h) {
+  ContainersTree t = CT_ZERO;
   t.root = h->root;
   t.rank = h->rank;
-  t.key_hash = lb_key_hash;
+  t.key_hash = littlebear_key_hash;
   t.allocator.context = h->arenas;
   t.allocator.allocate = treap_allocate;
   t.allocator.deallocate = treap_release;
@@ -42,7 +42,7 @@ static inline treap_header treap_create(treap_arenas *arenas) {
 }
 
 
-static bool equal(ct_record a, ct_record b) {
+static bool equal(ContainersRecord a, ContainersRecord b) {
   return a.key == b.key && a.value == b.value && a.hash == b.hash;
 }
 
@@ -62,17 +62,17 @@ void *allocate(void *context, unsigned rank, size_t bytes) {
 void release(void *context, unsigned rank, void *p, size_t bytes) {
   treap_release(((controlled_allocator *)context)->arenas, rank, p, bytes);
 }
-uint64_t ranks(uint64_t k) { return k == UINT64_MAX ? 0 : lb_key_hash(k); }
-ct_record entry(uint64_t k) { return (ct_record){k, k ^ 73, lb_key_hash(k ^ 123)}; }
-static void verify_snapshot(const ct_tree *t, const ct_record *expected, size_t n) {
-  ct_record actual[2001];
-  CHECK(ct_node_count(t->root) == n && n <= COUNT(actual));
-  CHECK(ct_tree_list(t, (ct_range){0}, actual, n) == n);
+uint64_t ranks(uint64_t k) { return k == UINT64_MAX ? 0 : littlebear_key_hash(k); }
+ContainersRecord entry(uint64_t k) { return (ContainersRecord){k, k ^ 73, littlebear_key_hash(k ^ 123)}; }
+static void verify_snapshot(const ContainersTree *t, const ContainersRecord *expected, size_t n) {
+  ContainersRecord actual[2001];
+  CHECK(containers_node_count(t->root) == n && n <= COUNT(actual));
+  CHECK(containers_tree_list(t, (ContainersRange){0}, actual, n) == n);
   for (size_t i = 0; i < n; i++)
     CHECK(equal(actual[i], expected[i]));
 }
 static int by_key(const void *a, const void *b) {
-  uint64_t x = ((const ct_record *)a)->key, y = ((const ct_record *)b)->key;
+  uint64_t x = ((const ContainersRecord *)a)->key, y = ((const ContainersRecord *)b)->key;
   return (x > y) - (x < y);
 }
 static void check_empty(treap_arenas *arenas) {
@@ -86,22 +86,22 @@ void rank_placement(void) {
   treap_arenas arenas = {0};
   treap_arenas_init(&arenas, NULL);
   treap_header a = treap_create(&arenas), b = treap_create(&arenas);
-  ct_tree first = treap_view(&a), second = treap_view(&b);
+  ContainersTree first = treap_view(&a), second = treap_view(&b);
   first.key_hash = second.key_hash = ranks;
-  CHECK(ct_tree_set(&first, entry(UINT64_MAX)) == 1);
+  CHECK(containers_tree_set(&first, entry(UINT64_MAX)) == 1);
   CHECK(first.rank + 1 == CT_TREE_RANK_COUNT);
-  CHECK(ct_tree_set(&second, entry(UINT64_MAX)) == 1);
-  const size_t bytes = sizeof(ct_node) + 4 * sizeof(ct_slot);
+  CHECK(containers_tree_set(&second, entry(UINT64_MAX)) == 1);
+  const size_t bytes = sizeof(ContainersNode) + 4 * sizeof(ContainersSlot);
   for (size_t i = 0; i < COUNT(arenas.by_rank); i++) {
     CHECK(arenas.by_rank[i].stats.live_bytes == 2 * bytes);
     CHECK(arenas.by_rank[i].stats.chunk_allocations == 1);
   }
-  CHECK(ct_tree_erase(&first, UINT64_MAX) == 1);
+  CHECK(containers_tree_erase(&first, UINT64_MAX) == 1);
   for (size_t i = 0; i < COUNT(arenas.by_rank); i++)
     CHECK(arenas.by_rank[i].stats.live_bytes == bytes);
-  CHECK(ct_tree_validate(&second) && ct_node_count(second.root) == 1);
-  ct_tree_destroy(&first);
-  ct_tree_destroy(&second);
+  CHECK(containers_tree_validate(&second) && containers_node_count(second.root) == 1);
+  containers_tree_destroy(&first);
+  containers_tree_destroy(&second);
   check_empty(&arenas);
 }
 
@@ -109,7 +109,7 @@ void rank_placement(void) {
 // neighbors and promotion to the maximum rank. Every failure preserves content.
 void failures(void) {
   generator gen = seeded(174);
-  ct_record base[513];
+  ContainersRecord base[513];
   for (size_t i = 0; i < 512; ++i)
     base[i] = entry(draw(&gen));
   base[512] = entry(UINT64_MAX);
@@ -124,30 +124,30 @@ void failures(void) {
         size_t budget = SIZE_MAX;
         {
           controlled_allocator allocator = {&arenas, &budget};
-          ct_tree tree = {0};
+          ContainersTree tree = {0};
           tree.key_hash = ranks;
-          tree.allocator = (ct_node_allocator){&allocator, allocate, release};
+          tree.allocator = (ContainersNodeAllocator){&allocator, allocate, release};
           for (size_t i = 0; i < COUNT(base); i++)
             if (removing || base[i].key != key)
-              CHECK(ct_tree_set(&tree, base[i]) == 1);
-          ct_record before[514];
-          size_t n = ct_node_count(tree.root);
-          CHECK(n <= 513 && ct_tree_list(&tree, (ct_range){0}, before, n) == n);
-          const uint64_t shape = ct_tree_shape(tree.root, tree.rank);
+              CHECK(containers_tree_set(&tree, base[i]) == 1);
+          ContainersRecord before[514];
+          size_t n = containers_node_count(tree.root);
+          CHECK(n <= 513 && containers_tree_list(&tree, (ContainersRange){0}, before, n) == n);
+          const uint64_t shape = containers_tree_shape(tree.root, tree.rank);
           budget = allowed;
-          int result = removing ? ct_tree_erase(&tree, key) : ct_tree_set(&tree, entry(key));
+          int result = removing ? containers_tree_erase(&tree, key) : containers_tree_set(&tree, entry(key));
           if (result >= 0) {
             CHECK(result == 1);
             completed = true;
           } else {
             verify_snapshot(&tree, before, n);
-            CHECK(ct_tree_shape(tree.root, tree.rank) == shape);
+            CHECK(containers_tree_shape(tree.root, tree.rank) == shape);
             if (removing)
               delete_failures++;
             else
               insert_failures++;
           }
-          CHECK(ct_tree_validate(&tree));
+          CHECK(containers_tree_validate(&tree));
           if (completed) {
             if (removing) {
               size_t j = 0;
@@ -162,7 +162,7 @@ void failures(void) {
             }
           }
           verify_snapshot(&tree, before, n);
-          ct_tree_destroy(&tree);
+          containers_tree_destroy(&tree);
         }
         check_empty(&arenas);
       }
@@ -176,11 +176,11 @@ void failures(void) {
 void model(void) {
   treap_arenas arenas = {0};
   treap_arenas_init(&arenas, NULL);
-  ct_pool pool;
-  ct_pool_init(&pool, NULL);
-  lb_index h = lb_index_create(&pool);
-  ct_tree tree = treap_view(&(treap_header){.arenas = &arenas});
-  ct_record expected[2001] = {0};
+  ContainersPool pool;
+  containers_pool_init(&pool, NULL);
+  LittlebearIndex h = littlebear_index_create(&pool);
+  ContainersTree tree = treap_view(&(treap_header){.arenas = &arenas});
+  ContainersRecord expected[2001] = {0};
   generator gen = seeded(857);
   for (size_t i = 0; i < 20000; i++) {
     size_t slot = draw(&gen) % 2000;
@@ -188,34 +188,34 @@ void model(void) {
       slot = 2000;
     uint64_t k = slot == 2000 ? UINT64_MAX : slot;
     if (draw(&gen) % 3) {
-      ct_record r = {.key = k, .value = draw(&gen) | 1};
+      ContainersRecord r = {.key = k, .value = draw(&gen) | 1};
       r.hash = draw(&gen);
       if (expected[slot].value)
-        CHECK(lb_index_replace(&h, k, r.value, r.hash));
+        CHECK(littlebear_index_replace(&h, k, r.value, r.hash));
       else
-        CHECK(lb_index_set(&h, k, r.value, r.hash) == 1);
-      CHECK(ct_tree_set(&tree, r) >= 0);
+        CHECK(littlebear_index_set(&h, k, r.value, r.hash) == 1);
+      CHECK(containers_tree_set(&tree, r) >= 0);
       expected[slot] = r;
     } else {
-      CHECK(lb_index_erase(&h, k) == (expected[slot].value != 0));
-      CHECK(ct_tree_erase(&tree, k) == (expected[slot].value != 0));
+      CHECK(littlebear_index_erase(&h, k) == (expected[slot].value != 0));
+      CHECK(containers_tree_erase(&tree, k) == (expected[slot].value != 0));
       expected[slot].value = 0;
     }
     if (i % 53)
       continue;
-    CHECK(ct_radix_validate(&h));
-    CHECK(ct_tree_validate(&tree));
+    CHECK(containers_radix_validate(&h));
+    CHECK(containers_tree_validate(&tree));
     uint64_t hash = 0, range_hash = 0;
-    ct_record records[2001], range[900], actual;
+    ContainersRecord records[2001], range[900], actual;
     size_t n = 0, count = 0;
     for (size_t j = 0; j < COUNT(expected); j++) {
-      ct_record r = expected[j];
+      ContainersRecord r = expected[j];
       if (!r.value)
         continue;
       records[n] = r;
       hash ^= r.hash;
-      CHECK(lb_index_find(&h, r.key, &actual) && equal(actual, r));
-      CHECK(lb_index_select(&h, n, &actual) && equal(actual, r));
+      CHECK(littlebear_index_find(&h, r.key, &actual) && equal(actual, r));
+      CHECK(littlebear_index_select(&h, n, &actual) && equal(actual, r));
       ++n;
       if (j >= 100 && j < 1000) {
         range_hash ^= r.hash;
@@ -223,19 +223,19 @@ void model(void) {
       }
     }
     verify_snapshot(&tree, records, n);
-    CHECK(ct_radix_hash(&h) == hash);
-    ct_range bounds = {100, 1000, true};
-    ct_summary summary = lb_index_summary(&h, bounds);
+    CHECK(containers_radix_hash(&h) == hash);
+    ContainersRange bounds = {100, 1000, true};
+    ContainersSummary summary = littlebear_index_summary(&h, bounds);
     CHECK(summary.hash == range_hash && summary.count == count);
-    CHECK(ct_radix_list(&h, bounds, range, count) == count);
+    CHECK(containers_radix_list(&h, bounds, range, count) == count);
     size_t pos = 0;
     for (size_t j = 100; j < 1000; j++)
       if (expected[j].value)
         CHECK(equal(range[pos++], expected[j]));
   }
-  ct_tree_destroy(&tree);
-  lb_index_destroy(&h);
-  ct_pool_destroy(&pool);
+  containers_tree_destroy(&tree);
+  littlebear_index_destroy(&h);
+  containers_pool_destroy(&pool);
   CHECK(!h.root);
   check_empty(&arenas);
 }

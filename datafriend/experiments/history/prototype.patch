@@ -1,28 +1,28 @@
---- datafriend/ipc.c
-+++ datafriend/ipc.c
+--- datafriend_ipc.c
++++ datafriend_ipc.c
 @@ -3,6 +3,7 @@
- #include "store.h"
+ #include "datafriend_namespace.h"
  #ifdef DATAFRIEND_IPC
- #include "ipc.h"
+ #include "datafriend_ipc.h"
 +#include "history.h"
  #include <errno.h>
  #include <fcntl.h>
- #include <sys/mman.h>
-@@ -19,11 +20,13 @@
-   df_query *query;
+ #include <poll.h>
+@@ -20,11 +21,13 @@
+   DatafriendQuery *query;
    uint64_t id;
-   ct_map dirty;
+   ContainersMap dirty;
 +  uint64_t trigger;
    bool reset, membership;
- } subscription;
- typedef struct peer {
-   struct peer *next;
+ } DatafriendInternalSubscription;
+ typedef struct DatafriendPeer {
+   struct DatafriendPeer *next;
    int fd;
 +  uint32_t author;
-   df_store *writable;
-   df_authorize_fn authorize;
+   DatafriendDatabase *writable;
+   DatafriendAuthorizeFn authorize;
    void *context;
-@@ -252,6 +255,8 @@
+@@ -253,6 +256,8 @@
        close(fd);
      return DF_ERROR;
    }
@@ -31,109 +31,109 @@
    p->fd = fd;
    p->writable = writable;
    p->authorize = authorize;
-@@ -289,9 +294,11 @@
+@@ -290,9 +295,11 @@
      sub->membership = true;
  }
- void df_host_changed(df_query *q, uint64_t key) {
--  for (subscription *sub = q->subscribers; sub; sub = sub->next)
-+  for (subscription *sub = q->subscribers; sub; sub = sub->next) {
+ void datafriend_host_changed(DatafriendQuery *q, uint64_t key) {
+-  for (DatafriendInternalSubscription *sub = q->subscribers; sub; sub = sub->next)
++  for (DatafriendInternalSubscription *sub = q->subscribers; sub; sub = sub->next) {
 +    sub->trigger = hist_merge(sub->trigger, hist_seq + 1);
-     if (!sub->reset && !ct_map_put(&sub->dirty, key, 0))
+     if (!sub->reset && !containers_map_put(&sub->dirty, key, 0))
        sub->reset = true;
 +  }
  }
- static void remove_sub(subscription *sub) {
-   df_query *q = sub->query;
-@@ -363,18 +370,24 @@
-     if (!lend(p, df_view_box(v, key)))
+ static void datafriend_remove_sub(DatafriendInternalSubscription *sub) {
+   DatafriendQuery *q = sub->query;
+@@ -364,18 +371,24 @@
+     if (!datafriend_lend(p, datafriend_view_box(v, key)))
        return false;
    }
 +  sub->trigger = 0;
-   ct_map_clear(&sub->dirty);
+   containers_map_clear(&sub->dirty);
    sub->reset = sub->membership = false;
    return !p->out.failed;
  }
- static bool pending(peer *p, df_store *s) {
+ static bool datafriend_pending(DatafriendPeer *p, DatafriendDatabase *s) {
 +  uint64_t trigger = 0;
    for (size_t i = 0; i < p->subscriptions.size; ++i) {
-     ct_pair pair = p->subscriptions.items[i];
-     subscription *sub = (subscription *)pair.value;
--    if (sub->query->store == s && (sub->reset || sub->dirty.size) && !publish(p, pair.key, sub))
+     ContainersPair pair = p->subscriptions.items[i];
+     DatafriendInternalSubscription *sub = (DatafriendInternalSubscription *)pair.value;
+-    if (sub->query->ns == s && (sub->reset || sub->dirty.size) && !datafriend_publish(p, pair.key, sub))
 -      return false;
-+    if (sub->query->store == s && (sub->reset || sub->dirty.size)) {
++    if (sub->query->ns == s && (sub->reset || sub->dirty.size)) {
 +      trigger = hist_merge(trigger, sub->trigger);
-+      if (!publish(p, pair.key, sub))
++      if (!datafriend_publish(p, pair.key, sub))
 +        return false;
 +    }
    }
-   df_u64(&p->out, 0);
-+  df_u64(&p->out, trigger);
+   datafriend_u64(&p->out, 0);
++  datafriend_u64(&p->out, trigger);
    return !p->out.failed;
  }
- static bool reject(peer *p, const char *reason) {
-@@ -570,7 +583,11 @@
-     ok = df_end(&r) && pending(p, s);
+ static bool datafriend_reject(DatafriendPeer *p, const char *reason) {
+@@ -581,7 +594,11 @@
+     ok = datafriend_end(&r) && datafriend_pending(p, s);
      break;
    case EDIT:
 +    hist_actor = p->author;
-+    hist_parent = df_read64(&r);
-     ok = edit_request(p, s, &r);
++    hist_parent = datafriend_read64(&r);
+     ok = datafriend_edit_request(p, s, &r);
 +    hist_actor = 0;
 +    hist_parent = 0;
      break;
    case WATCH:
-     ok = subscribe(p, s, &r);
-@@ -984,6 +1001,7 @@
+     ok = datafriend_ipc_subscribe(p, s, &r);
+@@ -1024,6 +1041,7 @@
      }
      reset |= q->result->reset;
    }
-+  uint64_t trigger = df_read64(&r);
-   if (!df_end(&r) || ids.failed) {
-     broken(s);
++  uint64_t trigger = datafriend_read64(&r);
+   if (!datafriend_end(&r) || ids.failed) {
+     datafriend_broken(s);
      goto done;
-@@ -1000,10 +1018,13 @@
-   df_store32(ids.data, (uint32_t)kept);
+@@ -1040,10 +1058,13 @@
+   datafriend_store32(ids.data, (uint32_t)kept);
    if (kept > 1)
-     qsort(ids.data + 4, kept, 8, by_id);
+     qsort(ids.data + 4, kept, 8, datafriend_by_id);
 +  uint64_t saved = hist_parent;
 +  hist_parent = trigger;
    if (reset)
-     df_notify_reset(s);
+     datafriend_notify_reset(s);
    else
-     df_notify(s, df_span(ids.data, 4 + 8 * kept));
+     datafriend_notify(s, datafriend_span(ids.data, 4 + 8 * kept));
 +  hist_parent = saved;
    status = DF_OK;
  done:
-   df_writer_free(&ids);
-@@ -1023,6 +1044,7 @@
-     df_edit_clear(e);
+   datafriend_writer_free(&ids);
+@@ -1063,6 +1084,7 @@
+     datafriend_edit_clear(e);
      return DF_ERROR;
    }
-+  df_u64(&w, hist_parent);
-   df_u64(&w, e->first_entity);
-   df_u64(&w, e->next_entity);
-   df_u32(&w, (uint32_t)e->count);
---- datafriend/engine.c
-+++ datafriend/engine.c
++  datafriend_u64(&w, hist_parent);
+   datafriend_u64(&w, e->first_entity);
+   datafriend_u64(&w, e->next_entity);
+   datafriend_u32(&w, (uint32_t)e->count);
+--- datafriend_engine.c
++++ datafriend_engine.c
 @@ -1,6 +1,7 @@
  #define _DARWIN_C_SOURCE
  #define _POSIX_C_SOURCE 200809L
- #include "store.h"
+ #include "datafriend_namespace.h"
 +#include "history.h"
- #include "core.h"
+ #include "datafriend_core.h"
+ #include "datafriend_spaces.h"
  #include <sys/stat.h>
- #include <sys/file.h>
-@@ -771,6 +772,8 @@
+@@ -970,6 +971,8 @@
      ok = true;
      goto done;
    }
 +  if (hist_on)
 +    hist_begin(s, changes, counter);
-   df_routes_reset(s);
-   if (!df_route_changes(s, changes, false))
+   datafriend_routes_reset(s);
+   if (!datafriend_route_changes(s, changes, false))
      goto done;
-@@ -878,6 +881,8 @@
-   }
+@@ -1070,6 +1073,8 @@
+   if (s->tracking && shared) datafriend_publish_records(s, &disk);
    ok = true;
  done:
 +  if (hist_on)
@@ -141,25 +141,25 @@
    if (tx && ok && defer)
      s->local_tx = tx;
    else if (tx)
-@@ -1357,9 +1362,12 @@
-   df_boxes_free(&changes);
-   df_edit_clear(e);
+@@ -1710,9 +1715,12 @@
+   datafriend_boxes_free(&changes);
+   datafriend_edit_clear(e);
    const char *failure = s->error;
 -  if (ok)
 +  if (ok) {
 +    uint64_t saved = hist_parent;
 +    hist_parent = hist_seq;
-     df_notify(s, df_written(&out));
+     datafriend_notify(s, datafriend_written(&out));
 -  else
 +    hist_parent = saved;
 +  } else
-     df_notify_reset(s);
+     datafriend_notify_reset(s);
    if (!ok)
      s->error = failure;
 --- studio/studio.m
 +++ studio/studio.m
 @@ -1,3 +1,4 @@
-+#include "datafriend/history.h"
++#include "../history.h"
  #import <AppKit/AppKit.h>
  #import <Metal/Metal.h>
  #import "sessions.h"
@@ -250,7 +250,7 @@
 --- studio/volume.m
 +++ studio/volume.m
 @@ -1,3 +1,4 @@
-+#include "datafriend/history.h"
++#include "../history.h"
  #import "volume.h"
  #import "datafriend/volume/channel.h"
  #include "api.h"
@@ -260,7 +260,7 @@
      ok = _prepareEdit(ns, s, entity, a, remove ? NULL : &val, &e);
 +  hist_actor = 0x80000000u | _sid;
    NSDictionary *failure = ok ? [_stages apply:&e
-                                         store:s
+                                         ns:s
                                      namespace:ns
 @@ -592,6 +594,7 @@
                                       original:raw

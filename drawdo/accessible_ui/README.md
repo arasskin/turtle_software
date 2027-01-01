@@ -5,21 +5,21 @@ UIKit accessibility elements and Android virtual accessibility nodes. No rendere
 layout system, database, or application dependency.
 
 ```c
-#include "accessible_ui/access.h"
-static access_tree tree; /* One app-owned tree, zero-initialized. */
+#include "drawdo_accessible_ui.h"
+static DrawdoAccessibleUiTree tree; /* One app-owned tree, zero-initialized. */
 
-drawdo_access_begin(&tree);
-drawdo_access_add(&tree, 1, (access_rect){20, 40, 180, 60}, "Save", "", ACCESS_BUTTON);
-drawdo_access_end(&tree);
+drawdo_accessible_ui_begin(&tree);
+drawdo_accessible_ui_add(&tree, 1, (DrawdoAccessibleUiRect){20, 40, 180, 60}, "Save", "", ACCESS_BUTTON);
+drawdo_accessible_ui_end(&tree);
 
-access_event event;
-while (drawdo_access_poll(&event)) {
-  const access_node *node = drawdo_access_find(&tree, event.id);
+DrawdoAccessibleUiEvent event;
+while (drawdo_accessible_ui_poll(&event)) {
+  const DrawdoAccessibleUiNode *node = drawdo_accessible_ui_find(&tree, event.id);
   if (node && !(node->flags & ACCESS_DISABLED) && event.action == ACCESS_ACTIVATE) {
     /* Dispatch to the corresponding app action. */
   }
 }
-/* At shutdown: drawdo_access_free(&tree); */
+/* At shutdown: drawdo_accessible_ui_free(&tree); */
 ```
 
 Check boolean results in application code. IDs must be unique, nonzero and stable
@@ -46,5 +46,5 @@ This is a flat semantic list: nested collections, custom rotors and general
 hardware-keyboard focus traversal are outside this small wrapper.
 
 Link `accessible_ui` and `accessible_ui_native`. Uses `text_buffers` for UTF-8
-validation and `containers/bytes.h` for owned storage. See
+validation and `containers_bytes.h` for owned storage. See
 [platform setup](../native/README.md).

@@ -6,7 +6,7 @@ and apply all originals through the normal in-memory index and query code
 in one batch. An absent fact is an entry with a null box. Retaining the box
 keeps a deleted value alive without copying its payload.
 
-This experiment patches a private copy of engine.c. It leaves production
+This experiment patches a private copy of datafriend_engine.c. It leaves production
 Datafriend, Genesis and the database format unchanged.
 
 ## Reproduce on macOS
@@ -76,7 +76,7 @@ mutable and persistent databases.
 The largest cost in wide edits came from range maintenance. With 32,000
 rows the four edits plus abort took 0.50–0.52 ms for 32 sort keys and
 4.96–5.01 ms for 33. With the same projection and no active ordered range,
-the two cases took 60–68 µs. See `df_ranges_update` in range.c, which
+the two cases took 60–68 µs. See `datafriend_ranges_update` in datafriend_range.c, which
 rebuilds and sorts the index above 32 affected entities.
 
 ## What this leaves open

@@ -1,6 +1,6 @@
 #define _DARWIN_C_SOURCE
 #undef NDEBUG
-#include "store.h"
+#include "datafriend_namespace.h"
 #include "history.h"
 #include <assert.h>
 #include <time.h>
@@ -14,10 +14,10 @@ uint32_t hist_actor;
 
 typedef struct {
   uint64_t key;
-  df_box *old, *next;
+  DatafriendBox *old, *next;
 } change;
 typedef struct {
-  df_store *store;
+  DatafriendDatabase *ns;
   uint64_t timestamp, cause, counter;
   uint32_t actor, off, count, phase;
 } entry;
@@ -29,26 +29,26 @@ static entry *events;
 static change *facts;
 static size_t used, ecap, fcap;
 static bool pending;
-static df_database *host;
+static DatafriendStorage *host;
 enum { MAX_NS = 32 };
 typedef struct {
-  ct_map values;
+  ContainersMap values;
   uint64_t next;
 } snapshot;
 static snapshot opening[MAX_NS], middle[MAX_NS], final[MAX_NS];
 static size_t first;
 static size_t split;
-static void snapshot_db(df_database *db, snapshot *dest) {
-  for (size_t n = 0; n < db->stores.size; n++) {
-    df_store *s = (df_store *)db->stores.items[n].value;
+static void snapshot_db(DatafriendStorage *db, snapshot *dest) {
+  for (size_t n = 0; n < db->namespaces.size; n++) {
+    DatafriendDatabase *s = (DatafriendDatabase *)db->namespaces.items[n].value;
     assert(s->namespace_id < MAX_NS);
     snapshot *set = &dest[s->namespace_id];
     set->next = s->next_entity;
     DF_COLUMNS(s, p) {
-      df_tree *m = &((df_column *)p.value)->entities;
+      DatafriendTree *m = &((DatafriendColumn *)p.value)->entities;
       DF_TREE_EACH(m, item) {
-        assert(ct_map_put(&set->values, df_pair_key(item.key, p.key),
-                          (uintptr_t)df_retain((df_box *)item.value)));
+        assert(containers_map_put(&set->values, datafriend_pair_key(item.key, p.key),
+                          (uintptr_t)datafriend_retain((DatafriendBox *)item.value)));
       }
     }
   }
@@ -70,9 +70,9 @@ void hist_phase(unsigned p) {
     snapshot_db(host, middle);
   }
 }
-void hist_begin(df_store *s, ct_map *changes, uint64_t counter) {
+void hist_begin(DatafriendDatabase *s, ContainersMap *changes, uint64_t counter) {
   uint64_t before = now();
-  host = s->database;
+  host = s->storage;
   assert(!pending && s->namespace_id && !s->batching_local);
   if (hist_seq == ecap) {
     ecap = ecap ? ecap * 2 : 256;
@@ -87,8 +87,8 @@ void hist_begin(df_store *s, ct_map *changes, uint64_t counter) {
   events[hist_seq] = (entry){
       s, before, hist_parent, counter, hist_actor, (uint32_t)used, (uint32_t)changes->size, phase};
   for (size_t j = 0; j < changes->size; j++) {
-    ct_pair p = changes->items[j];
-    facts[used++] = (change){p.key, df_retain(df_current(s, p.key)), df_retain((df_box *)p.value)};
+    ContainersPair p = changes->items[j];
+    facts[used++] = (change){p.key, datafriend_retain(datafriend_current(s, p.key)), datafriend_retain((DatafriendBox *)p.value)};
   }
   pending = true;
   cost += now() - before;
@@ -102,15 +102,15 @@ void hist_finish(bool ok) {
   else
     while (used > events[hist_seq].off) {
       change c = facts[--used];
-      df_release(c.old);
-      df_release(c.next);
+      datafriend_release(c.old);
+      datafriend_release(c.next);
     }
   pending = false;
   cost += now() - before;
 }
 
 static void report(void);
-void hist_stop(df_database *db) {
+void hist_stop(DatafriendStorage *db) {
 
   hist_phase(PHASES);
   for (int i = 0; i < PHASES; i++)
@@ -124,13 +124,13 @@ void hist_stop(df_database *db) {
   snapshot_db(host, final);
   report();
   for (unsigned i = 0; i < MAX_NS; i++) {
-    df_boxes_free(&opening[i].values);
-    df_boxes_free(&middle[i].values);
-    df_boxes_free(&final[i].values);
+    datafriend_boxes_free(&opening[i].values);
+    datafriend_boxes_free(&middle[i].values);
+    datafriend_boxes_free(&final[i].values);
   }
   for (size_t i = 0; i < used; i++) {
-    df_release(facts[i].old);
-    df_release(facts[i].next);
+    datafriend_release(facts[i].old);
+    datafriend_release(facts[i].next);
   }
   free(events);
   free(facts);
@@ -138,13 +138,13 @@ void hist_stop(df_database *db) {
 
 // One stream per recording. Namespace numbers come from the host catalog.
 // A null box encodes a deletion. The explicit counter also covers reservations.
-static void value(df_writer *w, df_box *box) {
+static void value(DatafriendWriter *w, DatafriendBox *box) {
   if (box)
-    df_blob(w, df_box_bytes(box));
+    datafriend_blob(w, datafriend_box_bytes(box));
   else
-    df_u32(w, UINT32_MAX);
+    datafriend_u32(w, UINT32_MAX);
 }
-static void encode(df_writer *w, size_t i, unsigned mask, bool before) {
+static void encode(DatafriendWriter *w, size_t i, unsigned mask, bool before) {
   entry e = events[i];
   unsigned count = 0;
   for (unsigned j = 0; j < e.count; j++) {
@@ -154,17 +154,17 @@ static void encode(df_writer *w, size_t i, unsigned mask, bool before) {
   }
   if (!count && mask != 7)
     return;
-  df_u64(w, i + 1);
-  df_u64(w, e.timestamp);
-  df_u32(w, e.store->namespace_id);
-  df_u32(w, e.actor);
-  df_u64(w, e.cause);
-  df_u64(w, e.counter);
-  df_u32(w, count);
+  datafriend_u64(w, i + 1);
+  datafriend_u64(w, e.timestamp);
+  datafriend_u32(w, e.ns->namespace_id);
+  datafriend_u32(w, e.actor);
+  datafriend_u64(w, e.cause);
+  datafriend_u64(w, e.counter);
+  datafriend_u32(w, count);
   for (unsigned j = 0; j < e.count; j++) {
     change c = facts[e.off + j];
     if (mask & (1u << ((uint32_t)c.key >> 30))) {
-      df_u64(w, c.key);
+      datafriend_u64(w, c.key);
       if (before)
         value(w, c.old);
       value(w, c.next);
@@ -172,7 +172,7 @@ static void encode(df_writer *w, size_t i, unsigned mask, bool before) {
   }
   assert(!w->failed);
 }
-static size_t compressed(df_writer *w) {
+static size_t compressed(DatafriendWriter *w) {
   size_t sum = 0;
   unsigned char buf[70000];
   for (size_t i = 0; i < w->size; i += 65536) {
@@ -184,10 +184,10 @@ static size_t compressed(df_writer *w) {
   return sum;
 }
 static void sizes(const char *label, int group, unsigned mask) {
-  df_writer stream = {0}, inverse = {0};
+  DatafriendWriter stream = {0}, inverse = {0};
   unsigned count = 0, edits = 0, links = 0, multi = 0, actors[3] = {0}, sets = 0, repeat = 0;
   size_t payload = 0, same = 0;
-  ct_map seen = {0};
+  ContainersMap seen = {0};
   for (size_t i = 0; i < hist_seq; i++) {
     entry e = events[i];
     if (group != -1 && e.phase != (unsigned)group)
@@ -210,18 +210,18 @@ static void sizes(const char *label, int group, unsigned mask) {
       if (!(mask & (1u << ((uint32_t)c.key >> 30))))
         continue;
       count++;
-      df_box *b = c.next;
+      DatafriendBox *b = c.next;
       if (!b)
         continue;
       sets++;
       payload += b->size;
-      ct_pair *p = ct_map_get(&seen, b->hash);
+      ContainersPair *p = containers_map_get(&seen, b->hash);
       if (p) {
-        assert(df_box_equal(b, (df_box *)p->value));
+        assert(datafriend_box_equal(b, (DatafriendBox *)p->value));
         repeat++;
         same += b->size;
       } else
-        assert(ct_map_put(&seen, b->hash, (uintptr_t)b));
+        assert(containers_map_put(&seen, b->hash, (uintptr_t)b));
     }
   }
   fprintf(stderr,
@@ -229,16 +229,16 @@ static void sizes(const char *label, int group, unsigned mask) {
           "zlib=%zu both=%zu actor=%u/%u/%u cause=%u multi=%u\n",
           label, edits, count, sets, repeat, payload, same, stream.size, compressed(&stream),
           inverse.size, actors[0], actors[1], actors[2], links, multi);
-  ct_map_free(&seen);
-  df_writer_free(&stream);
-  df_writer_free(&inverse);
+  containers_map_free(&seen);
+  datafriend_writer_free(&stream);
+  datafriend_writer_free(&inverse);
 }
 
 // Reconstruct in an empty database with no callbacks. Compare every key,
 // encoded value, namespace size and next entity number at both checkpoints.
-static void compare(df_store **dest, snapshot *expected) {
+static void compare(DatafriendDatabase **dest, snapshot *expected) {
   for (unsigned n = 0; n < MAX_NS; n++) {
-    df_store *s = dest[n];
+    DatafriendDatabase *s = dest[n];
     if (!s) {
       assert(!expected[n].values.size);
       continue;
@@ -246,46 +246,46 @@ static void compare(df_store **dest, snapshot *expected) {
     assert(s->next_entity == expected[n].next);
     size_t total = 0;
     DF_COLUMNS(s, column)
-      total += ((df_column *)column.value)->entities.size;
-    ct_map *m = &expected[n].values;
+      total += ((DatafriendColumn *)column.value)->entities.size;
+    ContainersMap *m = &expected[n].values;
     assert(total == m->size);
     for (size_t j = 0; j < m->size; j++)
-      assert(df_box_equal(df_current(s, m->items[j].key), (df_box *)m->items[j].value));
+      assert(datafriend_box_equal(datafriend_current(s, m->items[j].key), (DatafriendBox *)m->items[j].value));
   }
 }
-static void replace(df_edit *e, uint64_t key, df_box *v) {
+static void replace(DatafriendEdit *e, uint64_t key, DatafriendBox *v) {
   if (v)
-    assert(df_set(e, key >> 32, (uint32_t)key, df_encoded(v->data, v->size)));
+    assert(datafriend_set(e, key >> 32, (uint32_t)key, datafriend_encoded(v->data, v->size)));
   else
-    assert(df_unset(e, key >> 32, (uint32_t)key));
+    assert(datafriend_unset(e, key >> 32, (uint32_t)key));
 }
 
 // Reject the whole group if a later writer touched any of its targets.
 // The test uses the change offset as a version. A live recorder would update
 // a per-key version at publication, including on deletion.
-static bool invert(df_store *s, ct_map *initial, ct_map *last, ct_map *versions) {
+static bool invert(DatafriendDatabase *s, ContainersMap *initial, ContainersMap *last, ContainersMap *versions) {
   for (size_t j = 0; j < last->size; j++) {
-    ct_pair p = last->items[j];
-    if (ct_map_get(versions, p.key)->value != p.value)
+    ContainersPair p = last->items[j];
+    if (containers_map_get(versions, p.key)->value != p.value)
       return false;
   }
-  df_edit e = {0};
+  DatafriendEdit e = {0};
   for (size_t j = 0; j < initial->size; j++) {
-    ct_pair p = initial->items[j];
+    ContainersPair p = initial->items[j];
     replace(&e, p.key, facts[p.value].old);
   }
-  assert(df_edit_apply(s, &e) == DF_OK);
-  df_edit_free(&e);
+  assert(datafriend_edit_apply(s, &e) == DF_OK);
+  datafriend_edit_free(&e);
   return true;
 }
-static void gesture(df_store **dest) {
-  ct_map initial = {0}, last = {0}, versions = {0};
-  uint32_t ns = events[first].store->namespace_id;
-  df_store *s = dest[ns];
+static void gesture(DatafriendDatabase **dest) {
+  ContainersMap initial = {0}, last = {0}, versions = {0};
+  uint32_t ns = events[first].ns->namespace_id;
+  DatafriendDatabase *s = dest[ns];
   size_t rooted = 0;
   for (size_t i = first; i < split; i++) {
     entry e = events[i];
-    assert(e.store->namespace_id == ns);
+    assert(e.ns->namespace_id == ns);
     size_t k = i;
     while (events[k].cause && events[k].cause != UINT64_MAX) {
       assert(events[k].cause <= k);
@@ -295,93 +295,93 @@ static void gesture(df_store **dest) {
       rooted++;
     for (size_t j = e.off; j < e.off + e.count; j++) {
       uint64_t key = facts[j].key;
-      if (!ct_map_get(&initial, key))
-        assert(ct_map_put(&initial, key, j));
-      assert(ct_map_put(&last, key, j) && ct_map_put(&versions, key, j));
+      if (!containers_map_get(&initial, key))
+        assert(containers_map_put(&initial, key, j));
+      assert(containers_map_put(&last, key, j) && containers_map_put(&versions, key, j));
     }
   }
   uint64_t start = now();
   assert(invert(s, &initial, &last, &versions));
   double elapsed = (now() - start) / 1e3;
   compare(dest, opening);
-  df_edit e = {0};
+  DatafriendEdit e = {0};
   size_t net = 0, bytes = 44;
   for (size_t j = 0; j < last.size; j++) {
-    ct_pair p = last.items[j];
-    df_box *v = facts[p.value].next, *old = df_current(s, p.key);
-    if (df_box_equal(v, old))
+    ContainersPair p = last.items[j];
+    DatafriendBox *v = facts[p.value].next, *old = datafriend_current(s, p.key);
+    if (datafriend_box_equal(v, old))
       continue;
     net++;
     bytes += 16 + (old ? old->size : 0) + (v ? v->size : 0);
     replace(&e, p.key, v);
   }
-  assert(df_edit_apply(s, &e) == DF_OK);
+  assert(datafriend_edit_apply(s, &e) == DF_OK);
   compare(dest, middle);
 
   // Simulate later versions on a replayed key, even when the bytes return
   // to their original state. The guard is independent of the value.
-  uint64_t width = df_pair_key(1, DF_TRANSIENT | 47u);
-  ct_pair *p = ct_map_get(&last, width);
+  uint64_t width = datafriend_pair_key(1, DF_TRANSIENT | 47u);
+  ContainersPair *p = containers_map_get(&last, width);
   assert(p);
-  df_box *value = facts[p->value].next;
-  assert(value && df_box_equal(df_current(s, width), value));
-  assert(df_set(&e, 1, DF_TRANSIENT | 47u, df_real(377.5)));
-  assert(df_edit_apply(s, &e) == DF_OK && !df_box_equal(value, df_current(s, width)));
-  assert(ct_map_put(&versions, width, used + 1));
+  DatafriendBox *value = facts[p->value].next;
+  assert(value && datafriend_box_equal(datafriend_current(s, width), value));
+  assert(datafriend_set(&e, 1, DF_TRANSIENT | 47u, datafriend_real(377.5)));
+  assert(datafriend_edit_apply(s, &e) == DF_OK && !datafriend_box_equal(value, datafriend_current(s, width)));
+  assert(containers_map_put(&versions, width, used + 1));
   assert(!invert(s, &initial, &last, &versions));
   replace(&e, width, value);
-  assert(df_edit_apply(s, &e) == DF_OK && df_box_equal(value, df_current(s, width)));
-  assert(ct_map_put(&versions, width, used + 2));
+  assert(datafriend_edit_apply(s, &e) == DF_OK && datafriend_box_equal(value, datafriend_current(s, width)));
+  assert(containers_map_put(&versions, width, used + 2));
   assert(!invert(s, &initial, &last, &versions));
   compare(dest, middle);
   fprintf(stderr, "HIST drag undo_us=%.2f keys=%zu net=%zu bytes=%zu rooted=%zu redo+conflict OK\n",
           elapsed, last.size, net, bytes, rooted);
-  df_edit_free(&e);
-  ct_map_free(&initial);
-  ct_map_free(&last);
-  ct_map_free(&versions);
+  datafriend_edit_free(&e);
+  containers_map_free(&initial);
+  containers_map_free(&last);
+  containers_map_free(&versions);
 }
-static void replay(df_database *db) {
-  df_writer stream = {0};
+static void replay(DatafriendStorage *db) {
+  DatafriendWriter stream = {0};
   for (size_t i = 0; i < hist_seq; i++)
     encode(&stream, i, 7, false);
-  df_reader r = {df_written(&stream), false};
-  df_store *dest[MAX_NS] = {0};
-  df_edit edit = {0};
+  DatafriendReader r = {datafriend_written(&stream), false};
+  DatafriendDatabase *dest[MAX_NS] = {0};
+  DatafriendEdit edit = {0};
   uint64_t start = now(), elapsed = 0;
   for (size_t i = 1; i <= hist_seq; i++) {
-    assert(df_read64(&r) == i);
-    df_read64(&r);
-    uint32_t ns = df_read32(&r);
-    df_read32(&r);
-    df_read64(&r);
-    uint64_t counter = df_read64(&r);
-    unsigned count = df_read32(&r);
+    assert(datafriend_read64(&r) == i);
+    datafriend_read64(&r);
+    uint32_t ns = datafriend_read32(&r);
+    datafriend_read32(&r);
+    datafriend_read64(&r);
+    uint64_t counter = datafriend_read64(&r);
+    unsigned count = datafriend_read32(&r);
     assert(ns < MAX_NS);
     if (!dest[ns]) {
-      df_buffer err = {0};
-      df_store *original = (df_store *)ct_map_get(&host->stores, ns)->value;
-      dest[ns] = df_namespace_open(db, original->scope->name, &err);
+      DatafriendBuffer err = {0};
+      DatafriendDatabase *original = (DatafriendDatabase *)containers_map_get(&host->namespaces, ns)->value;
+      dest[ns] = datafriend_database_open(db, original->scope->name, &err);
       assert(dest[ns]);
     }
-    df_store *s = dest[ns];
+    DatafriendDatabase *s = dest[ns];
     for (unsigned j = 0; j < count; j++) {
-      uint64_t k = df_read64(&r);
-      uint32_t len = df_read32(&r);
+      uint64_t k = datafriend_read64(&r);
+      uint32_t len = datafriend_read32(&r);
       if (len == UINT32_MAX)
-        assert(df_unset(&edit, k >> 32, (uint32_t)k));
+        assert(datafriend_unset(&edit, k >> 32, (uint32_t)k));
       else {
-        df_bytes b = df_take(&r, len);
-        assert(!r.failed && df_set(&edit, k >> 32, (uint32_t)k, df_encoded(b.data, b.size)));
+        DatafriendBytes b = datafriend_take(&r, len);
+        assert(!r.failed && datafriend_set(&edit, k >> 32, (uint32_t)k, datafriend_encoded(b.data, b.size)));
       }
     }
     if (s->next_entity != counter) {
       assert(s->next_entity < counter);
-      edit.store = s;
+      edit.ns = s;
       edit.first_entity = s->next_entity;
       edit.next_entity = counter;
     }
-    assert(df_edit_apply(s, &edit) == DF_OK);
+    assert(datafriend_edit_apply(s, &edit) == DF_OK);
     if (i == split || i == hist_seq) {
       elapsed += now() - start;
       compare(dest, i == split ? middle : final);
@@ -391,16 +391,16 @@ static void replay(df_database *db) {
       start = now();
     }
   }
-  assert(df_end(&r));
-  df_edit_free(&edit);
-  df_writer_free(&stream);
+  assert(datafriend_end(&r));
+  datafriend_edit_free(&edit);
+  datafriend_writer_free(&stream);
 }
 
 // Price two queryable encodings on separate fresh AELMDB files. One event
 // per edit. Changes either have their own entities or live in one byte string.
-static void materialize(df_store *history, bool packed, unsigned mask) {
-  df_edit e = {0};
-  df_writer stream = {0};
+static void materialize(DatafriendDatabase *history, bool packed, unsigned mask) {
+  DatafriendEdit e = {0};
+  DatafriendWriter stream = {0};
   unsigned row = 1;
   for (size_t i = 0; i < hist_seq; i++) {
     entry event = events[i];
@@ -412,46 +412,46 @@ static void materialize(df_store *history, bool packed, unsigned mask) {
     if (packed) {
       for (size_t off = 0; off < stream.size; off += 60000) {
         size_t len = stream.size - off;
-        assert(df_set(&e, id, DF_LOCAL | (1u + off / 60000),
-                           df_bytes_value(stream.data + off, len > 60000 ? 60000 : len)));
+        assert(datafriend_set(&e, id, DF_LOCAL | (1u + off / 60000),
+                           datafriend_bytes_value(stream.data + off, len > 60000 ? 60000 : len)));
       }
     } else {
-      uint64_t fields[] = {i + 1,       event.timestamp, event.store->namespace_id,
+      uint64_t fields[] = {i + 1,       event.timestamp, event.ns->namespace_id,
                            event.actor, event.cause,     event.counter};
       for (unsigned j = 0; j < 6; j++)
-        assert(df_set(&e, id, DF_LOCAL | (j + 1), df_int((int64_t)fields[j])));
+        assert(datafriend_set(&e, id, DF_LOCAL | (j + 1), datafriend_int((int64_t)fields[j])));
       for (unsigned j = 0; j < event.count; j++) {
         change c = facts[event.off + j];
         if (!(mask & (1u << ((uint32_t)c.key >> 30))))
           continue;
         unsigned key = row++;
-        assert(df_set(&e, key, DF_LOCAL | 7, df_entity(id)));
-        assert(df_set(&e, key, DF_LOCAL | 8, df_int(c.key >> 32)));
-        assert(df_set(&e, key, DF_LOCAL | 9, df_int((uint32_t)c.key)));
+        assert(datafriend_set(&e, key, DF_LOCAL | 7, datafriend_entity(id)));
+        assert(datafriend_set(&e, key, DF_LOCAL | 8, datafriend_int(c.key >> 32)));
+        assert(datafriend_set(&e, key, DF_LOCAL | 9, datafriend_int((uint32_t)c.key)));
         if (c.old)
-          assert(df_set(&e, key, DF_LOCAL | 10, df_encoded(c.old->data, c.old->size)));
+          assert(datafriend_set(&e, key, DF_LOCAL | 10, datafriend_encoded(c.old->data, c.old->size)));
         if (c.next)
-          assert(df_set(&e, key, DF_LOCAL | 11, df_encoded(c.next->data, c.next->size)));
+          assert(datafriend_set(&e, key, DF_LOCAL | 11, datafriend_encoded(c.next->data, c.next->size)));
       }
     }
-    assert(df_edit_apply(history, &e) == DF_OK);
+    assert(datafriend_edit_apply(history, &e) == DF_OK);
   }
-  df_edit_free(&e);
-  df_writer_free(&stream);
+  datafriend_edit_free(&e);
+  datafriend_writer_free(&stream);
 }
 
 static void scratch(int mode, unsigned mask) {
   char dir[] = "/private/tmp/df-hist.XXXXXX";
   assert(mkdtemp(dir));
-  df_buffer err = {0};
-  df_database *db = df_database_open(dir, DF_BUFFERED, 256u << 20, &err);
+  DatafriendBuffer err = {0};
+  DatafriendStorage *db = datafriend_storage_open_wire(dir, DF_BUFFERED, 256u << 20, &err);
   assert(db);
   char file[256];
   snprintf(file, sizeof file, "%s/data.mdb", dir);
   if (!mode)
     replay(db);
   else {
-    df_store *s = df_namespace_open(db, "history", &err);
+    DatafriendDatabase *s = datafriend_database_open(db, "history", &err);
     struct stat a, b;
     assert(s && !stat(file, &a));
     uint64_t start = now();
@@ -461,7 +461,7 @@ static void scratch(int mode, unsigned mask) {
     fprintf(stderr, "HIST %s %s growth=%lld ms=%.2f\n", mode == 1 ? "blob" : "normalized",
             mask == 7 ? "all" : "durable", (long long)(b.st_size - a.st_size), ms);
   }
-  assert(df_database_close(db, &err) == DF_OK);
+  assert(datafriend_storage_close(db, &err) == DF_OK);
   const char *files[] = {"data.mdb", "lock.mdb", "datafriend.owner"};
   for (unsigned i = 0; i < 3; i++) {
     snprintf(file, sizeof file, "%s/%s", dir, files[i]);
@@ -490,7 +490,7 @@ static void report(void) {
     if (e.actor && !(e.actor >> 31) && e.cause && e.cause != UINT64_MAX)
       linked++;
     for (unsigned j = 0; j < e.count; j++) {
-      df_box *box = facts[e.off + j].old;
+      DatafriendBox *box = facts[e.off + j].old;
       if (!box)
         continue;
       bytes += box->size;
@@ -514,34 +514,34 @@ static void report(void) {
 
 // Separate live test. Only the preference is restored. The workspace must
 // derive all rectangle facts again through its ordinary subscriptions.
-void hist_width(df_store *s, uint32_t a, bool redo) {
-  uint64_t key = df_pair_key(1, a);
+void hist_width(DatafriendDatabase *s, uint32_t a, bool redo) {
+  uint64_t key = datafriend_pair_key(1, a);
   change *choice = NULL;
   for (size_t i = first; i < split; i++) {
     entry e = events[i];
     for (size_t j = e.off; j < e.off + e.count; j++)
-      if (e.store == s && facts[j].key == key && (!choice || redo))
+      if (e.ns == s && facts[j].key == key && (!choice || redo))
         choice = &facts[j];
   }
   assert(choice);
-  df_edit e = {0};
+  DatafriendEdit e = {0};
   replace(&e, key, redo ? choice->next : choice->old);
-  assert(df_edit_apply(s, &e) == DF_OK);
-  df_edit_free(&e);
+  assert(datafriend_edit_apply(s, &e) == DF_OK);
+  datafriend_edit_free(&e);
 }
-void hist_geometry(df_store *s, uint32_t a, uint32_t b, bool redo) {
-  ct_map *target = &(redo ? middle : opening)[s->namespace_id].values;
+void hist_geometry(DatafriendDatabase *s, uint32_t a, uint32_t b, bool redo) {
+  ContainersMap *target = &(redo ? middle : opening)[s->namespace_id].values;
   size_t count = 0, actual = 0;
   for (size_t i = 0; i < target->size; i++) {
-    ct_pair p = target->items[i];
+    ContainersPair p = target->items[i];
     if ((uint32_t)p.key < a || (uint32_t)p.key > b)
       continue;
-    assert(df_box_equal(df_current(s, p.key), (df_box *)p.value));
+    assert(datafriend_box_equal(datafriend_current(s, p.key), (DatafriendBox *)p.value));
     count++;
   }
   DF_COLUMNS(s, p) {
     if (p.key >= a && p.key <= b)
-      actual += ((df_column *)p.value)->entities.size;
+      actual += ((DatafriendColumn *)p.value)->entities.size;
   }
   assert(count && count == actual);
   fprintf(stderr, "HIST live %s verified %zu geometry facts after restoring width\n",

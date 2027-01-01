@@ -1,5 +1,5 @@
 #include <cstring>
-#include "datafriend/wide_tree.h"
+#include "datafriend_web_wide_tree.h"
 #include <iostream>
 #include <random>
 
@@ -10,7 +10,7 @@ uint64_t key_hash(uint64_t key) { return key * UINT64_C(11400714819323198485); }
 
 int main() {
   try {
-    datafriend::slab_pool pool;
+    datafriend::DatafriendWebCppSlabPool pool;
     std::vector<size_t> sizes;
     for(size_t cap=4;cap<1500;cap+=std::max<size_t>(1,cap/4)) sizes.push_back(24+8*cap);
     struct slab { void* p=nullptr; size_t bytes=0; uint8_t marker=0; };
@@ -42,22 +42,22 @@ int main() {
     slabs[100]=pool.allocate(56);
     require(pool.stats().chunk_allocations==allocs,"free slab not reused");
     for(auto* p:slabs) pool.deallocate(p,56);
-    require(pool.stats().reserved_bytes==datafriend::slab_pool::chunk_bytes,"empty chunk cache is unbounded");
+    require(pool.stats().reserved_bytes==datafriend::DatafriendWebCppSlabPool::chunk_bytes,"empty chunk cache is unbounded");
     pool.trim();
     {
-      datafriend::wide_tree reference(key_hash);
-      datafriend::slab_wide_tree survivor(key_hash,datafriend::slab_nodes(pool));
-      for(size_t i=0;i<2500;++i) {auto r=datafriend::record{key_hash(i),i+1,i+1};survivor.set(r);reference.set(r);}
+      datafriend::DatafriendWebCppWideTree reference(key_hash);
+      datafriend::DatafriendWebCppSlabWideTree survivor(key_hash,datafriend::DatafriendWebCppSlabNodes(pool));
+      for(size_t i=0;i<2500;++i) {auto r=datafriend::DatafriendWebCppRecord{key_hash(i),i+1,i+1};survivor.set(r);reference.set(r);}
       {
-        datafriend::slab_wide_tree temporary(key_hash,datafriend::slab_nodes(pool));
-        for(size_t i=0;i<2500;++i) temporary.set(datafriend::record{key_hash(i),i+7,i+7});
+        datafriend::DatafriendWebCppSlabWideTree temporary(key_hash,datafriend::DatafriendWebCppSlabNodes(pool));
+        for(size_t i=0;i<2500;++i) temporary.set(datafriend::DatafriendWebCppRecord{key_hash(i),i+7,i+7});
         temporary.validate();
       }
       pool.trim(); survivor.validate();
       require(survivor.list({},SIZE_MAX)==reference.list({},SIZE_MAX),"shared pool lifetime");
       require(survivor.shape_digest()==reference.shape_digest(),"allocator changed shape");
       require(survivor.allocations().copied_bytes==reference.allocations().copied_bytes,"allocator changed copies");
-      survivor.erase(key_hash(71)); survivor.set(datafriend::record{UINT64_MAX,7,7});
+      survivor.erase(key_hash(71)); survivor.set(datafriend::DatafriendWebCppRecord{UINT64_MAX,7,7});
       reference.erase(key_hash(71)); reference.set({UINT64_MAX,7,7});
       require(survivor.list({},SIZE_MAX)==reference.list({},SIZE_MAX),"shared root edits");
     }

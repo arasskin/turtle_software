@@ -1,4 +1,4 @@
-/* Private engine hooks. One isolated store and one candidate at a time. */
+/* Private engine hooks. One isolated namespace and one candidate at a time. */
 #include <assert.h>
 enum mode { DIRECT, BATCH, INVERSE, RADIX, REBUILD };
 
@@ -8,18 +8,18 @@ typedef struct node {
   unsigned refs;
   union {
     struct node *child[16];
-    df_box *value[16];
+    DatafriendBox *value[16];
   };
 } node;
 
 static size_t nodes, copies;
 static struct {
-  df_store *store;
+  DatafriendDatabase *ns;
   enum mode mode;
   bool active, restoring;
   uint64_t counter, revision, publication;
   node *root, *before;
-  ct_map undo;
+  ContainersMap undo;
 } trial;
 
 static node *keep(node *n) {
@@ -35,14 +35,14 @@ static void drop(node *n, unsigned shift) {
     if (shift)
       drop(n->child[i], shift - 4);
     else
-      df_release(n->value[i]);
+      datafriend_release(n->value[i]);
   --nodes;
   free(n);
 }
 
 static uint64_t swap_words(uint64_t k) { return (k << 32) | (k >> 32); }
 
-static void update(node **link, uint64_t path, df_box *value) {
+static void update(node **link, uint64_t path, DatafriendBox *value) {
   for (unsigned shift = 60;; shift -= 4) {
     node *n = *link;
     if (!n || n->refs > 1) {
@@ -56,15 +56,15 @@ static void update(node **link, uint64_t path, df_box *value) {
           if (shift)
             fresh->child[i] = keep(n->child[i]);
           else
-            fresh->value[i] = df_retain(n->value[i]);
+            fresh->value[i] = datafriend_retain(n->value[i]);
         --n->refs;
       }
       n = *link = fresh;
     }
     unsigned slot = (path >> shift) & 15;
     if (!shift) {
-      df_release(n->value[slot]);
-      n->value[slot] = df_retain(value);
+      datafriend_release(n->value[slot]);
+      n->value[slot] = datafriend_retain(value);
       return;
     }
     link = &n->child[slot];
@@ -79,16 +79,16 @@ static void difference(node *a, node *b, uint64_t prefix, unsigned shift) {
     if (shift)
       difference(a ? a->child[i] : NULL, b ? b->child[i] : NULL, path, shift - 4);
     else {
-      df_box *old = a ? a->value[i] : NULL, *now = b ? b->value[i] : NULL;
+      DatafriendBox *old = a ? a->value[i] : NULL, *now = b ? b->value[i] : NULL;
       if (old != now)
-        assert(ct_map_put(&trial.undo, swap_words(path), (uintptr_t)df_retain(old)));
+        assert(containers_map_put(&trial.undo, swap_words(path), (uintptr_t)datafriend_retain(old)));
     }
   }
 }
 
-static void remember(uint64_t key, df_box *old, df_box *next) {
+static void remember(uint64_t key, DatafriendBox *old, DatafriendBox *next) {
   if (trial.mode == RADIX)
     update(&trial.root, swap_words(key), next);
-  if (trial.mode == INVERSE && !ct_map_get(&trial.undo, key))
-    assert(ct_map_put(&trial.undo, key, (uintptr_t)df_retain(old)));
+  if (trial.mode == INVERSE && !containers_map_get(&trial.undo, key))
+    assert(containers_map_put(&trial.undo, key, (uintptr_t)datafriend_retain(old)));
 }
