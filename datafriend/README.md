@@ -92,6 +92,41 @@ listed in any order and must start at a fixed entity or required binding.
 Pulls count toward the existing 32-clause limit. Both IPC peers must
 support pulls to send queries using them. Older queries keep their wire format.
 
+## Querying a read-only array
+
+`datafriend_relation_query_once` applies a native `DatafriendQuerySpec` to
+a borrowed array. It needs no open database. Rows have dense IDs starting
+at zero. The getter returns `DF_ABSENT` for missing fields and `DF_ERROR`
+to fail the whole query. A value may borrow a buffer until the next call.
+Keep the relation stable until the query finishes.
+
+```c
+enum { Name = 1 };
+static DatafriendStatus get_name(const void *context, uint32_t row, uint32_t field,
+                                 DatafriendValue *out) {
+  const char *const *names = context;
+  if (field != Name) return DF_ABSENT;
+  *out = datafriend_string_z(names[row]);
+  return DF_OK;
+}
+
+static DatafriendView *names_view(const char *const *names, uint32_t count) {
+  DatafriendRelation rows = {.context = names, .count = count, .get = get_name};
+  DatafriendMatch name = {datafriend_var(0), Name, datafriend_var(1), true};
+  return datafriend_relation_query_once(rows, (DatafriendQuerySpec){&name, 1, false});
+}
+```
+
+The caller releases the returned snapshot with `datafriend_view_release`.
+NULL indicates failure. No matches yields an empty view. To use `.all = true`,
+supply `attributes` and `attribute_count` listing the available fields.
+
+The native planner and evaluator handle bindings, joins within the array,
+set membership, projections and optional pulls. Bound row IDs read directly.
+Unbound subjects scan the array, so joining multiple unbound subjects can be
+expensive. Only the result survives the call. No indexes, watches or durable
+facts are installed. To refresh, query again when the source changes.
+
 ## Reading a database's live view
 
 A query describes which facts to project. A watch keeps that result current.
@@ -334,6 +369,12 @@ There is no 64-channel cap. Allocation and the nonzero 32-bit channel ID space
 bound growth. Calls remain serialized on the application thread; callbacks must
 not recursively pump or destroy the network. Detach runs outside pump/callbacks; it releases a database without reconnecting other
 channels. Attached databases and signing identities must outlive their attachment.
+
+A streamed update can be queued without a success reply. Before detaching a
+publisher that needs confirmation, call `datafriend_network_confirm_push(network, channel)`
+after each pump until it returns true. It schedules an ordered comparison
+when necessary. Confirmation covers the current durable revision of that
+publisher independently of other channels on the connection.
 
 `channel_test HOST PORT` exercises 140 channels against the real server, including
 native-watch growth, failed allocation/retry, late updates, reconnect and

@@ -21,3 +21,12 @@ void genesis_unload(GenesisProgram *program);
 void genesis_free_sources(GenesisSources *sources);
 const char *genesis_source(const GenesisSources *sources, const char *name);
 GenesisSources *genesis_snapshot(DatafriendView *view);
+
+typedef struct {
+  void *context;
+  GenesisSources *(*snapshot)(void *, DatafriendDatabase *, DatafriendView *);
+  void (*close)(void *);
+} GenesisReader;
+
+Genesis *genesis_open_watched(GenesisConfig config, DatafriendQuerySpec query, GenesisReader reader);
+bool genesis_valid(const GenesisFile *file, size_t *bytes);

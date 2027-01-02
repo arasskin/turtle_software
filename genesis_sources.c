@@ -23,7 +23,7 @@ void genesis_free_sources(GenesisSources *sources) {
   free(sources);
 }
 
-static bool genesis_valid(const GenesisFile *f, size_t *bytes) {
+bool genesis_valid(const GenesisFile *f, size_t *bytes) {
   if (!f->name || !*f->name || !f->raw_source || *f->name == '/' || strstr(f->name, "..")) return false;
   size_t length = strlen(f->name);
   if (length > 255 || length + 2 > SourceLimit - *bytes) return false;

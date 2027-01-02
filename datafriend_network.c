@@ -39,7 +39,7 @@ typedef struct DatafriendChannel {
   uint64_t sent, started, presence_sent, presence_at;
   uint64_t epoch, revision, sequence, pushed, snapshot;
   uint8_t challenge[32];
-  bool challenged, absent, subscribed, final_page, superseded;
+  bool challenged, absent, subscribed, final_page, superseded, optimistic;
   unsigned rounds;
   DatafriendIncoming *opening_head, *opening_tail;
   size_t opening_bytes;
@@ -706,6 +706,7 @@ static bool datafriend_pump(DatafriendInternalNetwork *n, uint64_t budget) {
           datafriend_writer_free(&delta);
           if (!ok)
             return false;
+          c->optimistic = true;
           ++n->stats.optimistic_uploads;
           datafriend_finish(n, c);
           continue;
@@ -716,6 +717,7 @@ static bool datafriend_pump(DatafriendInternalNetwork *n, uint64_t budget) {
       c->challenged = false;
       c->rounds = 0;
       c->started = now;
+      c->optimistic = false;
       c->state = START;
       c->snapshot = c->ns->revision;
       DatafriendWriter offer = {0};
@@ -1035,6 +1037,24 @@ void datafriend_network_online(void *p, int enabled) {
 int datafriend_network_connected(void *p) {
   DatafriendInternalNetwork *n = p;
   return n->fd >= 0 && !n->connecting;
+}
+bool datafriend_network_confirm_push(DatafriendNetwork *n, uint32_t id) {
+  if (!n || !id || !datafriend_network_connected(n))
+    return false;
+  ContainersPair *entry = containers_map_get(&n->channel_index, id);
+  if (!entry)
+    return false;
+  DatafriendChannel *c = n->channels + entry->value;
+  if (!c->signer || c->request || c->state != IDLE)
+    return false;
+  // Streamed writes have no success response. Ask for an ordered comparison
+  // after them so the caller can safely retire this channel, even if it is
+  // the last one on the socket. A fresh comparison cannot use a journal delta.
+  if (c->optimistic) {
+    c->pushed = UINT64_MAX;
+    return false;
+  }
+  return c->pushed == c->ns->revision;
 }
 int datafriend_network_settled(void *p) {
   DatafriendInternalNetwork *n = p;

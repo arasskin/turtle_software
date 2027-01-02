@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Text and Canvas · WebGL2</title>
+<style>
+  body { background:#f2f1f7; display:grid; min-height:100dvh; place-items:center; margin:0 }
+  canvas { width:min(440px,96vw); border-radius:12px }
+</style>
+<canvas id="canvas" width="880" height="432"></canvas>
+<script>
+  var Module = {
+    canvas: document.querySelector("canvas"),
+    onAbort(reason) { document.body.dataset.result = "failed"; document.body.append(String(reason)) }
+  }
+</script>
+<script src="text_web.js"></script>

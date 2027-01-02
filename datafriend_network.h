@@ -57,6 +57,10 @@ DF_API int datafriend_network_measure(void *, uint64_t heartbeat_ms, DatafriendB
 DF_API void datafriend_network_online(void *, int enabled);
 DF_API int datafriend_network_connected(void *);
 DF_API int datafriend_network_settled(void *);
+/* Call after pump until true to confirm a publisher's current durable revision.
+ * Schedules a comparison if the last upload was optimistic. Independent of other
+ * channels. Returns false for a disconnected, missing or non-publisher channel. */
+DF_API bool datafriend_network_confirm_push(DatafriendNetwork *, uint32_t channel);
 DF_API const char *datafriend_network_error(void *);
 DF_API const DatafriendNetworkStats *datafriend_network_statistics(void *);
 DF_API const DatafriendRequestTiming *datafriend_network_samples(void *, size_t *count);

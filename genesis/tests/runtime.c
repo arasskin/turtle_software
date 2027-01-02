@@ -337,10 +337,119 @@ static void installed_counter(void) {
   finish(data);
 }
 
+#ifdef GENESIS_COLLABORATION
+#include "genesis_collaboration.h"
+#ifdef COLLABORATION_VERSIONS
+#include "collaboration_versions.h"
+#endif
+#ifdef COLLABORATION_WATCH
+#include "collaboration_watch.h"
+#include <errno.h>
+#include <poll.h>
+static void genesis_test_signal(void *context) {
+  int fd = *(int *)context;
+  ssize_t n;
+  do n = write(fd, "!", 1);
+  while (n < 0 && errno == EINTR);
+  CHECK(n == 1);
+}
+static void genesis_test_wait(int fd, CollaborationWatch *watch) {
+  struct pollfd signal = {fd, POLLIN, 0};
+  int n;
+  do n = poll(&signal, 1, 4000);
+  while (n < 0 && errno == EINTR);
+  char byte;
+  CHECK(n == 1 && read(fd, &byte, 1) == 1);
+  CHECK(collaboration_watch_sync(watch, NULL) == COLLABORATION_OK);
+}
+#endif
+static void genesis_test_collaboration(void) {
+  Database code = database(), peer = database(), data = database();
+  const char *one = "static int step(void) { return 1; }\n";
+  const char *five = "static int step(void) { return 5; }\n";
+  const char *seven = "static int step(void) { return 7; }\n";
+  const char *invalid = "static int step(void) { return ; + ; }\n";
+  Collaboration *main_doc = collaboration_create(code.db, "counter", 11, "g1", counter);
+  Collaboration *step = collaboration_create(code.db, "step", 11, "g1", one);
+  Collaboration *other = collaboration_create(code.db, "trial", 11, "g1", one);
+  Collaboration *remote = collaboration_join(peer.db, "step", 12, code.db);
+  CHECK(main_doc && step && other && remote);
+  GenesisDocument files[] = {{"main.c", main_doc}, {"step.h", step}};
+  CHECK(genesis_collaboration_bind(code.db, files, 2));
+  double deadline = -1;
+  Genesis *app = genesis_collaboration_open((GenesisConfig){code.db, data.db, wake, &deadline});
+  CHECK(app && deadline == 0);
+  run(app, GENESIS_UNCHANGED, 11);
+  CHECK(deadline == 3);
+  CHECK(collaboration_edit(other, &(FugueEdit){0, strlen(one), seven}, 1) == COLLABORATION_OK);
+#ifdef COLLABORATION_VERSIONS
+  CHECK(collaboration_versions_snapshot(step));
+#endif
+  CHECK(deadline == 3);
+  CHECK(collaboration_edit(remote, &(FugueEdit){0, strlen(one), five}, 1) == COLLABORATION_OK);
+  CHECK(collaboration_pull(step, peer.db) == COLLABORATION_OK && deadline == 0);
+  run(app, GENESIS_RELOADED, 16);
+  CHECK(deadline == 3);
+#ifdef COLLABORATION_WATCH
+  char dir[] = "/tmp/genesis-live-XXXXXX";
+  CHECK(mkdtemp(dir));
+  char path[128], temporary[128];
+  snprintf(path, sizeof(path), "%s/step.h", dir);
+  snprintf(temporary, sizeof(temporary), "%s/new.h", dir);
+  CHECK(collaboration_files_checkout(step, path) == COLLABORATION_OK && deadline == 3);
+  int signal[2];
+  CHECK(!pipe(signal));
+  CollaborationWatch *watch = collaboration_watch(step, path, genesis_test_signal, &signal[1]);
+  CHECK(watch);
+  genesis_test_wait(signal[0], watch);
+  CHECK(deadline == 3);
+  FILE *f = fopen(temporary, "wb");
+  CHECK(f && fputs(seven, f) >= 0 && !fclose(f) && !rename(temporary, path));
+  genesis_test_wait(signal[0], watch);
+  CHECK(deadline == 0);
+  collaboration_watch_stop(watch);
+  close(signal[0]);
+  close(signal[1]);
+  CHECK(!unlink(path) && !rmdir(dir));
+#else
+  CHECK(collaboration_edit(step, &(FugueEdit){0, strlen(five), seven}, 1) == COLLABORATION_OK);
+#endif
+  run(app, GENESIS_RELOADED, 23);
+  CHECK(collaboration_edit(step, &(FugueEdit){0, strlen(seven), invalid}, 1) == COLLABORATION_OK);
+  run(app, GENESIS_COMPILE_ERROR, 30);
+  CHECK(collaboration_edit(step, &(FugueEdit){0, strlen(invalid), one}, 1) == COLLABORATION_OK);
+  run(app, GENESIS_RELOADED, 31);
+  CHECK(collaboration_compact(step, "g2") == COLLABORATION_OK);
+  run(app, GENESIS_UNCHANGED, 32);
+  files[1].document = other;
+  CHECK(genesis_collaboration_bind(code.db, files, 2));
+  CHECK(deadline == 0);
+  run(app, GENESIS_RELOADED, 39);
+  CHECK(collaboration_edit(step, &(FugueEdit){0, strlen(one), five}, 1) == COLLABORATION_OK);
+  CHECK(deadline == 3);
+  genesis_close(app);
+  collaboration_close(remote);
+  collaboration_close(other);
+  collaboration_close(step);
+  collaboration_close(main_doc);
+  finish(peer);
+  finish(code);
+  finish(data);
+  puts("Genesis collaboration: peer, checkout, preserved state, failed compile, recovery and rebinding "
+       "passed");
+}
+#endif
+
 int main(void) {
+#ifdef GENESIS_COLLABORATION
+  genesis_test_collaboration();
+#endif
 #ifdef GENESIS_SOKOL
-  extern void test_graphics(void);
-  test_graphics();
+  extern void test_graphics(DatafriendDatabase *, DatafriendDatabase *);
+  Database program = database(), data = database();
+  test_graphics(program.db, data.db);
+  finish(data);
+  finish(program);
 #endif
   lifecycle();
   rejection();

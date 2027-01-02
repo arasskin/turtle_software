@@ -142,8 +142,8 @@ static bool datafriend_receive(DatafriendDatabase *ns, DatafriendSnapshot *s, Da
       if (!datafriend_memory(ns, datafriend_records_put(&s->have, have[i], 0)))
         return false;
     for (size_t i = 0; i < diff.need_count; ++i) {
-      if (datafriend_fact_storage(ns, datafriend_primary(need[i])) != DF_SHARED)
-        return datafriend_fail(ns, "private attribute in reconciliation");
+      // A remote-only key may be an old publication that has since become
+      // private. A push must delete it. Check distribution before fetching.
       if (!datafriend_memory(ns, datafriend_records_put(&s->need, need[i], 0))) return false;
     }
     if (!datafriend_memory(ns, !reply->failed))
@@ -239,8 +239,12 @@ bool datafriend_sync(DatafriendDatabase *ns, unsigned op, DatafriendBytes packet
       count = 64;
     datafriend_u8(w, s->fetch_offset + count == s->fetching_count);
     datafriend_u32(w, (uint32_t)count);
-    for (size_t i = 0; i < count; ++i)
-      datafriend_write_id(w, s->fetching[s->fetch_offset++].key);
+    for (size_t i = 0; i < count; ++i) {
+      LittlebearRecordId id = s->fetching[s->fetch_offset++].key;
+      if (datafriend_fact_storage(ns, datafriend_primary(id)) != DF_SHARED)
+        return datafriend_fail(ns, "private attribute in reconciliation");
+      datafriend_write_id(w, id);
+    }
   } else
     return datafriend_fail(ns, "unknown sync operation");
   if (w->size > 8 * 1024 * 1024 - 2048)

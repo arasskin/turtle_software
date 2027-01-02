@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.22)
+project(fugue LANGUAGES C)
+
+add_library(fugue STATIC ../fugue.c)
+add_library(fugue::fugue ALIAS fugue)
+target_include_directories(fugue PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
+target_compile_features(fugue PUBLIC c_std_99)
+
+option(FUGUE_TESTS "Build Fugue tests" ${PROJECT_IS_TOP_LEVEL})
+if(FUGUE_TESTS)
+  enable_testing()
+  add_executable(fugue_test test.c)
+  target_link_libraries(fugue_test PRIVATE fugue::fugue)
+  add_test(NAME fugue_test COMMAND fugue_test 2000)
+  add_executable(fugue_failure failure.c)
+  target_compile_features(fugue_failure PRIVATE c_std_99)
+  add_test(NAME fugue_failure COMMAND fugue_failure)
+endif()

@@ -16,12 +16,17 @@ dependencies keep their own layouts.
 
 | Library files | Role |
 | --- | --- |
+| `canvas.h`, `canvas.c`, `canvas_renderer.*` | CPU display list, ordered markers and optional Sokol renderer |
+| `collaboration.h`, `collaboration.c`, `collaboration_*` | Live documents, version history and plain-text file bindings |
 | `containers_*` | Header-only containers |
 | `datafriend_*` | Native database, including `datafriend_subscriptions_*` and `datafriend_volume_*` |
 | `datafriend_web_*` | Separate browser fork and its protocol adapters |
 | `drawdo_*` | UI, native services and platform adapters |
+| `filesystem_watch.h`, `filesystem_watch.c` | Native directory notifications |
+| `fugue.h`, `fugue.c` | C99 replicated UTF-8 text and replayable updates |
 | `genesis.h`, `genesis.c`, `genesis_*` | Runtime, source loading and compilation |
 | `littlebear_*` | Reusable server and protocol headers used by `littlebear/server.c` |
+| `text.h`, `text.c`, `text_*` | Shaped UTF-8 lines, caret and selection geometry, optional Canvas drawing |
 
 Use the library prefix on files and functions, including both parts of nested
 names such as `drawdo_text_buffers_`. Use UpperCamelCase for types, lower_snake_case
@@ -32,7 +37,12 @@ interfaces such as JNI and the Genesis program entry points.
 
 | Directory | Contents |
 | --- | --- |
+| [canvas/](canvas/README.md) | Drawing and marker ordering, transforms and tests |
+| [collaboration/](collaboration/README.md) | Collaborative documents, immutable versions and local files on native Datafriend |
+| [filesystem/](filesystem/README.md) | macOS, Linux and Windows notification backends |
+| [fugue/](fugue/README.md) | Plain-text CRDT, update format, tests and native benchmarks |
 | [genesis/](genesis/README.md) | Embeddable C runtime for Datafriend programs with native MIR reload and nested instances |
+| [text/](text/README.md) | Core Text and portable HarfBuzz shaping, Metal and WebGL2 tests |
 | [mir/](mir/browser/README.md) | MIR fork with a browser WebAssembly backend, isolated compiled workspaces and differential tests |
 | [drawdo/](drawdo/README.md) | C99 canvas, native services and build and reload tools |
 | [examples/curves/](examples/curves/README.md) | Mac desktop example with state-preserving reload |

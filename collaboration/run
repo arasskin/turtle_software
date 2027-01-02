@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "${1:-test}" in
+  test) out=build; flags="" ;;
+  sanitize)
+    out=build/sanitize
+    flags="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined"
+    export UBSAN_OPTIONS=halt_on_error=1 ;;
+  *) echo 'usage: ./run [test|sanitize]' >&2; exit 1 ;;
+esac
+cmake -S . -B "$out" -DCOLLABORATION_TESTS=ON -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="$flags"
+cmake --build "$out" --parallel
+ctest --test-dir "$out" --output-on-failure

@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+out="$(pwd)/build"
+mkdir -p "$out"
+cc=${CC:-cc}
+mode=${1:-test}
+case "$mode" in
+  test|sanitize)
+    set -- -std=c99 -Wall -Wextra -Werror -I..
+    if [ "$mode" = sanitize ]; then
+      set -- "$@" -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined
+      export UBSAN_OPTIONS=halt_on_error=1
+    else
+      set -- "$@" -O2
+    fi
+    "$cc" "$@" ../fugue.c test.c -o "$out/$mode"
+    "$cc" "$@" failure.c -o "$out/$mode-failure"
+    "$out/$mode-failure"
+    "$out/$mode" 2000 ;;
+  wasm)
+    zig cc -target wasm32-wasi -Os -std=c99 -I.. ../fugue.c test.c -o "$out/test.wasm"
+    node wasm.mjs "$out/test.wasm" ;;
+  bench)
+    "$cc" -std=c99 -Wall -Wextra -Werror -O3 -I.. ../fugue.c bench.c -o "$out/bench"
+    "$out/bench" ../genesis_native_compiler.c ../datafriend_engine.c ;;
+  *) echo 'usage: ./run [test|sanitize|wasm|bench]' >&2; exit 1 ;;
+esac

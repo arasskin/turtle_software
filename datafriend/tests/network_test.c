@@ -1,4 +1,5 @@
 #include "test_support.h"
+#include "datafriend_spaces.h"
 #include "../../littlebear/tests/cache_driver.h"
 typedef struct {
   lb_test_cache *server;
@@ -118,6 +119,42 @@ static notifications pull(exchange *x, DatafriendDatabase *db) {
   begin_op(db, 4);
   release_to(mark);
   return result;
+}
+// An owner can withdraw a previously published key via full reconciliation,
+// while a pull with that same local policy must never request the old value.
+static void withdrawal(lb_test_cache *server) {
+  exchange x = {.server = server};
+  memset(x.name, 'w', sizeof(x.name));
+  DatafriendBuffer error = {0};
+  DatafriendOptions options = {directory(), "source", DF_BUFFERED, 1 << 26};
+  DatafriendDatabase *db = datafriend_database_open_scoped(&options, &error);
+  REQUIRE(db, "open owner");
+  DatafriendEdit edit = {0};
+  DatafriendAttribute attr = {.id = 2000, .type = df_integer_value, .distribution = df_published};
+  uint32_t row = datafriend_ensure_attribute(&edit, db, attr);
+  REQUIRE(row && datafriend_set(&edit, 1, attr.id, datafriend_int(12)) &&
+          datafriend_edit_apply(db, &edit) == DF_OK, "publish");
+  push(&x, db);
+  REQUIRE(datafriend_set(&edit, row, DF_ATTRIBUTE_DISTRIBUTION, datafriend_int(df_local)) &&
+          datafriend_set(&edit, 1, attr.id, datafriend_int(34)) &&
+          datafriend_edit_apply(db, &edit) == DF_OK, "make private");
+  datafriend_edit_free(&edit);
+  reconcile(&x, db, true);
+  LittlebearBuffer request_pull = request(14);
+  littlebear_u8(&request_pull, 3);
+  littlebear_blob(&request_pull, (bytes){0});
+  invoke(db, &request_pull, true);
+  begin_op(db, 4);
+  push(&x, db);
+  reconcile(&x, db, true);
+  bytes keys = begin_op(db, 3);
+  REQUIRE(keys.size == 5 && keys.data[0] && !memcmp(keys.data + 1, (uint8_t[4]){0}, 4), "remote key survived");
+  begin_op(db, 4);
+  DatafriendValue value;
+  int64_t n;
+  REQUIRE(datafriend_get(db, 1, attr.id, &value) == DF_OK &&
+          datafriend_value_int(value, &n) == DF_OK && n == 34, "private value changed");
+  close_namespace(db);
 }
 static void namespace_sync(lb_test_cache *server) {
   exchange x = {.server = server};
@@ -545,6 +582,7 @@ int main(void) {
   littlebear_buffer_free(&asyncBatch);
   littlebear_buffer_free(&fetchOne);
   namespace_sync(&server);
+  withdrawal(&server);
 #ifdef LB_MEMBER_IDS
   member_sync(&server);
 #endif

@@ -9,6 +9,7 @@
 #include "datafriend_spaces.h"
 #include "c2mir.h"
 #include "mir-gen.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -169,6 +170,7 @@ static void *genesis_resolve(const char *name) {
   IMPORT(datafriend_value_entity);
   IMPORT(datafriend_free);
   IMPORT(datafriend_query_once);
+  IMPORT(datafriend_relation_query_once);
   IMPORT(datafriend_view_size);
   IMPORT(datafriend_view_get);
   IMPORT(datafriend_view_release);
@@ -176,6 +178,13 @@ static void *genesis_resolve(const char *name) {
   IMPORT(datafriend_text_without_nul);
   IMPORT(datafriend_value_count);
   IMPORT(datafriend_value_type);
+  IMPORT(fabsf);
+  IMPORT(floorf);
+  IMPORT(ceilf);
+  IMPORT(roundf);
+  IMPORT(fminf);
+  IMPORT(fmaxf);
+  IMPORT(snprintf);
   IMPORT(strlen);
   IMPORT(strcmp);
   IMPORT(strncmp);

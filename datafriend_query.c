@@ -679,7 +679,18 @@ fail:
 bool datafriend_wire_subscribe(DatafriendDatabase *s, DatafriendBytes packet, uint64_t *id) {
   return datafriend_query_subscribe(s, packet, NULL, 0, false, id);
 }
-static bool datafriend_direct(DatafriendDatabase *s, DatafriendQuerySpec spec, uint64_t *id, DatafriendWriter *saved) {
+/* A synchronous scan borrows a single stable source. One temporary value
+ * per clause keeps bindings alive across nested joins and pull paths. */
+typedef struct DatafriendScan {
+  DatafriendRelation rows;
+  DatafriendView *out;
+  DatafriendWriter bytes;
+  DatafriendBox *slots[32];
+  bool failed;
+} DatafriendScan;
+static bool datafriend_scan_query(DatafriendDatabase *, DatafriendQuery *, DatafriendScan *);
+static bool datafriend_direct(DatafriendDatabase *s, DatafriendQuerySpec spec, uint64_t *id,
+                              DatafriendWriter *saved, DatafriendScan *scan) {
   if (spec.count > 32 || (spec.count && !spec.clauses) ||
       (spec.all ? spec.count != 0 : spec.count == 0))
     return datafriend_fail(s, "invalid query");
@@ -723,7 +734,7 @@ static bool datafriend_direct(DatafriendDatabase *s, DatafriendQuerySpec spec, u
         size_t length_at = key.size;
         datafriend_u32(&key, 0);
         offsets[i][j] = key.size;
-        if (!datafriend_encode_value(&key, input[j], datafriend_attribute_limit(s, m.attribute))) {
+        if (!datafriend_encode_value(&key, input[j], scan ? DF_LOCAL_VALUE_MAX : datafriend_attribute_limit(s, m.attribute))) {
           datafriend_fail(s, "invalid value or out of memory");
           goto done;
         }
@@ -744,13 +755,13 @@ static bool datafriend_direct(DatafriendDatabase *s, DatafriendQuerySpec spec, u
     clauses[i].entity.constant.data = key.data + offsets[i][0];
     clauses[i].value.constant.data = key.data + offsets[i][1];
   }
-  if (saved) {
-    /* A namespace filter can initially match no namespaces. Validate without
-     * installing a subscription or reading any facts from the anchor. */
+  if (saved || scan) {
+    /* Both paths use the native planner without registering watches. */
     DatafriendQuery q = {.clauses = clauses, .count = (uint32_t)spec.count, .all = spec.all};
     ok = datafriend_plan(s, &q);
+    if (ok && scan) ok = datafriend_scan_query(s, &q, scan);
     free(q.entities);
-    if (ok) {
+    if (ok && saved) {
       *saved = key;
       return true;
     }
@@ -761,10 +772,10 @@ done:
   return ok;
 }
 bool datafriend_subscribe_direct(DatafriendDatabase *s, DatafriendQuerySpec spec, uint64_t *id) {
-  return datafriend_direct(s, spec, id, NULL);
+  return datafriend_direct(s, spec, id, NULL, NULL);
 }
 bool datafriend_query_template(DatafriendDatabase *s, DatafriendQuerySpec spec, DatafriendWriter *saved) {
-  return datafriend_direct(s, spec, NULL, saved);
+  return datafriend_direct(s, spec, NULL, saved, NULL);
 }
 void datafriend_wire_unsubscribe(DatafriendDatabase *s, uint64_t id) {
   ContainersPair *p = containers_map_get(&s->views, id);
@@ -914,6 +925,7 @@ bool datafriend_route_changes(DatafriendDatabase *s, const ContainersMap *change
   return true;
 }
 typedef struct DatafriendEvaluator {
+  DatafriendScan *scan;
   DatafriendDatabase *ns;
   DatafriendQuery *query;
   DatafriendView *out;
@@ -927,6 +939,31 @@ typedef struct DatafriendEvaluator {
   bool local, track, changed;
   uint32_t entity;
 } DatafriendEvaluator;
+static DatafriendBox *datafriend_scan_read(DatafriendScan *scan, unsigned slot, uint64_t key) {
+  uint32_t id = (uint32_t)(key >> 32);
+  if (id >= scan->rows.count || scan->failed) return NULL;
+  DatafriendValue value = {0};
+  DatafriendStatus rc = scan->rows.get(scan->rows.context, id, (uint32_t)key, &value);
+  if (rc == DF_ABSENT) return NULL;
+  if (rc == DF_OK && datafriend_is_empty(value)) return NULL;
+  scan->bytes.size = 0;
+  if (rc != DF_OK || !datafriend_value_type(value) ||
+      !datafriend_encode_value(&scan->bytes, value, DF_LOCAL_VALUE_MAX)) {
+    scan->failed = true;
+    return NULL;
+  }
+  /* Filters often see long runs of identical values, e.g. unhovered
+   * buttons. Reuse an immutable box even if a previous row projected it. */
+  DatafriendBytes bytes = datafriend_written(&scan->bytes);
+  DatafriendBox *prior = scan->slots[slot];
+  if (prior && datafriend_equal(datafriend_box_bytes(prior), bytes)) return prior;
+  DatafriendBox *box = datafriend_box_new(bytes);
+  if (!box) scan->failed = true;
+  datafriend_release(prior);
+  scan->slots[slot] = box;
+  return box;
+}
+
 static bool datafriend_resolve(DatafriendEvaluator *e, DatafriendTerm t, DatafriendBytes *out) {
   if (t.variable < 0) {
     *out = t.constant;
@@ -1044,6 +1081,10 @@ static DatafriendAccessPath datafriend_choose(DatafriendEvaluator *e, Datafriend
     path.count = 1;
     return path;
   }
+  if (e->scan) {
+    path.count = e->scan->rows.count;
+    return path;
+  }
   for (unsigned j = 0; j < g->count; ++j) {
     DatafriendClause *c = e->query->clauses + g->checks[j];
     DatafriendColumn *column = datafriend_column_get(e->ns, c->attribute);
@@ -1111,8 +1152,8 @@ static bool datafriend_apply_subsets(DatafriendEvaluator *e) {
     ContainersPair p = e->subsets.items[i];
     if (containers_map_get(&e->seen, p.key)) continue;
     DatafriendValue subset = datafriend_borrow((DatafriendOwnedValue *)p.value);
-    DatafriendBox *source = datafriend_current(e->ns, p.key);
-    if (datafriend_value_count(subset) == datafriend_value_count(datafriend_box_ref(source))) {
+    DatafriendBox *source = e->scan ? NULL : datafriend_current(e->ns, p.key);
+    if (source && datafriend_value_count(subset) == datafriend_value_count(datafriend_box_ref(source))) {
       if (!datafriend_apply(e, p.key, source)) return false;
       continue;
     }
@@ -1144,10 +1185,13 @@ static bool datafriend_checks(DatafriendEvaluator *e, DatafriendEntityGroup *g, 
     unsigned at = g->checks[j];
     DatafriendClause *c = e->query->clauses + at;
     uint64_t key = datafriend_pair_key(id, c->attribute);
-    DatafriendBox *box = datafriend_current(e->ns, key);
-    if (!box) goto done;
+    DatafriendBox *box = e->scan ? datafriend_scan_read(e->scan, at, key) : datafriend_current(e->ns, key);
+    if (!box) {
+      ok = !e->scan || !e->scan->failed;
+      goto done;
+    }
     bool constrained = c->value.variable < 0 || c->bind_value;
-    if (e->matched_values[at] != box) {
+    if (e->scan || e->matched_values[at] != box) {
       e->matched_values[at] = box;
       if (constrained && box->size > 9) e->decoded[at] = datafriend_box_ref(box);
     }
@@ -1198,8 +1242,9 @@ static bool datafriend_consider(DatafriendEvaluator *e, DatafriendEntityGroup *g
  * referenced entity independently, without multiplying sibling branches. */
 static bool datafriend_pull_one(DatafriendEvaluator *e, const DatafriendClause *c, uint32_t id) {
   uint64_t key = datafriend_pair_key(id, c->attribute);
-  DatafriendBox *box = datafriend_current(e->ns, key);
-  if (!box) return true;
+  DatafriendBox *box = e->scan ? datafriend_scan_read(e->scan, (unsigned)(c - e->query->clauses), key)
+                              : datafriend_current(e->ns, key);
+  if (!box) return !e->scan || !e->scan->failed;
   if (!datafriend_apply(e, key, box)) return false;
   if (!c->bind_value) return true;
   DatafriendIterator it = datafriend_each(datafriend_box_ref(box));
@@ -1250,6 +1295,11 @@ static bool datafriend_walk(DatafriendEvaluator *e, uint32_t remaining) {
   remaining &= ~(UINT32_C(1) << selected);
   if (best.point)
     return datafriend_consider(e, g, best.entity, remaining);
+  if (e->scan) {
+    for (uint32_t i = 0; i < e->scan->rows.count; ++i)
+      if (!datafriend_consider(e, g, i, remaining)) return false;
+    return true;
+  }
   DF_TREE_EACH(best.ids, candidate)
     if (!datafriend_consider(e, g, (uint32_t)candidate.key, remaining))
       return false;
@@ -1277,6 +1327,53 @@ static bool datafriend_prune(DatafriendEvaluator *e, uint64_t key) {
   e->changed = true;
   return true;
 }
+static void datafriend_evaluator_free(DatafriendEvaluator *e) {
+  for (size_t i = 0; i < e->subsets.size; ++i) {
+    DatafriendOwnedValue *set = (DatafriendOwnedValue *)e->subsets.items[i].value;
+    datafriend_value_release(set);
+    free(set);
+  }
+  containers_map_free(&e->subsets);
+  containers_map_free(&e->seen);
+}
+
+static bool datafriend_scan_query(DatafriendDatabase *s, DatafriendQuery *q, DatafriendScan *scan) {
+  DatafriendEvaluator e = {.ns = s, .query = q, .out = scan->out, .scan = scan};
+  bool ok = true;
+  if (q->all) {
+    for (size_t i = 0; ok && i < scan->rows.attribute_count; ++i) {
+      uint32_t attribute = scan->rows.attributes[i];
+      if (!attribute) { ok = false; break; }
+      for (uint32_t row = 0; ok && row < scan->rows.count; ++row) {
+        uint64_t key = datafriend_pair_key(row, attribute);
+        DatafriendBox *box = datafriend_scan_read(scan, 0, key);
+        ok = !scan->failed && (!box || datafriend_apply(&e, key, box));
+      }
+    }
+  } else {
+    /* Reference routing only serves incremental subscriptions. The normal
+     * binding walk also handles references from fixed subjects directly. */
+    uint32_t groups = q->entity_count == 32 ? UINT32_MAX : (UINT32_C(1) << q->entity_count) - 1;
+    ok = datafriend_walk(&e, groups) && datafriend_apply_subsets(&e);
+  }
+  datafriend_evaluator_free(&e);
+  return ok;
+}
+
+DatafriendView *datafriend_relation_query_once(DatafriendRelation rows, DatafriendQuerySpec query) {
+  if (!rows.get || (query.all && (!rows.attributes || !rows.attribute_count))) return NULL;
+  DatafriendScan scan = {.rows = rows, .out = datafriend_view_empty(NULL, 0)};
+  if (!scan.out) return NULL;
+  /* The planner uses the namespace for error reporting. No database opens. */
+  DatafriendDatabase scratch = {.scope = scan.out->scope};
+  bool ok = datafriend_direct(&scratch, query, NULL, NULL, &scan);
+  for (unsigned i = 0; i < 32; ++i) datafriend_release(scan.slots[i]);
+  datafriend_writer_free(&scan.bytes);
+  if (ok) return scan.out;
+  datafriend_view_release(scan.out);
+  return NULL;
+}
+
 bool datafriend_evaluate(DatafriendDatabase *s, DatafriendQuery *q, bool local, uint32_t id, bool track) {
   DatafriendEvaluator e = {0};
   e.ns = s;
@@ -1346,13 +1443,7 @@ bool datafriend_evaluate(DatafriendDatabase *s, DatafriendQuery *q, bool local, 
   q->updated = track && (q->updated || e.changed);
   ok = true;
 done:
-  for (size_t i = 0; i < e.subsets.size; ++i) {
-    DatafriendOwnedValue *set = (DatafriendOwnedValue *)e.subsets.items[i].value;
-    datafriend_value_release(set);
-    free(set);
-  }
-  containers_map_free(&e.subsets);
-  containers_map_free(&e.seen);
+  datafriend_evaluator_free(&e);
   containers_map_free(&before);
   return ok && (!s->columns.scope[0].mapping || datafriend_healthy(s));
 }

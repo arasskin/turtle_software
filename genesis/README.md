@@ -2,7 +2,7 @@
 
 Genesis runs a C program from one Datafriend database against a second database containing
 application data. A program can itself use [the public API](../genesis.h) to create and run other
-programs. This first library runs trusted code in process on macOS with the native MIR backend.
+programs. The native MIR backend runs trusted code in process on macOS and Linux.
 The host supplies the event loop and graphics target.
 
 ## Try it
@@ -14,6 +14,108 @@ cmake -S genesis -B genesis/build -DCMAKE_BUILD_TYPE=Debug
 cmake --build genesis/build --parallel
 ctest --test-dir genesis/build --output-on-failure
 ```
+
+## Live documents and watched files
+
+[genesis_collaboration.h](../genesis_collaboration.h) opens a program directly
+from collaborative documents. The host can opt out at build time with
+`-DGENESIS_COLLABORATION=OFF`. Each source document has a local compiler path
+(attribute 2020). Rebinding replaces the source membership atomically.
+A single program database can contain other unbound experiments.
+
+```c
+GenesisDocument files[] = {{"main.c", main_doc}, {"step.h", step_doc}};
+if (!genesis_collaboration_bind(program, files, 2)) return false;
+Genesis *app = genesis_collaboration_open((GenesisConfig){
+    .program = program, .data = data, .schedule = schedule, .context = host,
+});
+```
+
+Bind documents in the same database. The binding survives restart.
+Call `genesis_collaboration_open` directly on subsequent launches.
+The runtime keeps its own document readers. Edit handles may be released
+after binding unless a checkout or watch still borrows them.
+
+The subscription follows membership, document names and live update tails.
+A committed edit or peer pull requests a frame. Before that frame, the
+runtime reads the missing updates and compiles a consistent source snapshot.
+The existing hot reload rules apply. Invalid code leaves the previous program
+running. Unbound documents, file metadata and version snapshots do not wake
+the instance. **Only bind trusted documents.** Edits can execute as native
+code in the host process.
+
+[examples/watch.c](examples/watch.c) is a standalone host for one watched
+source file. On macOS or Linux with the POSIX adapter enabled, build the test
+targets above and run from the Turtle repository root.
+
+```sh
+demo=$(mktemp -d)
+mkdir "$demo/db"
+cp genesis/examples/watched_counter.c "$demo/main.c"
+echo "$demo/main.c"
+genesis/build/genesis_watch "$demo/db" "$demo/main.c"
+```
+
+Edit the printed file in another window. Change `count += 1` to `count += 5`
+and save. The next frame prints 6. Press Enter to exit. Reuse the same
+directory and path to resume after offline edits.
+
+The host sleeps on a pipe, stdin and any deadline requested by the program.
+[Collaboration](../collaboration/README.md) signals the pipe on file or document
+changes. All reconciliation runs on the database owner thread. There is no
+periodic scan or custom mount. Directory replacement and arbitrary new files
+require explicit binding changes. A quiet interval coalesces ordinary saves.
+Use an atomic rename for tools that pause between writes.
+
+## Two counters through Littlebear
+
+Build the default test targets above. Run the [integration test](tests/shared_counter.py)
+with Python 3 and the numeric address and port of a Littlebear relay you control.
+
+```sh
+python3 genesis/tests/shared_counter.py 127.0.0.1 7777
+```
+
+The test launches two [hosts](examples/shared_counter.c), each with a fresh
+signing key, database directory, source checkout and counter. It exchanges public
+keys over stdin. Each process pushes its own log, follows the other publisher
+and pulls new updates when the mirror's document tails change. Both processes
+sleep on filesystem notifications, network readiness, network deadlines and stdin.
+The test edits real files using both in-place saves and atomic replacements.
+
+To run the second host on another machine, put a build of
+`genesis_shared_counter` and Python 3 there. Use a relay address reachable
+from both machines. SSH launches the host and drives local file edits. Only
+Littlebear carries the collaborative updates.
+
+```sh
+python3 genesis/tests/shared_counter.py "$RELAY_IP" 7777 \
+  --ssh "ssh -T user@linux" --remote-binary /path/to/genesis_shared_counter
+```
+
+The test checks every frame and reload, including independent offline changes,
+reconnection, switching one host to a fork while the other stays on main, and
+a two-parent merge. It also pauses one publisher while receiving a change,
+resumes to converge, compares both pairs of files byte for byte and waits for
+both withdrawals before exit.
+Main adds 7 + 1 and trial adds 7 + 5. The counters finish at 79 and 60 because
+they ran different frames.
+
+For a manual session, run the binary twice with `ADDRESS PORT create` and
+`ADDRESS PORT join`. Paste each printed public key into the other terminal.
+Only change the single digits returned by `step` and `bonus` in the printed
+directories. The host checks the whole source against this template before
+execution and exits on other edits. Try `tick`, `offline`, `online`, `fork`
+(creator), `use trial`, `use main`, `merge` (creator with divergent branches)
+and `quit`. Use `pause` to suspend outgoing edits, `share` to publish the
+full history again, and `private` to withdraw this host's published copy.
+Wait for `withdrawn` before quitting to confirm removal. The demo explicitly
+starts sharing each new database. These are disposable checkouts. Normal exit removes local files
+and keys. The relay can retain published demo data. Use a trusted relay and
+test peers. Native code execution has no sandbox.
+
+The x86-64 Linux run used a release build. Zig's checked debug build traps
+on an unaligned load in MIR's `mir_get_key_part` during compiler startup.
 
 ## Plain source folders
 
@@ -126,6 +228,17 @@ and can use `out->color` as a pass attachment. It can allocate intermediate
 images, depth attachments and pipelines independently. End all passes before
 returning or entering a child. The parent can then bind `out->texture` in a
 later pass, retaining the same image across frames until resize or close.
+
+End a pass that writes a Genesis surface with `genesis_surface_end_pass(out)`.
+It calls `sg_end_pass()` and advances `out->content_version` immediately so a
+parent composing later in the same host frame sees the write. If a separate
+graphics library ends the pass or writes the surface directly, call
+`genesis_surface_mark_written(out)` once after that write instead.
+
+Compare the pair `(out->texture.id, out->content_version)`. The version is a
+64-bit write counter scoped to that surface. Zero means unknown. Skipping a
+pass leaves it unchanged. Writing identical pixels still counts as a write.
+This counter does not wait for GPU completion or schedule another frame.
 
 All applications share one Sokol device and run serially. This is cooperative
 ownership, with no isolation between trusted applications. The compiler's

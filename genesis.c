@@ -5,6 +5,7 @@
 struct Genesis {
   GenesisConfig config;
   DatafriendWatch *watch;
+  GenesisReader reader;
   GenesisProgram program;
   double deadline;
   bool dirty, executing;
@@ -34,10 +35,16 @@ static void genesis_stop(Genesis *app) {
   genesis_unload(&app->program);
 }
 
+static GenesisSources *genesis_read_program(Genesis *app) {
+  if (app->reader.snapshot)
+    return app->reader.snapshot(app->reader.context, app->config.program, app->watch->result);
+  return genesis_snapshot(app->watch->result);
+}
+
 bool genesis_restart(Genesis *app) {
   if (!app || app->executing) return false;
   GenesisProgram next = {0};
-  GenesisSources *snapshot = genesis_snapshot(app->watch->result);
+  GenesisSources *snapshot = genesis_read_program(app);
   if (!snapshot || genesis_compile(&next, snapshot) != GENESIS_RELOADED) return false;
 
   app->executing = true;
@@ -51,13 +58,20 @@ bool genesis_restart(Genesis *app) {
 }
 
 Genesis *genesis_open(GenesisConfig config) {
-  if (!config.program || !config.data || config.program == config.data) return NULL;
-  Genesis *app = calloc(1, sizeof *app);
-  if (!app) return NULL;
+  return genesis_open_watched(config, (DatafriendQuerySpec){.all = true}, (GenesisReader){0});
+}
+
+Genesis *genesis_open_watched(GenesisConfig config, DatafriendQuerySpec query, GenesisReader reader) {
+  Genesis *app = NULL;
+  if (config.program && config.data && config.program != config.data) app = calloc(1, sizeof *app);
+  if (!app) {
+    if (reader.close) reader.close(reader.context);
+    return NULL;
+  }
   app->config = config;
+  app->reader = reader;
   app->deadline = INFINITY;
-  app->watch = datafriend_watch_query(config.program, (DatafriendQuerySpec){.all = true},
-                              (DatafriendClosure){genesis_edited, app});
+  app->watch = datafriend_watch_query(config.program, query, (DatafriendClosure){genesis_edited, app});
   if (!app->watch || !genesis_restart(app)) {
     genesis_close(app);
     return NULL;
@@ -67,7 +81,7 @@ Genesis *genesis_open(GenesisConfig config) {
 
 static GenesisReload genesis_update(Genesis *app) {
   app->dirty = false;
-  GenesisSources *snapshot = genesis_snapshot(app->watch->result);
+  GenesisSources *snapshot = genesis_read_program(app);
   if (!snapshot) return GENESIS_COMPILE_ERROR;
   return genesis_compile(&app->program, snapshot);
 }
@@ -100,5 +114,6 @@ void genesis_close(Genesis *app) {
   app->config.schedule = NULL;
   if (app->watch) datafriend_watch_remove(app->config.program, &app->watch);
   genesis_stop(app);
+  if (app->reader.close) app->reader.close(app->reader.context);
   free(app);
 }

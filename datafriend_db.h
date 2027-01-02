@@ -352,6 +352,20 @@ DF_API DatafriendWatch *datafriend_watch_relative(DatafriendIndex *index, uint32
 DF_API void datafriend_watch_remove(DatafriendDatabase *ns, DatafriendWatch **watch);
 /* Evaluates once, with no live subscription. Caller releases the result. */
 DF_API DatafriendView *datafriend_query_once(DatafriendDatabase *ns, DatafriendQuerySpec query);
+/* A borrowed, read-only table. Row IDs are [0,count), including zero.
+ * Keep the rows stable throughout the call. get returns DF_OK with a value
+ * valid until the next read, DF_ABSENT for a missing field, or DF_ERROR.
+ * Only .all needs an explicit list of nonzero attribute IDs.
+ * The returned snapshot owns its projected values. Release like query_once.
+ * No storage, subscriptions or joins outside this relation. NULL on error. */
+typedef struct DatafriendRelation {
+  const void *context;
+  uint32_t count;
+  DatafriendStatus (*get)(const void *context, uint32_t row, uint32_t attribute, DatafriendValue *out);
+  const uint32_t *attributes;
+  size_t attribute_count;
+} DatafriendRelation;
+DF_API DatafriendView *datafriend_relation_query_once(DatafriendRelation relation, DatafriendQuerySpec query);
 DF_API void datafriend_view_retain(DatafriendView *view);
 DF_API void datafriend_view_release(DatafriendView *view);
 DF_API DatafriendStatus datafriend_view_get(DatafriendView *view, uint32_t entity, uint32_t attribute, DatafriendValue *out);
